@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- D-only host/container transport comparison, no host privilege required.
+     Original messages, topics, QoS and source clocks remain unchanged. -->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>edgenode_d_udp_208k</transport_id>
+      <type>UDPv4</type>
+      <receiveBufferSize>212992</receiveBufferSize>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="edgenode_d_udp_only_208k" is_default_profile="true">
+    <rtps>
+      <listenSocketBufferSize>212992</listenSocketBufferSize>
+      <userTransports>
+        <transport_id>edgenode_d_udp_208k</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

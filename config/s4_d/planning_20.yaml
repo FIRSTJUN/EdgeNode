@@ -1,7 +1,7 @@
 /planning_node:
   ros__parameters:
     phase_d_entry_speed_kmh: 18.0
-    phase_d_lane_clearance_offsets_m: [0.0, 0.2, 0.35, 0.5]
+    phase_d_lane_clearance_offsets_m: [0.0, 0.2, 0.35, 0.5, 0.6]
     avoidance_acquisition_confirmations: 3
     avoidance_acquisition_end_region_m: 2.0
     avoidance_acquisition_heading_rad: 0.13962634015954636

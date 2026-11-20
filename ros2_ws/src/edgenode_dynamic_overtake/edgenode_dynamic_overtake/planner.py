@@ -33,7 +33,7 @@ class DynamicPlanner(Static20Planner):
     def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),**kwargs):
         self.input_admitter=input_admitter;self.lateral_admission_allowed=True
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
-        if not self.lane_clearance_offsets_m or any(not 0.<=x<=.5 for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
+        if not self.lane_clearance_offsets_m or any(not 0.<=x<=.6 for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
         self.traffic_provider=traffic_provider;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         super().__init__(*args,**kwargs)
