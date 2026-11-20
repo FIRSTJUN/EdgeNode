@@ -200,7 +200,7 @@ rclpy.init(signal_handler_options=SignalHandlerOptions.NO);n=Recorder();summary=
 def start_bag():
  global bag,bag_log,ray_archive,ray_archive_log
  if a.record_bag:
-  topics=['/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
+  topics=['/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
    '/control/lookahead_distance','/collision_data','/lidar/points','/Imu','/gps',
    '/perception/lidar_obstacle_count','/perception/lidar_obstacle_centers',
    '/perception/lidar_diagnostics','/perception/lidar_status','/perception/lidar_frame','/planning/obstacles',

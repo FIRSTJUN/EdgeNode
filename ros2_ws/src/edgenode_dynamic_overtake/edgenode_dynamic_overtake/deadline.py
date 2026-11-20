@@ -4,11 +4,15 @@ Deferral publishes no new path or speed and never renews any input clock.
 The existing watchdog and Control expiry remain active during the idle gap.
 """
 from collections import deque
+from statistics import median
 
 class ValidationBudget:
     """Recent measured cost, expiring independently of successful execution.
 
     A slow earlier callback cannot make future validation permanently idle.
+    Use the recent median execution cost; a single CPU scheduling outlier must
+    not prevent validation of later fresh inputs. This estimate grants no
+    permission: final source-time admission and physical checks are unchanged.
     This is scheduling only; all original deadline checks still grant or
     reject the resulting command using its unchanged source clocks.
     """
@@ -16,7 +20,7 @@ class ValidationBudget:
         self.initial=initial;self.minimum=minimum;self.window_s=window_s;self.costs=deque(maxlen=8)
     def estimate(self,now):
         while self.costs and self.costs[0][0]<now-self.window_s:self.costs.popleft()
-        return max(self.minimum,max((cost for _,cost in self.costs),default=self.initial)+.02)
+        return max(self.minimum,(median([cost for _,cost in self.costs]) if self.costs else self.initial)+.02)
     def record(self,now,cost):self.costs.append((now,cost))
 
 def remaining_seconds(node,now_ns):

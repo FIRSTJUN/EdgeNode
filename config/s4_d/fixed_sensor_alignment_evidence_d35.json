@@ -1,0 +1,56 @@
+{
+  "scope": "QUALIFIED_STATIONARY_FIXED_SENSOR_COORDINATES_NOT_PHASE_D_DRIVING_COMPLETION",
+  "qualified": true,
+  "sensor_snapshot_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+  "calibration_implementation_sha256": "5767c42d12ea07d0b4976606048529d77d132a771c875151402c48ae1fd76794",
+  "transform_files_sha256": {
+    "config/s4_d/user_fixed_sensors_20261120.json": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+    "config/s4_d/perception_rear.yaml": "5b98f070cd8eb6d5cef18727cf3c5ea34614b8c9522c67b9b7c7b12707b1e4e7",
+    "config/s4_d/rear_sensing.yaml": "2beb409e3f65c65616b0759ecb5302ec2f0030d65a070ceb356331761d7e0b3b",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/fixed_sensor_calibration.py": "bef240c01487a5dd54b91ee342e17466b8ac2c52830609177a54e073c2dac947",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/rear_sensing.py": "179728c6a453d8209a6b3a78c6932785d48580dfafaac267b7d8e6f0301e8e0c",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/raw_cloud_transport.py": "d9c6bae62518ccb82fb06648968858379129c0adfcacc98b3d628dbbde5a595d"
+  },
+  "evidence": [
+    {
+      "trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear15",
+      "summary_sha256": "6ee7569102fc47f812394b4da5df016bed7c1897312e6961dbce47169016d51c",
+      "audit_sha256": "5705f9597c4dc3044d7a2e7c72f3ba39f7fbcda831ca14c7286241fb4cd00e7f",
+      "continuity_sha256": "beb45762aa2f9b0b22a0ca36e6177632f8822101ff5b56c095ea1ba87bcdf85b",
+      "bag_files": [
+        {
+          "file": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear15/bag/bag_0.db3",
+          "sha256": "6fd86295225cb6a0767a5c49507c2d24690e2e7d49ffbeaed9e0d1c924cf00d9",
+          "bytes": 523767808
+        }
+      ],
+      "raw_main_sources": 101,
+      "raw_rear_sources": 96,
+      "shared_surface_p95_m": 0.0499021059981041,
+      "ego_relocation": false,
+      "sensor_mutation": false
+    },
+    {
+      "trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear28",
+      "summary_sha256": "5623308d34d893c88654530c62367b202aeeb1e4fa1de2455b4823711c71d911",
+      "audit_sha256": "9be40ba3edf797d42dc0896fca62d25661b7438a9f6f2081d38e93aea1a68ad5",
+      "continuity_sha256": "3653c44770582149691f39c9922c40f835a9675e27240c0e97548d623f997c0d",
+      "bag_files": [
+        {
+          "file": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear28/bag/bag_0.db3",
+          "sha256": "e72820c5de55d18427d0f1b5d5d2d67d0db0c6493c135a2e641449af87f330cf",
+          "bytes": 551960576
+        }
+      ],
+      "raw_main_sources": 102,
+      "raw_rear_sources": 89,
+      "shared_surface_p95_m": 0.14039083739186684,
+      "ego_relocation": false,
+      "sensor_mutation": false
+    }
+  ],
+  "invalid_initial_metric_retained": "calibration_shared_npc_rear15/sensor-alignment-audit-fixed-r2.json compares different visible frontmost surfaces; shared raw3D surface is the actual registration observable",
+  "previous_certificate_preserved": "/workspace/config/s4_d/fixed_sensor_alignment_evidence.json",
+  "previous_certificate_sha256": "a9f0d03b233bfa4abf791f6de77ba0fea0d61daec2214511419564642c97f3f0",
+  "transport_scope": "Exact original rear PointCloud2 CDR ingress split into D-only local reliable file references; physical sensor and transform unchanged"
+}

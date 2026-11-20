@@ -20,6 +20,7 @@ from .auxiliary_frame import AuxiliaryAdmission
 from .ray_transport import RayFiles,read as read_ray_file,verify_inline
 from .provenance import implementation_sha256
 from .fixed_sensor_calibration import sensor_profiles,SNAPSHOT,SNAPSHOT_SHA256
+from .raw_cloud_transport import read_cloud
 from rcl_interfaces.msg import ParameterDescriptor
 
 SENSORS=sensor_profiles()
@@ -46,7 +47,8 @@ class RearSensingNode(Node):
         self.pub=self.create_publisher(String,'/dynamic_overtake/rear_scene',QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
         self.create_subscription(Imu,'/Imu',self.imu,QoSProfile(depth=50,reliability=ReliabilityPolicy.BEST_EFFORT))
-        for kind,topic in [('main','/lidar/points'),('roof','/lidar_rear/points')]:self.create_subscription(PointCloud2,topic,lambda msg,k=kind:self.cloud(k,msg),QoSProfile(depth=5,reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.create_subscription(PointCloud2,'/lidar/points',lambda msg:self.cloud('main',msg),QoSProfile(depth=5,reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.create_subscription(String,'/dynamic_overtake/rear_raw_cloud',self.roof_reference,5)
         self.aux_sub=self.create_subscription(String,'/perception/rear_lidar_frame',self.rear_frame,1)
         self.create_timer(.02,self.process);self.create_timer(.1,self.publish)
     def odom(self,msg):
@@ -69,6 +71,9 @@ class RearSensingNode(Node):
         if ns<=self.frames.get(kind,{}).get('source_ns',0):return
         # Keep recent unmatched frames: IMU/odometry can arrive after XYZ.
         self.pending[(kind,ns)]=msg
+    def roof_reference(self,msg):
+        try:self.cloud('roof',read_cloud(json.loads(msg.data)))
+        except (ValueError,TypeError,KeyError,OSError):self.errors+=1
     def rear_frame(self,msg):
         if self.auxiliary.accept(msg.data,self.get_clock().now().nanoseconds):self.publish(archive=False,drain=False)
     def process(self):

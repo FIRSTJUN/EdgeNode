@@ -78,7 +78,12 @@ class DynamicPlanningNode(Static20PlanningNode):
         aux=value.get('auxiliary_source_ns');aux_fresh=type(aux)is int and -.05<=(now-aux)/1e9<=.6
         value['auxiliary_ready']=bool(fresh and aux_fresh and value.get('auxiliary_ready') and any(row['name']=='d_roof_hdl64' for row in value['rear_sensors']))
         if not fresh:value['auxiliary_groups']=[]
-        value.setdefault('auxiliary_groups',[]);return value
+        value.setdefault('auxiliary_groups',[])
+        scene=self.traffic.get('observation_scene',{});roof_source=scene.get('supplemental_source_ns')
+        if type(roof_source)is int and -.05<=(now-roof_source)/1e9<=.6:
+            points=scene['points'][scene['supplemental_start_index']:]
+            value['auxiliary_groups']=list(value['auxiliary_groups'])+[points[i:i+8] for i in range(0,len(points),8)]
+        return value
     def runtime(self):
         coverage=self.coverage();rear={k:v for k,v in coverage.items() if k not in ('rear_sensors','auxiliary_groups')}
         rear['sensors']=[{k:v for k,v in row.items() if k!='ray'}|dict(source_ns=row['ray'].source_ns) for row in coverage['rear_sensors']];rear['current_rear_footprints']=len(coverage['auxiliary_groups'])

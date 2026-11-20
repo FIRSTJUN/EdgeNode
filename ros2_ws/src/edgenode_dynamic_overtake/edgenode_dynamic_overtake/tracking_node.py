@@ -6,21 +6,32 @@ from edgenode_dynamic_tracking.vehicle_observation import nearest_native
 from .road_kinematics import RoadObstacleTracking
 from .view_tracker import ViewConsistentTracker
 from .provenance import implementation_sha256,manifest
+from .shared_view import SourcePairs
+from edgenode_planning.sensor_readiness import SensorReadiness,READY
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 import rclpy
 
 class TaggedPublisher:
-    def __init__(self,publisher,filter_provider,scene_provider):self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider
+    def __init__(self,publisher,filter_provider,scene_provider,fusion_provider=None):self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider;self.fusion_provider=fusion_provider
     def publish(self,message):
         value=json.loads(message.data);value['base_tracking_files']=value.get('files',{});value['files']=manifest();value.update(base_tracking_implementation_sha256=c_sha(),implementation_sha256=implementation_sha256(),mode='D_ANISOTROPIC_LANE_FOLLOWING_TRACKING',process_assumption=dict(longitudinal_acceleration_std_mps2=1.5,lateral_acceleration_std_mps2=.15,isotropic_when_unaligned=True,visible_face_hypothesis='EGO_VIEW_CONSISTENT_D_PRIOR'))
         for track in value['tracks']:
             track['road_motion_conditioned']=self.filter_provider().process_modes.get(track['id'],False)
             original=self.filter_provider().tracks.get(track['id'])
             track['source_footprints_raw']=original.observation.footprints if original is not None else []
+            track['observed_axis_motion_evidence']=getattr(original,'axis_motion_evidence',None)
         value['observation_scene']=self.scene_provider()
+        if self.fusion_provider is not None:
+            value['fixed_sensor_fusion']=self.fusion_provider()
+            if not value['fixed_sensor_fusion']['ready']:
+                value['ready']=False;value['reason']='D_FIXED_SENSOR_SOURCE_PAIR_UNAVAILABLE'
+                for track in value['tracks']:track['usable']=False
         message.data=json.dumps(value,allow_nan=False,separators=(',',':'));self.publisher.publish(message)
 
 class RoadTrackingNode(DynamicTrackingNode):
     def __init__(self):
+        self.source_pairs=SourcePairs();self.main_pair_guard=SensorReadiness(allow_transient_history=True);self.roof_pair_guard=SensorReadiness(allow_transient_history=True);self.scene={};self.paired_sources=0
         super().__init__()
         self.tracker=ViewConsistentTracker.from_existing(self.tracker)
         def heading(center):
@@ -29,10 +40,39 @@ class RoadTrackingNode(DynamicTrackingNode):
         self.tracker.filter=RoadObstacleTracking(self.get_parameter('measurement_std_m').value,self.get_parameter('acceleration_std_mps2').value,self.get_parameter('max_missed_sec').value,heading_provider=heading)
         self.scene={};original_update=self.tracker.update
         def update(envelope,ego):
-            result=original_update(envelope,ego);self.scene=dict(source_ns=envelope['status']['source_stamp_ns'],points=envelope['points'])
+            roof=envelope.get('d_roof_source_frame');main_source=envelope['status']['source_stamp_ns'];roof_source=roof['status']['source_stamp_ns'] if roof is not None else None
+            if roof is None:raise ValueError('D fused tracker requires both original fixed sensor frames')
+            if abs(roof_source-main_source)>20_000_000:raise ValueError('D sensor source pair exceeds20ms')
+            base_variance=self.tracker.filter.measurement_var
+            self.tracker.filter.measurement_var=base_variance+(30./3.6*abs(roof_source-main_source)/1e9)**2
+            try:result=original_update(envelope,ego)
+            finally:self.tracker.filter.measurement_var=base_variance
+            self.scene=dict(source_ns=main_source,points=envelope['points']+roof['points'],supplemental_start_index=len(envelope['points']),supplemental_source_ns=roof_source)
+            self.paired_sources+=1
             return result
         self.tracker.update=update
-        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene)
+        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status)
+        self.create_subscription(String,'/perception/roof_front_lidar_frame',self.roof_frame,1)
+    def reset(self,request,response):
+        self.source_pairs=SourcePairs();self.scene={}
+        return super().reset(request,response)
+    def frame(self,msg):
+        self.add_source('main',msg,self.main_pair_guard)
+    def roof_frame(self,msg):
+        self.add_source('roof',msg,self.roof_pair_guard)
+    def add_source(self,kind,msg,guard):
+        now=self.get_clock().now().nanoseconds;guard.frame(msg.data,now)
+        try:
+            envelope=json.loads(msg.data)
+            if not guard.reason(now) and envelope['status']['state'] in READY:self.source_pairs.add(kind,envelope)
+            paired=self.source_pairs.take()
+            if paired is not None:
+                DynamicTrackingNode.frame(self,String(data=json.dumps(paired,separators=(',',':'))))
+        except (ValueError,TypeError,KeyError):self.reason='D_FIXED_SENSOR_PAIR_INVALID';self.errors+=1
+    def fusion_status(self):
+        now=self.get_clock().now().nanoseconds;source=self.scene.get('supplemental_source_ns');age=(now-source)/1e9 if type(source)is int else None
+        main_reason=self.main_pair_guard.reason(now);roof_reason=self.roof_pair_guard.reason(now)
+        return dict(ready=not main_reason and not roof_reason and age is not None and -.05<=age<=.6,main_reason=main_reason,roof_reason=roof_reason,roof_source_ns=source,roof_source_age_s=age,paired_sources=self.paired_sources,pair_source_tolerance_s=.02,original_sensor_configuration_unchanged=True)
 
 def main(args=None):
     rclpy.init(args=args);node=RoadTrackingNode()

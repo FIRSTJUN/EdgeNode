@@ -13,7 +13,9 @@ def generate_launch_description():
         Node(package='edgenode_perception',executable='lidar_obstacle_node',parameters=['/workspace/config/s4_d/perception.yaml'],additional_env=env,output='screen'),
         Node(package='edgenode_perception',executable='lidar_obstacle_node',name='rear_lidar_obstacle_node',parameters=['/workspace/config/s4_d/perception_rear.yaml'],remappings=[('/perception/lidar_frame','/perception/rear_lidar_frame'),('/perception/lidar_diagnostics','/perception/rear_lidar_diagnostics')],additional_env=env,output='screen'),
         Node(package='edgenode_dynamic_overtake',executable='rear_sensing_node',parameters=['/workspace/config/s4_d/rear_sensing.yaml'],additional_env=env,output='screen'),
+        Node(package='edgenode_dynamic_overtake',executable='rear_raw_transport_node',additional_env=env,output='screen'),
+        Node(package='edgenode_dynamic_overtake',executable='roof_front_perception_node',name='roof_front_lidar_obstacle_node',parameters=['/workspace/config/s4_d/perception_roof_front.yaml'],remappings=[('/perception/lidar_frame','/perception/roof_front_lidar_frame'),('/perception/lidar_diagnostics','/perception/roof_front_lidar_diagnostics')],additional_env=env,output='screen'),
         Node(package='edgenode_dynamic_overtake',executable='dynamic_planning_node',parameters=[LaunchConfiguration('planning_profile_file'),{'enable_drive':ParameterValue(LaunchConfiguration('enable_drive'),value_type=bool)}],additional_env=env,output='screen'),
-        Node(package='edgenode_control',executable='control_node',parameters=['/workspace/config/s4_d/control_node.yaml'],additional_env=env,output='screen'),
+        Node(package='edgenode_dynamic_overtake',executable='guarded_control_node',parameters=['/workspace/config/s4_d/control_node.yaml'],additional_env=env,output='screen'),
         Node(package='edgenode_dynamic_overtake',executable='road_tracking_node',parameters=['/workspace/config/s4_d/tracking.yaml'],additional_env=env,output='screen'),
     ])

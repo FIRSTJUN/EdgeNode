@@ -25,6 +25,9 @@ def dump(path, value):
 def messages(directory, topics, start, end):
     from rclpy.serialization import deserialize_message
     from rosidl_runtime_py.utilities import get_message
+    archived=list((directory / 'bag').glob('*.db3.gz'))+list((directory / 'bag').glob('*.db3.zst'))
+    if archived:
+        raise RuntimeError('Archived bag requires verified restore to a new trial view before audit: '+str(directory))
     for database in sorted((directory / 'bag').glob('*.db3')):
         with sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True) as connection:
             kinds = {i: (name, get_message(kind)) for i, name, kind in

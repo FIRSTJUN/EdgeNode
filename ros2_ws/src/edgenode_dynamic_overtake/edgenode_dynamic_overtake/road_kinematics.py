@@ -1,4 +1,9 @@
-"""D-owned anisotropic road motion model; C tracking source stays unchanged."""
+"""D-owned motion model: observed axes and violated support bounds only.
+
+A partial interval containing the predicted centre never pulls its mean toward
+the interval midpoint. D37 actual paired-sensor data exposed that bias. Hidden
+axes remain uncertain until directly supported by the fixed HDL64 view.
+"""
 import math
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -22,7 +27,34 @@ class RoadObstacleTracking:
         self.measurement_var=measurement_std_m**2;self.acceleration_var=acceleration_std_mps2**2
         self.max_missed_ns=round(max_missed_s*1e9);self.reset()
 
-    def reset(self):self.tracks={};self.source_ns=None;self._next_id=1;self.process_modes={}
+    def reset(self):self.tracks={};self.source_ns=None;self._next_id=1;self.process_modes={};self.axis_histories={}
+
+    def fit_observed_axis_motion(self,track,observation,stamp):
+        axes=getattr(observation,'point_axes',None)
+        if axes is None or self.heading_provider is None:return
+        heading=self.heading_provider(track.state[:2])
+        if heading is None:return
+        forward=np.array((math.cos(heading),math.sin(heading)))
+        candidates=[np.asarray(axis) for axis in axes if float(np.asarray(axis)@forward)>math.cos(.05)]
+        if not candidates:return
+        observed=candidates[0];record=self.axis_histories.get(track.identifier)
+        if record is None or float(record['axis']@observed)<math.cos(.05):
+            record=dict(axis=observed,rows=[]);self.axis_histories[track.identifier]=record
+        axis=record['axis'];angle_bound=.5*(observation.model_length_m or 5.)*abs(float(axis[0]*observed[1]-axis[1]*observed[0]))
+        record['rows'].append((stamp,float(axis@np.asarray(observation.center_xy)),angle_bound));record['rows']=record['rows'][-20:]
+        rows=record['rows']
+        if len(rows)<5 or stamp-rows[0][0]<400_000_000:return
+        ts=np.array([(ns-rows[0][0])/1e9 for ns,_,_ in rows]);ts-=ts.mean();denominator=float(ts@ts)
+        position=np.array([p for _,p,_ in rows]);position-=position.mean();velocity=float(ts@position)/denominator
+        residual=position-ts*velocity
+        variance=max(self.measurement_var+max(b*b for _,_,b in rows),float(residual@residual)/max(1,len(rows)-2));sigma=math.sqrt(variance/denominator)
+        evidence=dict(basis='OBSERVED_POSITION_AXIS_DISPLACEMENT_NOT_FULL_2D_POINT',axis=axis.tolist(),sources=len(rows),span_s=(stamp-rows[0][0])/1e9,speed_component_mps=velocity,sigma_mps=sigma,unobserved_axis_can_never_prove_static=True)
+        previous=getattr(track,'axis_motion_evidence',None);track.axis_motion_evidence=evidence
+        if len(axes)==2 and len(track.history)>=5:return # retain complete 2-D evidence
+        if abs(velocity)-2*sigma>.3 and track.speed_mps>.3:
+            track.motion_velocity=velocity*axis;track.motion_sigma=sigma
+        elif previous is not None:
+            track.motion_sigma=math.inf # absence of 1-D motion is not a static proof
 
     def update(self,source_ns,observations):
         if type(source_ns) is not int or source_ns<=0 or (self.source_ns is not None and source_ns<=self.source_ns):
@@ -34,6 +66,7 @@ class RoadObstacleTracking:
         F=np.eye(4);F[0,2]=F[1,3]=dt
         G=np.array(((dt*dt/2,0.),(0.,dt*dt/2),(dt,0.),(0.,dt)))
         self.tracks={key:t for key,t in self.tracks.items() if source_ns-t.observed_ns<=self.max_missed_ns}
+        self.axis_histories={key:value for key,value in self.axis_histories.items() if key in self.tracks}
         tracks=list(self.tracks.values())
         for t in tracks:
             process=np.eye(2)*self.acceleration_var;conditioned=False
@@ -67,6 +100,7 @@ class RoadObstacleTracking:
                 if len(z)==2:
                     t.history.append((source_ns,tuple(np.linalg.solve(H[:,:2],z))));t.history=t.history[-20:]
                     t.fit_motion(self.measurement_var)
+                self.fit_observed_axis_motion(t,o,source_ns)
         for j,o in enumerate(observations):
             if j in matched:continue
             key=self._next_id;self._next_id+=1
@@ -76,4 +110,5 @@ class RoadObstacleTracking:
             observed=getattr(o,'point_axes',None)
             history=[(source_ns,o.center_xy)] if observed is None or len(observed)==2 else []
             self.tracks[key]=Track(key,np.array((*o.center_xy,0.,0.),dtype=float),covariance,source_ns,source_ns,1,o,history=history)
+            self.fit_observed_axis_motion(self.tracks[key],o,source_ns)
         return tuple(self.tracks.values())

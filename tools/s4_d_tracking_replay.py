@@ -14,7 +14,7 @@ from edgenode_dynamic_tracking.vehicle_observation import nearest_native
 from edgenode_dynamic_overtake.view_tracker import ViewConsistentTracker
 from edgenode_dynamic_overtake.road_kinematics import RoadObstacleTracking
 
-def replay(directory,output,baseline_view=None,baseline_model=None):
+def replay(directory,output,baseline_view=None,baseline_model=None,network_cache=None):
     assert not output.exists();summary=json.loads((directory/'summary.json').read_text());assert summary.get('rosbag_metadata_present') and summary.get('rosbag_exit_code')==0
     rows=[json.loads(x) for x in (directory/'samples-finalized.jsonl').open()];lead=summary['obstacle_state']['actor_info']['id']['value'];truth=[]
     for row in rows:
@@ -25,7 +25,7 @@ def replay(directory,output,baseline_view=None,baseline_model=None):
         ns=int(inventory['timestamp']);ns=ns*1000 if ns<10**17 else ns
         box=actor['bounding_box']['location'];velocity=actor.get('global_velocity',{});truth.append((ns,[box['x'],box['y']],[velocity.get('x',0.)/3.6,velocity.get('y',0.)/3.6]))
     assert len(truth)>10
-    root=directory.parent;cache=pickle.loads((root/'offline-surveyed-network-cache-d15.pkl').read_bytes());aligned=cache['network'].boundaries.aligned_links
+    root=directory.parent;cache=pickle.loads((network_cache or root/'offline-surveyed-network-cache-d15.pkl').read_bytes());aligned=cache['network'].boundaries.aligned_links
     config=next(iter(yaml.safe_load(Path('/workspace/config/s4_d/tracking.yaml').read_text()).values()))['ros__parameters']
     def make(view):
         base=TrafficTracker(config['mgeo_dir'],measurement_std_m=config['measurement_std_m'],acceleration_std_mps2=config['acceleration_std_mps2'],max_missed_s=config['max_missed_sec'],vehicle_length_prior_m=config['vehicle_length_prior_m'],vehicle_width_prior_m=config['vehicle_width_prior_m'])
@@ -52,19 +52,24 @@ def replay(directory,output,baseline_view=None,baseline_model=None):
         old.filter=loaded['road_kinematics'].RoadObstacleTracking(config['measurement_std_m'],config['acceleration_std_mps2'],config['max_missed_sec'],heading_provider=old.filter.heading_provider)
     if baseline_view is not None:
         spec=importlib.util.spec_from_file_location('edgenode_dynamic_overtake._source_replay_baseline',baseline_view);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);old=module.ViewConsistentTracker.from_existing(old)
-    frames={};outputs=[];session=None;last=None;missing=[]
+    frames={};roof_frames={};outputs=[];session=None;last=None;missing=[]
     start=summary['drive_started_ros_ns'];end=summary['supervisor_stop_requested_ros_ns']
     stamps=np.asarray([t[0] for t in truth],dtype=float);centers=np.asarray([t[1] for t in truth]);velocities=np.asarray([t[2] for t in truth])
-    for topic,ns,msg in messages(directory,('/perception/lidar_frame','/dynamic_tracking/tracks'),0,2**63-1):
+    for topic,ns,msg in messages(directory,('/perception/lidar_frame','/perception/roof_front_lidar_frame','/dynamic_tracking/tracks'),0,2**63-1):
         value=json.loads(msg.data)
         if topic.endswith('lidar_frame'):
-            if value['status']['state'].startswith('READY_'):frames[value['status']['source_stamp_ns']]=value
+            target=roof_frames if 'roof_front' in topic else frames
+            if value['status']['state'].startswith('READY_'):target[value['status']['source_stamp_ns']]=value
             continue
         source=value.get('source_stamp_ns')
         if not value.get('ready') or type(source)is not int or source==last:continue
         if value['tracker_session_id']!=session:old.reset();new.reset();session=value['tracker_session_id'];last=None
         envelope=frames.get(source)
         if envelope is None:missing.append(source);continue
+        roof_source=value.get('observation_scene',{}).get('supplemental_source_ns')
+        if roof_source is not None:
+            if roof_source not in roof_frames:missing.append(roof_source);continue
+            envelope=dict(envelope,d_roof_source_frame=roof_frames[roof_source])
         last=source;ego=value['ego_source_pose'][0];before=old.update(envelope,ego);after=new.update(envelope,ego)
         # Posthoc association and truth interpolation occur only below this line.
         if not start<=source<=end or not truth[0][0]<=source<=truth[-1][0]:continue
@@ -81,6 +86,16 @@ def replay(directory,output,baseline_view=None,baseline_model=None):
             track=min(tracks,key=lambda t:float(np.linalg.norm(t.state[:2]-center)),default=None)
             if track is None or np.linalg.norm(track.state[:2]-center)>5.:continue
             result[name]=dict(id=track.identifier,frames=track.frames,motion=track.motion,near_actual_vehicle_ids=[t.identifier for t in tracks if np.linalg.norm(t.state[:2]-center)<3.],center_xy=track.state[:2].tolist(),velocity_xy_mps=track.state[2:].tolist(),position_error_m=float(np.linalg.norm(track.state[:2]-center)),velocity_error_mps=float(np.linalg.norm(track.state[2:]-velocity)),lateral_x_error_m=float(track.state[0]-center[0]))
+            model=old if name=='before' else new
+            result[name].update(covariance=track.covariance.tolist(),motion_sigma_mps=track.motion_sigma if math.isfinite(track.motion_sigma) else None,road_motion_conditioned=model.filter.process_modes.get(track.identifier,False),axis_motion_evidence=getattr(track,'axis_motion_evidence',None))
+            delta=track.state[:2]-center
+            result[name]['posthoc_position_mahalanobis_sq']=float(delta@np.linalg.solve(track.covariance[:2,:2],delta))
+            if (track.observation.model_length_m is not None and track.speed_mps>.5):
+                from edgenode_dynamic_overtake.lane_clearance import clearance_pair,parallel_clearance
+                pair=next((o.pair for o in cache['bank'].options if o.hops==1 and o.pair is not None),None)
+                if pair is not None:
+                    adapted=dict(center_xy=track.state[:2].tolist(),velocity_xy_mps=track.state[2:].tolist(),heading_rad=math.atan2(track.state[3],track.state[2]),covariance=track.covariance.tolist(),vehicle_length_model_m=track.observation.model_length_m,vehicle_width_model_m=track.observation.model_width_m,road_motion_conditioned=model.filter.process_modes.get(track.identifier,False))
+                    result[name]['nonexecuting_parallel_reservation_offset05']=parallel_clearance(clearance_pair(pair,.5),adapted,cache['body'])
         outputs.append(result)
     result=dict(scope='OFFLINE_IDENTICAL_RECORDED_SENSOR_SOURCES_NOT_MORAI_DRIVING_QUALIFICATION_ACTOR_ONLY_POSTHOC',trial=directory.name,sources=len(outputs),missing_recorded_atomic_frames=sorted(set(missing)),baseline_model_source_sha256=baseline_hashes,baseline_view_source_sha256=hashlib.sha256(baseline_view.read_bytes()).hexdigest() if baseline_view else None,rows=outputs)
     for name in ('before','after'):
@@ -93,5 +108,5 @@ def replay(directory,output,baseline_view=None,baseline_model=None):
     output.write_text(json.dumps(result,indent=2));return result
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('trial',type=Path);p.add_argument('--output',type=Path,required=True);p.add_argument('--baseline-view-tracker',type=Path);p.add_argument('--baseline-model-dir',type=Path);a=p.parse_args();v=replay(a.trial,a.output,a.baseline_view_tracker,a.baseline_model_dir);print(json.dumps({k:x for k,x in v.items() if k!='rows'},indent=2))
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('trial',type=Path);p.add_argument('--output',type=Path,required=True);p.add_argument('--baseline-view-tracker',type=Path);p.add_argument('--baseline-model-dir',type=Path);p.add_argument('--network-cache',type=Path);a=p.parse_args();v=replay(a.trial,a.output,a.baseline_view_tracker,a.baseline_model_dir,a.network_cache);print(json.dumps({k:x for k,x in v.items() if k!='rows'},indent=2))
 if __name__=='__main__':main()

@@ -21,6 +21,7 @@ from .provenance import implementation_sha256
 from .motion_occupancy import future_fixed_pieces
 from .geometry_ops import inflate as exact_inflate
 from .prepared_pp import PreparedPurePursuit
+from .command_envelope import command_limit,BoundedPurePursuit
 
 class DynamicPlanner(Static20Planner):
     def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,lane_clearance_offsets_m=(0.,.2,.35,.5),**kwargs):
@@ -60,8 +61,15 @@ class DynamicPlanner(Static20Planner):
         # Only the D validation copy is accelerated. The actual Control node
         # and completed A/B implementations retain their original PP object.
         original=self.pp;self.pp=PreparedPurePursuit(original)
+        limit=getattr(self,'_d_command_limit',None)
+        if limit is not None:self.pp=BoundedPurePursuit(self.pp,limit)
         try:return super()._rollout(*args,**kwargs)
         finally:self.pp=original
+    def _dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles):
+        previous=getattr(self,'_d_command_limit',None)
+        self._d_command_limit=command_limit(speed,self.config.avoid_speed_kmh,self.pp.wheelbase_m,self.pp.max_wheel_angle_rad,self.config.max_front_steer_normalized)
+        try:return self._rollout(points,pose,speed,actual_curvature,obstacles)
+        finally:self._d_command_limit=previous
     def _follow(self,reference,groups,pose,kwargs,lead=None,reason='D_TRACK_WARMUP',native_clear=False):
         normal=self.normal_guard.plan(reference,groups,pose,**kwargs)
         if normal['blocked']:return self.stop('D_FOLLOW_'+normal['reason'])
@@ -167,7 +175,7 @@ class DynamicPlanner(Static20Planner):
                 for section in ('approach','entry','back'):
                     reason=self._path_safety(m[section],(),self.config.avoid_speed_kmh,geometry_check=False)
                     if reason:check['rejected_primitive']=section;break
-            if not reason:reason=self._rollout(m['points'],pose,self.config.avoid_speed_kmh,kwargs['actual_curvature'],safe_raw)
+            if not reason:reason=self._dynamic_rollout(m['points'],pose,self.config.avoid_speed_kmh,kwargs['actual_curvature'],safe_raw)
             if reason:check['rejected']=reason;self.selected=None;self.pair=None;self._road_area=None;continue
             if not geometry_only:
                 risk=assess(m['points'],pose,max(kwargs['speed_kmh'],self.config.avoid_speed_kmh),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=measured_speed,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)
@@ -214,7 +222,7 @@ class DynamicPlanner(Static20Planner):
         speed=max(kwargs['speed_kmh'],self.config.avoid_speed_kmh)
         reason=self._path_safety(d['points'],raw+static,speed,native_reference=True)
         timing['path_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
-        if not reason:reason=self._rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
+        if not reason:reason=self._dynamic_rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
         timing['rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         if reason:
             self.dynamic_debug['proposal_rejected']=reason;self._clear_proposed_selection();return False
@@ -301,6 +309,7 @@ class DynamicPlanner(Static20Planner):
             if not self._try_entry(reference,groups,pose,lead,value,kwargs):
                 if self.state=='BLOCKED':return self._result()
                 return self._follow(reference,groups,pose,kwargs,lead,'D_PASSING_UNPROVEN')
+            self.dynamic_debug['admitted_rear_sources']=rear_sources
             return self._result(self.dynamic['points'],speed_cap=self.config.avoid_speed_kmh) # Admission already checked every live gate at this pose.
         d=self.dynamic
         if value['tracker_session_id']!=d['tracker_session']:return self.stop('D_TRACKER_SESSION_CHANGED')
@@ -326,7 +335,7 @@ class DynamicPlanner(Static20Planner):
         if retained['blocked']:return self.stop('D_RETAINED_'+retained['reason'])
         reason=self._path_safety(window,raw,kwargs['speed_kmh'],native_reference=True)
         timing['path_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
-        if not reason:reason=self._rollout(path,pose,kwargs['speed_kmh'],kwargs['actual_curvature'],raw)
+        if not reason:reason=self._dynamic_rollout(path,pose,kwargs['speed_kmh'],kwargs['actual_curvature'],raw)
         timing['pp_rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         risk=assess(path,pose,max(kwargs['speed_kmh'],self.config.avoid_speed_kmh),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=now,source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],self.config.avoid_speed_kmh),margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m);self.dynamic_debug['live_prediction']=risk
         timing['timed_traffic_ms']=(time.perf_counter()-mark)*1000

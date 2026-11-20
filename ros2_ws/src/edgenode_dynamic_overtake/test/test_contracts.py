@@ -79,6 +79,29 @@ def test_d_native_geometry_preserves_original_inflations_and_timed_conflict_deci
         points=[tuple(p) for p in rng.normal(size=(8,2))+np.array((202.,1450.))]
         assert inflate(points,.1)==reference_inflate(points,.1)
 
+
+def test_rear_raw_transport_preserves_complete_cdr_source_and_rejects_corruption(tmp_path,monkeypatch):
+    import json,struct
+    from rclpy.serialization import serialize_message
+    from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
+    from std_msgs.msg import Header
+    import edgenode_dynamic_overtake.raw_cloud_transport as transport
+    monkeypatch.setattr(transport,'ROOT',tmp_path/'clouds')
+    header=Header();header.stamp.sec=3;header.stamp.nanosec=123;header.frame_id='d_roof_lidar'
+    original=create_cloud_xyz32(header,[[-12.125,3.25,-.75],[-20.,6.,-1.25]])
+    raw=serialize_message(original);ns=3_000_000_123
+    assert transport.source_stamp(raw)==ns
+    assert transport.source_stamp(b'\x00\x00\x00\x00'+struct.pack('>iI',3,123))==ns
+    files=transport.RawCloudFiles();ref=files.write(raw,ns)
+    restored=transport.read_cloud(json.loads(json.dumps(ref)))
+    assert serialize_message(restored)==raw and restored.header.frame_id=='d_roof_lidar'
+    with pytest.raises(ValueError,match='source mismatch'):transport.read_cloud(dict(ref,source_ns=ns+1))
+    with pytest.raises(ValueError,match='integrity'):transport.read_cloud(dict(ref,sha256='0'*64))
+    from pathlib import Path
+    Path(ref['path']).write_bytes(b'corrupt')
+    with pytest.raises(ValueError,match='integrity'):transport.read_cloud(ref)
+    with pytest.raises(ValueError):transport.source_stamp(b'bad')
+
 def test_finite_native_return_reserves_the_moving_lead_and_rejects_short_lane():
     pair=LanePair([(0.,0.,0.),(143.,0.,0.)],[(0.,3.5,0.),(143.,3.5,0.)],[('native','adjacent')],'left',[143.])
     body=sonata_geometry();m=maneuver(pair,(5.,0.,0.),0.,20.,lead(),body)
@@ -451,6 +474,51 @@ def test_partial_side_support_does_not_invent_front_face_or_shrink_unobserved_po
     assert len(tracker.tracks)==1 and track.state[0]==pytest.approx(predicted,abs=1e-8)
     assert track.covariance[0,0]>before[0,0] and len(track.history)==history
     assert track.observed_ns==4_000_000_000 and np.linalg.eigvalsh(track.covariance).min()>0.
+
+
+def test_single_observed_axis_motion_never_claims_hidden_lateral_certainty_or_static_proof():
+    from edgenode_dynamic_overtake.road_kinematics import RoadObstacleTracking
+    from edgenode_dynamic_overtake.vehicle_observation import PartialVehicleObservation
+    moving=RoadObstacleTracking(heading_provider=lambda center:0.)
+    parked=RoadObstacleTracking(heading_provider=lambda center:0.)
+    for i in range(41):
+        ns=1_000_000_000+i*100_000_000
+        for model,speed in [(moving,10/3.6),(parked,0.)]:
+            x=20.+speed*i*.1
+            observation=PartialVehicleObservation((x,0.),(),None,4.93,2.12,((1.,0.),),(((0.,1.),-.3,.3),))
+            model.update(ns,[observation])
+    car=moving.tracks[1];still=parked.tracks[1]
+    assert car.motion=='MOVING' and not car.history and car.state[2]==pytest.approx(10/3.6,abs=.1)
+    assert car.covariance[3,3]>=9. and car.covariance[1,1]>=moving.measurement_var
+    assert car.axis_motion_evidence['basis'].startswith('OBSERVED_POSITION_AXIS')
+    assert still.motion=='UNKNOWN' and not still.history
+    assert np.linalg.eigvalsh(car.covariance).min()>0.
+
+
+def test_fixed_sensor_pairs_never_reuse_or_pair_different_source_epochs():
+    from edgenode_dynamic_overtake.shared_view import SourcePairs
+    pair=SourcePairs()
+    def frame(ns):return dict(status=dict(source_stamp_ns=ns),points=[])
+    pair.add('main',frame(1_000_000_000));pair.add('roof',frame(1_040_000_000));assert pair.take() is None
+    pair.add('roof',frame(1_001_000_000));result=pair.take()
+    assert result['status']['source_stamp_ns']==1_000_000_000 and result['d_roof_source_frame']['status']['source_stamp_ns']==1_001_000_000
+    pair.add('main',frame(1_000_000_000));assert pair.take() is None
+    for i in range(20):pair.add('main',frame(2_000_000_000+i*100_000_000))
+    assert len(pair.pending['main'])==8
+
+
+def test_shared_sensor_surface_union_keeps_every_raw_piece_and_separates_two_actual_car_sizes():
+    from edgenode_dynamic_overtake.shared_view import join_shared_surfaces
+    from edgenode_dynamic_tracking.kinematics import Observation
+    def rectangle(x,y,length,width):return ((x-length/2,y-width/2),(x+length/2,y-width/2),(x+length/2,y+width/2),(x-length/2,y+width/2))
+    matcher=SimpleNamespace(links=[dict(idx='native',points=[(0.,0.,0.),(100.,0.,0.)],_bbox=(0.,-2.,100.,2.))],bbox_candidate=lambda *args:True)
+    main=Observation((18.8,0.),(rectangle(18.8,0.,.4,1.2),))
+    roof=Observation((20.,0.),(rectangle(20.,0.,4.93,2.12),))
+    adjacent=Observation((20.,3.8),(rectangle(20.,3.8,4.93,2.12),))
+    ahead=Observation((26.,0.),(rectangle(26.,0.,4.93,2.12),))
+    joined=join_shared_surfaces([main],[roof,adjacent,ahead],matcher,4.93,2.12)
+    assert len(joined)==3 and joined[0].footprints==main.footprints+roof.footprints
+    assert adjacent in joined and ahead in joined
 def test_validation_budget_expires_without_execution_and_follow_deferral_never_admits():
     from edgenode_dynamic_overtake.deadline import ValidationBudget
     from edgenode_dynamic_overtake.planner import DynamicPlanner
@@ -509,3 +577,60 @@ def test_inferred_vehicle_center_requires_native_support_but_lane_crossing_remai
     fitted,_=vehicle_observation(car,(10.,-4.,0.),matcher)
     assert fitted is not None and fitted.center_xy==pytest.approx((22.,1.9)) and fitted.footprints is car.footprints
 
+
+
+def test_d_dynamic_command_bound_limits_physical_acceleration_with_speed_overshoot():
+    from edgenode_dynamic_overtake.command_envelope import command_limit
+    for speed in (0.,10.,20.,20.6395458,25.,30.):
+        bound=command_limit(speed,20.,2.84,.610865,.7)
+        assert 0.<bound<=.7
+        assert ((max(speed,20.)+1.)/3.6)**2*math.tan(bound*.610865)/2.84<=1.35+1e-12
+    for invalid in (math.nan,math.inf):
+        with pytest.raises(ValueError):command_limit(invalid,20.,2.84,.610865,.7)
+
+
+def test_d_rollout_command_clip_matches_actual_sign_conversion_without_changing_geometry():
+    from edgenode_dynamic_overtake.command_envelope import BoundedPurePursuit,command_limit
+    from edgenode_control.pure_pursuit import PurePursuit
+    from edgenode_control.steering_command import to_morai_front_steer
+    pp=PurePursuit();limit=command_limit(20.64,20.,pp.wheelbase_m,pp.max_wheel_angle_rad,.7)
+    for side in (-1.,1.):
+        path=[(i*.3,side*.03*(i*.3)**2,0.) for i in range(100)]
+        original=pp.compute(path,0.,0.,0.,3.)
+        clipped=BoundedPurePursuit(pp,limit).compute(path,0.,0.,0.,3.)
+        assert original is not None and abs(original['steering_normalized'])>limit
+        assert to_morai_front_steer(original['steering_normalized'],-1.,limit)==to_morai_front_steer(clipped['steering_normalized'],-1.,.7)
+        for key in original.keys()-{'steering_normalized'}:assert clipped[key]==original[key]
+
+
+def test_d_control_cap_is_scoped_to_dynamic_control_cycle_and_preserves_normal_static(monkeypatch):
+    import json,rclpy
+    from std_msgs.msg import String
+    from edgenode_control.control_node import ControlNode
+    from edgenode_dynamic_overtake.guarded_control import GuardedControl
+    rclpy.init();node=GuardedControl();seen=[]
+    try:
+        node.current_speed_kmh=20.64;node.target_speed_kmh=20.
+        def observe(self):
+            seen.append((self._avoidance_state,self.get_parameter('max_front_steer_normalized').value,self.get_parameter('command_timeout_sec').value))
+        monkeypatch.setattr(ControlNode,'control_loop',observe)
+        for state,strategy in [('NORMAL','NORMAL'),('AVOID_ENTRY','LANE_CANDIDATES'),('NORMAL','DYNAMIC_OVERTAKE')]:
+            node._avoidance_state=state;node.d_debug(String(data=json.dumps(dict(selected_strategy=strategy))))
+            node.control_loop();assert node._avoidance_state==state
+            assert node.get_parameter('max_front_steer_normalized').value==.7
+        assert seen[:2]==[('NORMAL',.7,.6),('AVOID_ENTRY',.7,.6)]
+        assert seen[2][0]=='DYNAMIC_OVERTAKE' and 0.<seen[2][1]<.7 and seen[2][2]==.6
+        node.d_debug(String(data='invalid'));assert node._d_active
+        node.d_debug(String(data='{"selected_strategy":"NORMAL"}'));assert not node._d_active
+    finally:node.destroy_node();rclpy.shutdown()
+
+
+def test_budget_recovers_from_isolated_slow_callback_without_renewing_input_clocks():
+    from edgenode_dynamic_overtake.deadline import ValidationBudget
+    budget=ValidationBudget(.20,.22)
+    for t,cost in [(1.,.17),(1.2,.16),(1.4,.32),(1.6,.18)]:budget.record(t,cost)
+    assert budget.estimate(1.7)==.22
+    # Sustained overload still raises the estimated cost; expiry is wall-time.
+    for t in (1.8,1.9,2.):budget.record(t,.4)
+    assert budget.estimate(2.1)>.3
+    assert budget.estimate(5.)==.22

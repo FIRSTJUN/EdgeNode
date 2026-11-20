@@ -28,6 +28,10 @@ class ViewConsistentTracker(TrafficTracker):
         return result
     def update(self,envelope,ego=None):
         self.observations=observations_from_frame(envelope)
+        roof=envelope.get('d_roof_source_frame')
+        if roof is not None:
+            from .shared_view import join_shared_surfaces
+            self.observations=join_shared_surfaces(self.observations,observations_from_frame(roof),self.matcher,self.length_prior,self.width_prior)
         observations=self.observations;self.observation_models=[];self.nontraffic=[]
         if ego is not None:
             stamp=envelope['status']['source_stamp_ns'];dt=0. if self.filter.source_ns is None else (stamp-self.filter.source_ns)/1e9
