@@ -1,6 +1,6 @@
 # D 현재 고정 센서 — 좌표 검증 및 실주행 재검증 진행
 
-현재 D77은 **미완료**다. 알고리즘 지문은 `02ea7e567a093d6756a61152550fc59d72e2a561a05c86c8151c9ee109a5da57`이며 D76의 원시 표면 기반 유일 대응·추종 중 기하 준비·신선한 입력에서의 준비 경로 재검증을 유지한다. 현재 집중134검사와 전송 역할2검사, 2패키지 빌드를 통과했다. 선정770검사는 준비 경로 보존의 마지막 수정 전 결과이며 최종 선정 회귀는 대기다. D77은 기존 예비 수신자만 UDP로 분리한 정지90초 비교를 진행 중이다. 동일 최종 소스·전송 프로필로 완료한 추월은0이다. 센서·source clock·안전 한도는 유지하며 E/F는 착수하지 않았다.
+현재 D78은 **미완료**다. 알고리즘 지문은 `505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839`다. D77 정지90초 수신 검사는 774 source·최대 간격0.338초·새 HOLD0으로 통과했지만, 실제 출발3.45초에 source 나이0.6176초로 SENSOR_SOURCE_STALE 정지했다. 충돌·금지 경계·물리 C3·도로 포함 등 나머지5종은0이며 전체6종 통과로 집계하지 않는다. 원본 bag에서 새832 epoch가 도착한 뒤에도 이전 rear ROI 완료 대기로 전달되지 않은 순서 문제를 확인해, D 전용 coordinator만 최대2개 원본 epoch를 겹쳐 처리한다. 20ms 정합·0.15초 전달 admission·0.35초 처리 timeout·최종0.5/0.6초 안전 한도·세 원본 관측 일치는 유지한다. 집중135검사와2패키지 빌드 통과 후 실제 브레이크 ACK·정지90초·동일 실패 배치를 순서대로 검증 중이다. 현재 최종 지문의 완료 추월은0이며 E/F는 미착수다. 선정770검사는 과거 D76 수정 전 결과로 최종 회귀 대기다.
 
 이 문서 아래의 D34/D29 및 각 버전 설명은 당시의 순차 기록이다. 최신 실행 상태는 위 요약과 `docs/validation/s4_d_fixed_sensor_progress.json`, 결과 루트의 `RESUME_STATE.json`을 함께 따른다. 끝의 기록에 모든 실패·수정·시험 근거를 보존한다.
 
@@ -373,3 +373,12 @@ ros2 launch edgenode_bringup s4_d_overtake.launch.py \
 ```
 
 종료된 실패 D의 광선·CDR9개 원본14.376GiB는 파일별 전체 복원 검증 후9.042GiB로 보존했다. 추가4개 종료 실패 자료도 같은 검증을 수행했다. 각 trial의 `lossless-ray-source-preservation.json`에 모든 원본 파일 SHA와 복원 명령이 있다. 원본 ledger·bag·요약·실패 판정은 유지했다. CDR 감사 재실행 시 새 view의 `ray-source-archive`로 먼저 복원한다. 관련 도구는 `tools/s4_d_closed_ray_preservation.py`, 집계는 `d74-closed-ray-cdr-lossless-index-r1.json`, `d76-closed-failed-ray-batch-r1.json`이다. 도구가 만든1.730GB forensic 복원 중복만 원본 SHA 일치를 확인하고 해제했으며 `d76-released-forensic-duplicate-receipts-r1.json`에 근거가 있다. 기존 v61/A/B/C 보존 묶음과 유일한 D61 성공의 원시 광선은 변경하지 않았다.
+
+
+## D78 — 세 원본 검출기의 제한된 파이프라인 처리
+
+D77 원본 실패 구간은 `d78-original-d77-pipeline-stop-window-r1.json`, 판정은 `d78-d77-failure-classification-r1.json`에 있다. 단일 epoch의 rear 완료를 기다리는 동안 이미 받은 다음 원본이0.15초 전달 admission을 넘겼다. 이후 두 roof 원본은 bag 독립 수신자에는 있었지만 primary+fallback에서는 수신되지 않아, 마지막 완결 추적 source가0.6초를 넘겼다. 센서 자체 발행 중단이나 Lattice 실행 중 실패로 단정하지 않는다.
+
+D의 `rear_cloud_coordinator.py`에 최대2개 in-flight epoch를 추가했다. 각 검출기와 트래커의 기하·점·원본 source clock은 변경하지 않는다. tracker는 여전히 main과 정확한 roof front/rear source가 모두 일치하는 원본 묶음만 사용한다. 미래·과거·불일치 source, 잘못된 ACK, 두 작업자 정체와 timeout 복구 검사를 포함한 집중135검사와2패키지 빌드를 통과했다. 새 source/profile은 `d78-pipeline-source-profile-before-actual.tar.gz`, 시험 XML은 `d78-pipeline-focused-regression-r2.xml`, 빌드는 `d78-build-r2.log`다.
+
+D78 실행은 기존 D77과 동일한 SHM64MiB primary/UDP212992 요청 fallback 프로필을 명시한다. 실제 완결 추월·복귀·NORMAL3초, 반복·추종·정적 회귀 및 최종 선정검사가 모두 통과하기 전 완료로 변경하지 않는다. 이전 v61/A/B/C 소스·프로필 및 좌표 변환 인증 대상은 보존한다.

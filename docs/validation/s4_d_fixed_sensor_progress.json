@@ -1,6 +1,6 @@
 {
   "status": "D_INCOMPLETE_E_F_NOT_STARTED",
-  "checkpoint": "9f3139112cf1a60bef36d1fa444e819d1fe65933",
+  "checkpoint": "ee40a3ee96ba8c0c3fde82bb73b494d46308d5ba",
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
@@ -10,14 +10,14 @@
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d75_fixed_start5_npc25_k5_pass20_r2",
+  "latest_actual_case": "d77_fixed_start5_npc25_k5_pass20_r2",
   "latest_actual_success": false,
-  "latest_actual_result": "NORMAL_ONLY35S20_065KMH_EPHEMERAL_ID2_MEMORY_CAUSED_CAP0_ALL6ZERO_RESTORED",
+  "latest_actual_result": "NORMAL_ONLY3_45S_SENSOR_SOURCE_STALE_0_617565546_OTHER5ZERO_RESTORED",
   "latest_actual_restored": true,
   "latest_raw_cdr_audit": "d63_fixed_start3p634_npc27p242_k5_pass20_r3/raw-cdr-source-audit-d63-k5-failure-r1.json",
-  "current_source": "D76_RAW_SUPPORT_OWNER_PREP_DURING_FOLLOW_REVALIDATED_RETAINED_GEOMETRY_WITH_D77_DIVERSE_FALLBACK_TRANSPORT",
-  "implementation_sha256": "02ea7e567a093d6756a61152550fc59d72e2a561a05c86c8151c9ee109a5da57",
-  "focused_tests": 134,
+  "current_source": "D78_BOUNDED_TWO_EPOCH_THREE_VIEW_PIPELINE_WITH_D77_DIVERSE_ORIGINAL_TRANSPORT",
+  "implementation_sha256": "505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839",
+  "focused_tests": 135,
   "build_packages": 2,
   "full_selected_regression": {
     "passed": 770,
@@ -42,10 +42,10 @@
   "dense_rear_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json",
   "latest_raw_cdr_audit_scope": "D63_FAILED_RETURN_EXACT_ORIGINAL_SOURCE_PRESERVATION",
   "exact_source_ownership_diagnostic": "/workspace/local_data/s4_d_fixed_sensor_20261120/d48-d45-exact-source-ownership-diagnostic-r1.json",
-  "focused_tests_xml": "local_data/s4_d_fixed_sensor_20261120/d76-focused-regression-r3.xml",
-  "build_log": "local_data/s4_d_fixed_sensor_20261120/d77-build-r1.log",
-  "pending_actual_case": "d61_seed2026112062_01",
-  "stationary_delivery_evidence": "d57-coordinated-passive-r1/summary.json",
+  "focused_tests_xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-pipeline-focused-regression-r2.xml",
+  "build_log": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-build-r2.log",
+  "pending_actual_case": "d78_fixed_start5_npc25_k5_pass20_r3",
+  "stationary_delivery_evidence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d77-diverse-passive-r1.json",
   "stationary_delivery_success": true,
   "original_source_receivers": 2,
   "physical_sensor_configuration_changed": false,
@@ -59,7 +59,7 @@
     "NORMAL": 20
   },
   "safety_validation_upper_kmh": 20,
-  "startup_actuator_ack_required": "local_data/s4_d_fixed_sensor_20261120/d73-startup-actuator-ack-r1.json",
+  "startup_actuator_ack_required": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-startup-actuator-ack-r3.json",
   "first_qualified_metrics": {
     "min_actual_body_gap_m": 2.175988023189021,
     "min_actual_return_gap_m": 12.18327505096579,
@@ -85,16 +85,16 @@
     "absolute_speed_p95_mps": 0.36665150112071415,
     "dominant_id_fraction": 1.0
   },
-  "latest_all_six_zero": true,
+  "latest_all_six_zero": false,
   "pending_actual_trial": null,
   "transport_diagnostics": "docs/s4_d_transport_diagnostics.md",
-  "passive_buffered_test": "local_data/s4_d_fixed_sensor_20261120/d77-diverse-passive-r1.json",
+  "passive_buffered_test": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-diverse-passive-r3.json",
   "host_kernel_changed": false,
   "host_sudo_authentication_required": false,
   "full_selected_current_pending": true,
   "pending_transport_comparison": null,
   "current_transport_profile": "config/s4_d/dds_shm64m_udp208k.xml",
-  "current_transport_profile_sha256": "a9bcea449ea50e6d3db464bcdf66638228b195c89f6b9f9dec62b84fc384ddaf",
+  "current_transport_profile_sha256": "ec046cdfc52a2ce3f7ab9bba917164a8c3b0475edcedb6a2c70d9b3e6e0b8138",
   "d69_terminal_audit_limit": "Original1row finalized preserved; originalmissionaudit failed missing samples.jsonl. No six-zero claim. Newobserver seals terminalrows.",
   "D70_stationary_failed_no_drive": {
     "maximum_coherent_gap_s": 0.741,
@@ -102,5 +102,7 @@
   },
   "role_profile_tests": 2,
   "fallback_transport_profile": "config/s4_d/dds_udp_only_208k.xml",
-  "host_sysctl_request_onhold": true
+  "host_sysctl_request_onhold": true,
+  "maximum_inflight_epochs": 2,
+  "latest_failure_classification": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-d77-failure-classification-r1.json"
 }
