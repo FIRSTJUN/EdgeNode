@@ -16,7 +16,11 @@ def transition_length(pair,pose,speed_kmh):
     original=sample(native,max(0.,min(index.lengths[-1],index.project(point))))[0]
     shifted=sample(pair.adjacent,max(0.,min(pair.adjacent_index.lengths[-1],pair.adjacent_index.project(point))))[0]
     width=math.dist(point[:2],original[:2]);distance=math.dist(point[:2],shifted[:2])
-    return max(22.,4.*speed_kmh/3.6)*math.sqrt(max(1.,distance/max(.1,width)))
+    # Reserve controller response margin below the unchanged 1.5 m/s² gate.
+    # A 22 m reference admitted near that limit failed the next measured-state
+    # PP rollout in the fixed-sensor D31 trial. Longer geometry also reserves
+    # its extra road length and rear exposure; no safety limit is increased.
+    return max(26.,4.7*speed_kmh/3.6)*math.sqrt(max(1.,distance/max(.1,width)))
 
 def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None):
     v=speed_kmh/3.6;origin=pair.original_index.project(pose[:2]);lead_station=pair.original_index.project(lead['center_xy'])
@@ -54,4 +58,4 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
     p,t=sample(pair.adjacent,adjacent_return);back=transition(p[:2],math.atan2(t[1],t[0]),curvature_at(pair.adjacent,adjacent_return),pair.original,end,length)
     tail=center_suffix(pair.original,end,end+tail_m)
     fixed=approach+entry[1:]+hold[1:]+back[1:]+tail[1:]
-    return dict(points=fixed,native_handoff_tail_m=tail_m,approach_end_s=origin+APPROACH_M,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s,acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m)
+    return dict(points=fixed,approach=approach,native_handoff_tail_m=tail_m,approach_end_s=origin+APPROACH_M,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s,acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m)

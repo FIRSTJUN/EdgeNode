@@ -60,7 +60,10 @@ class ViewConsistentTracker(TrafficTracker):
                         surface=(n*np.asarray(old.surface_center_xy)+m*np.asarray(fitted.surface_center_xy))/(n+m)
                         combined=Observation(tuple(surface),old.footprints+fitted.footprints)
                         joint,joint_model=vehicle_observation(combined,ego,self.matcher,length_m=self.length_prior,width_m=self.width_prior,predicted_centers=predicted)
-                        if joint is None:raise ValueError('source-owned joint surface lost native support')
+                        if joint is None:
+                            observations.append(fitted);owner_ids.append(owner)
+                            model['joint_refit_rejected']=joint_model['reason'];self.observation_models.append(model)
+                            continue
                         hypothesis=self.stationary.get(owner)
                         if hypothesis is not None:
                             if hypothesis.consistent(combined,ego):joint=Observation(tuple(hypothesis.center),joint.footprints,joint.surface_center_xy,hypothesis.length,hypothesis.width)

@@ -2,8 +2,13 @@
 import math
 import numpy as np
 from shapely.geometry import Polygon
-from edgenode_planning.avoidance_geometry import swept_body,inflate,convex_hull,polygon_distance
+from edgenode_planning.avoidance_geometry import swept_body as original_swept_body,convex_hull as original_convex_hull
+from edgenode_planning.native_obstacle_geometry import distance
 from edgenode_planning.lane_geometry import PolylineIndex,sample
+
+def convex_hull(points):return original_convex_hull(points,native=True)
+def swept_body(body,first,second):return original_swept_body(body,first,second,native=True)
+def polygon_distance(first,second):return max(0.,distance(first,second)-1e-9)
 
 def rectangle(center,yaw,length,width):
     f=np.array((math.cos(yaw),math.sin(yaw)));l=np.array((-f[1],f[0]));c=np.asarray(center)

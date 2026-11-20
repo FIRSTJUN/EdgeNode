@@ -1,0 +1,4 @@
+rear_sensing_node:
+  ros__parameters:
+    sensor_snapshot_file: /workspace/config/s4_d/user_fixed_sensors_20261120.json
+    sensor_snapshot_sha256: d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5

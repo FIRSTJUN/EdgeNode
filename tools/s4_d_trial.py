@@ -16,6 +16,11 @@ def runtime():
 
 def main():
     output=pathlib.Path(sys.argv[sys.argv.index('--output')+1]);assert not output.exists()
+    from edgenode_dynamic_overtake.fixed_sensor_calibration import SNAPSHOT_SHA256
+    proof=json.loads(pathlib.Path('/workspace/config/s4_d/fixed_sensor_alignment_evidence.json').read_text())
+    assert proof['qualified'] and proof['sensor_snapshot_sha256']==SNAPSHOT_SHA256,'User-fixed sensor coordinate verification is required before any D driving'
+    for filename,expected in proof['transform_files_sha256'].items():
+        assert hashlib.sha256((pathlib.Path('/workspace')/filename).read_bytes()).hexdigest()==expected,'Fixed sensor transform changed since actual stationary calibration'
     rclpy.init();n=Monitor(reliable_supervision=True);n.create_subscription(String,'/dynamic_tracking/tracks',lambda m:n.receive('/dynamic_tracking/tracks',m),1);n.create_subscription(String,'/planning/phase_d_runtime',lambda m:n.receive('/planning/phase_d_runtime',m),1)
     try:
         deadline=time.monotonic()+30
@@ -25,6 +30,8 @@ def main():
         else:raise RuntimeError('D stopped/source-ready admission failed')
         assert n.parameters()['enable_drive'] is False and n.count_publishers('/ctrl_cmd')==1
         assert n.values['/planning/phase_d_runtime']['implementation_sha256']==implementation_sha256()
+        rear=n.values['/planning/phase_d_runtime']['rear_sensing']
+        assert rear['fixed_sensor_snapshot_sha256']==SNAPSHOT_SHA256 and rear['auxiliary_ready'] and not rear['fixed_sensor_faults']
         (output.parent/(output.name+'-admission.json')).write_text(json.dumps(n.snapshot(),indent=2))
     finally:n.destroy_node();rclpy.shutdown()
     import os

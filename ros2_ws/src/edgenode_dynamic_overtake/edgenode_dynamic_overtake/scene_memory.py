@@ -10,7 +10,7 @@ from shapely.geometry import Polygon,Point,GeometryCollection
 from shapely.strtree import STRtree
 from shapely.ops import unary_union
 from edgenode_normal_experiment.observation_memory import NormalObservationMemory
-from edgenode_planning.avoidance_geometry import inflate
+from .geometry_ops import inflate
 from .traffic import projected_piece
 
 def collision_parts(shape):

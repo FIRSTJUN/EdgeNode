@@ -42,17 +42,17 @@ def audit(directory,tag,expect_follow=False):
     # NORMAL continuation is measured by fresh actual Ego status/FSM, not by
     # the cadence of audit-only SDK calls. The successful terminal sample is
     # recorded before break and need not issue another Actor RPC.
-    hold=0.;since=None
+    hold=0.;since=None;speed_floor=summary['trial_spec'].get('normal_speed_floor_kmh',1.);required_normal_hold=summary['trial_spec'].get('normal_resume_seconds',1.)
     for row in rows:
         v=row['values'];d=v.get('/planning/avoidance_debug',{});ages=row.get('ages_s',{})
-        valid=(d.get('dynamic_completed',0)>=1 and d.get('state')=='NORMAL' and v.get('/planning/fsm_state')=='NORMAL_DRIVE' and v.get('/ego_vehicle_status',{}).get('speed_kmh',0)>1. and v.get('/planning/s4_sensor_state',{}).get('ready') and all(ages.get(k,1.)<=.6 for k in ('/ego_vehicle_status','/planning/fsm_state','/planning/avoidance_debug','/planning/local_path')))
+        valid=(d.get('dynamic_completed',0)>=1 and d.get('state')=='NORMAL' and v.get('/planning/fsm_state')=='NORMAL_DRIVE' and v.get('/ego_vehicle_status',{}).get('speed_kmh',0)>=speed_floor and v.get('/planning/target_speed',0)>=speed_floor and v.get('/planning/s4_sensor_state',{}).get('ready') and all(ages.get(k,1.)<=.6 for k in ('/ego_vehicle_status','/planning/fsm_state','/planning/avoidance_debug','/planning/local_path')))
         if valid:
             if since is None:since=row['t']
             hold=max(hold,row['t']-since)
         else:since=None
     result=dict(scope='POSTHOC_TIMESTAMPED_MOVING_ACTOR_BOXES_NO_TRUTH_INPUT_TO_ALGORITHM',trial=directory.name,lead_audit_id=lead_id,source_frames=len(checks),events=events,actual_pass_during_hold=passed,dynamic_completed=completed,ordered_dynamic_phases=ordered,normal_after_return_hold_s=hold,minimum_actual_return_front_gap_m=minimum_return,required_actual_return_front_gap_m=8.,minimum_timestamped_actor_clearance_m=min((min(r['all_actor_clearance_m'].values()) for r in checks),default=None),actual_actor_overlap_frames=collisions,static_lateral_frames=static_lateral,maximum_truth_rpc_clock_error_s=max(rpc_error,default=None),restored=summary.get('restored'),stop_confirmed=summary.get('final_stop_confirmed'),rows=checks,note='Static mission audit minimum_actual_actor_clearance_m uses a frozen spawn box; use this time-matched metric for moving traffic.')
-    result.update(normal_sdk_snapshot_hold_s=sdk_hold,normal_continuation_evidence='CONTINUOUS_FRESH_ACTUAL_EGO_SPEED_AND_NORMAL_FSM_FROM_ROS_SUPERVISION')
-    result['success']=bool(len(checks)>=30 and completed>=1 and ordered and passed and returns and minimum_return>=8. and hold>=.9 and not collisions and not static_lateral and max(rpc_error,default=1.)<.15 and summary.get('restored') and summary.get('final_stop_confirmed') and not summary.get('error'))
+    result.update(normal_sdk_snapshot_hold_s=sdk_hold,required_normal_hold_s=required_normal_hold,normal_speed_floor_kmh=speed_floor,normal_continuation_evidence='CONTINUOUS_FRESH_ACTUAL_EGO_SPEED_AND_NORMAL_FSM_FROM_ROS_SUPERVISION')
+    result['success']=bool(len(checks)>=30 and completed>=1 and ordered and passed and returns and minimum_return>=8. and hold>=required_normal_hold-.1 and not collisions and not static_lateral and max(rpc_error,default=1.)<.15 and summary.get('restored') and summary.get('final_stop_confirmed') and not summary.get('error'))
     if expect_follow:
         moving=[r for r in checks if r['t']>=2.]
         result.update(verification='EXPECTED_NORMAL_FOLLOW_NOT_COMPLETED_OVERTAKE',minimum_actual_follow_gap_m=min((r['actual_follow_gap_m'] for r in checks),default=None),follow_observed_s=summary.get('follow_observed_s'))

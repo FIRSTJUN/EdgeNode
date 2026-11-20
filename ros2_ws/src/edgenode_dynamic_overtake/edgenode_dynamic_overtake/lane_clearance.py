@@ -26,4 +26,6 @@ def parallel_clearance(pair,track,body):
     point,tangent=sample(pair.adjacent,station);pose=(*point[:2],math.atan2(tangent[1],tangent[0]))
     ego=Polygon(swept_body(body,pose,pose));other=Polygon(projected_piece(track,t,age,1.5))
     gap=ego.distance(other)
-    return dict(proven=gap>=.4,minimum_gap_m=gap,required_gap_m=.4,source_age_bound_s=age,prediction_s=t,offset_m=getattr(pair,'clearance_offset_m',0.))
+    # Additional reservation for the changing visible surface during passing.
+    # The live .25m collision floor + .15m tracking envelope remain mandatory.
+    return dict(proven=gap>=.7,minimum_gap_m=gap,required_gap_m=.7,live_collision_and_tracking_margin_m=.4,view_change_reserve_m=.3,source_age_bound_s=age,prediction_s=t,offset_m=getattr(pair,'clearance_offset_m',0.))

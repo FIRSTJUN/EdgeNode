@@ -48,10 +48,13 @@ p.add_argument('--approach-speed-kmh',type=float,default=10.)
 p.add_argument('--seconds',type=float,default=100.)
 p.add_argument('--record-bag',action='store_true')
 p.add_argument('--expect-follow',action='store_true',help='Require NORMAL moving follow for the requested duration; do not count it as a completed overtake')
+p.add_argument('--normal-resume-seconds',type=float,default=3.,help='Continuous post-return NORMAL driving required for D qualification')
+p.add_argument('--normal-speed-floor-kmh',type=float,default=18.,help='Post-return measured and commanded speed floor in the straight D20 trial')
 p.add_argument('--prepare-before-spawn',action='store_true',
  help='Record the ready native candidate bank at the start pose before placing the obstacle')
 a=p.parse_args()
 if not a.tracking_only_seconds:p.error('D runner requires --tracking-only-seconds')
+if not math.isfinite(a.normal_resume_seconds) or a.normal_resume_seconds<1. or not math.isfinite(a.normal_speed_floor_kmh) or a.normal_speed_floor_kmh<=0:p.error('positive normal speed floor and at least one second NORMAL hold required')
 if len(a.additional_motion_kmh)!=len(a.additional_obstacle):p.error('one speed per additional NPC required')
 if a.follow_distance_m is None and a.obstacle is None and not a.autonomous_goal:p.error('--obstacle, --follow-distance-m or --autonomous-goal required')
 if a.autonomous_goal and a.follow_distance_m is not None:p.error('autonomous goal cannot use supervisor distance completion')
@@ -228,7 +231,7 @@ try:
   prepare_before_spawn=a.prepare_before_spawn)
  summary['execution_argv']=list(sys.argv)
  summary['trial_spec']['autonomous_goal']=a.autonomous_goal
- summary['trial_spec'].update(expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
+ summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
  summary['verification']='MORAI_DYNAMIC_OVERTAKE_REQUIRED'
  names=['clipped_footprints','tiled_minimum_area_bounds','native_geometry','footprint_tile_size_m','publish_debug_clouds','time_aligned_obstacles','roi_max_x','ground_z_threshold','source_pair_wait_sec','source_pose_max_gap_sec']
  summary['perception_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(
@@ -445,9 +448,9 @@ try:
    if stage!='NORMAL' or debug.get('dynamic_completed',0):raise RuntimeError('Expected follow entered a lateral maneuver')
    if row['t']>=duration-.2 and ego_driving_samples>=20 and len(moving_match_sources)>=20:
     summary.update(success=True,verification='MORAI_NORMAL_DYNAMIC_FOLLOW_NOT_OVERTAKE',follow_observed_s=row['t'],dynamic_completed=0);break
-  if debug.get('dynamic_completed',0)>=1 and stage=='NORMAL' and v.get('/planning/fsm_state')=='NORMAL_DRIVE' and v['/ego_vehicle_status']['speed_kmh']>1.:
+  if debug.get('dynamic_completed',0)>=1 and stage=='NORMAL' and v.get('/planning/fsm_state')=='NORMAL_DRIVE' and v['/ego_vehicle_status']['speed_kmh']>=a.normal_speed_floor_kmh and v.get('/planning/target_speed',0)>=a.normal_speed_floor_kmh and sensor.get('ready'):
    normal_since=normal_since or time.monotonic()
-   if time.monotonic()-normal_since>=1.:
+   if time.monotonic()-normal_since>=a.normal_resume_seconds:
     summary.update(success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_REQUIRES_INDEPENDENT_AUDIT',normal_resumed_s=time.monotonic()-normal_since,dynamic_completed=debug['dynamic_completed']);break
   else:normal_since=None
   if a.tracking_only_seconds:

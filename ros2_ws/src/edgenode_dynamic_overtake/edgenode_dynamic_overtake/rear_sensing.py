@@ -19,8 +19,10 @@ from .coverage import RaySupport
 from .auxiliary_frame import AuxiliaryAdmission
 from .ray_transport import RayFiles,read as read_ray_file,verify_inline
 from .provenance import implementation_sha256
+from .fixed_sensor_calibration import sensor_profiles,SNAPSHOT,SNAPSHOT_SHA256
+from rcl_interfaces.msg import ParameterDescriptor
 
-SENSORS=dict(main=dict(name='original_main_lidar',offset_x_m=1.19,offset_y_m=0.,minimum_belt_z=-.9,maximum_belt_z=-.4),roof=dict(name='d_roof_hdl64',offset_x_m=0.,offset_y_m=0.,minimum_belt_z=-1.99,maximum_belt_z=-1.49))
+SENSORS=sensor_profiles()
 
 def decode_scene(value):
     sensors=[]
@@ -31,11 +33,14 @@ def decode_scene(value):
             raw=np.frombuffer(encoded,dtype='<f8').reshape((-1,3))
         else:raw=read_ray_file(row['xyz_file'],row['source_ns'])
         sensors.append({k:v for k,v in row.items() if k not in ('xyz_f64_le','xyz_file','source_ns','ray_count')}|dict(ray=RaySupport(raw,row['source_ns']),ray_content_sha256=row.get('xyz_file',{}).get('sha256')))
-    return dict(rear_sensors=sensors,auxiliary_ready=value.get('auxiliary_ready',False),auxiliary_source_ns=value.get('auxiliary_source_ns'),auxiliary_groups=value.get('auxiliary_groups',[]),evidence_published_ns=value.get('published_ns'),auxiliary_errors=value.get('errors',0),auxiliary_reason=value.get('auxiliary_reason'),auxiliary_status_state=value.get('auxiliary_status_state'))
+    return dict(rear_sensors=sensors,auxiliary_ready=value.get('auxiliary_ready',False),auxiliary_source_ns=value.get('auxiliary_source_ns'),auxiliary_groups=value.get('auxiliary_groups',[]),evidence_published_ns=value.get('published_ns'),auxiliary_errors=value.get('errors',0),auxiliary_reason=value.get('auxiliary_reason'),auxiliary_status_state=value.get('auxiliary_status_state'),fixed_sensor_snapshot_sha256=value.get('fixed_sensor_snapshot_sha256'),fixed_sensor_faults=value.get('fixed_sensor_faults',{}))
 
 class RearSensingNode(Node):
     def __init__(self):
         super().__init__('rear_sensing_node');self.ego=EgoHistory();self.attitudes=deque(maxlen=200);self.pending={};self.frames={};self.auxiliary=AuxiliaryAdmission();self.errors=0
+        self.declare_parameter('sensor_snapshot_file',str(SNAPSHOT),ParameterDescriptor(read_only=True))
+        self.declare_parameter('sensor_snapshot_sha256',SNAPSHOT_SHA256,ParameterDescriptor(read_only=True))
+        self.sensor_profiles=sensor_profiles(self.get_parameter('sensor_snapshot_file').value,self.get_parameter('sensor_snapshot_sha256').value);self.frame_faults={}
         self.ray_files=RayFiles()
         self.archive_pub=self.create_publisher(String,'/dynamic_overtake/rear_ray_evidence',QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
         self.pub=self.create_publisher(String,'/dynamic_overtake/rear_scene',QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
@@ -54,6 +59,11 @@ class RearSensingNode(Node):
         if self.attitudes and ns<=self.attitudes[-1][0]:return
         x,y,z,w=(v/norm for v in (q.x,q.y,q.z,q.w));self.attitudes.append((ns,math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)),math.asin(max(-1.,min(1.,2*(w*y-z*x))))))
     def cloud(self,kind,msg):
+        profiles=getattr(self,'sensor_profiles',SENSORS)
+        if msg.header.frame_id!=profiles[kind]['expected_frame_id']:
+            if not hasattr(self,'frame_faults'):self.frame_faults={}
+            self.frame_faults[kind]='FIXED_SENSOR_FRAME_MISMATCH';self.frames.pop(kind,None);self.errors+=1;return
+        if getattr(self,'frame_faults',{}).get(kind):return
         ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         if not -.05<=(self.get_clock().now().nanoseconds-ns)/1e9<=.6:return
         if ns<=self.frames.get(kind,{}).get('source_ns',0):return
@@ -68,7 +78,7 @@ class RearSensingNode(Node):
             pose=self.ego.sample(ns);att=min(self.attitudes,key=lambda row:abs(row[0]-ns)) if self.attitudes else None
             if pose is None or att is None or abs(att[0]-ns)>50_000_000:continue
             try:
-                xyz=gravity_ground_heights(pointcloud_xyz(msg),att[1],att[2]);meta=SENSORS[kind]
+                xyz=gravity_ground_heights(pointcloud_xyz(msg),att[1],att[2]);meta=getattr(self,'sensor_profiles',SENSORS)[kind]
                 # Discard only rays incapable of the below-sensor rear proof.
                 xyz=xyz[np.isfinite(xyz).all(axis=1)&(xyz[:,0]<=0.)&(xyz[:,2]<=meta['maximum_belt_z'])]
                 raw=np.asarray(xyz,dtype='<f8').tobytes()
@@ -86,7 +96,8 @@ class RearSensingNode(Node):
         now=self.get_clock().now().nanoseconds;sensors=[v for v in self.frames.values() if -.05<=(now-v['source_ns'])/1e9<=.6]
         auxiliary=self.auxiliary.snapshot(now);ns=auxiliary['source_ns']
         ready=bool(auxiliary['ready'] and any(row['name']=='d_roof_hdl64' for row in sensors));groups=auxiliary['groups']
-        value=dict(implementation_sha256=implementation_sha256(),actor_api_used=False,published_ns=now,sensors=sensors,auxiliary_ready=ready,auxiliary_source_ns=ns,auxiliary_reason=auxiliary['reason'],auxiliary_status_state=auxiliary['status_state'],auxiliary_groups=groups,errors=self.errors,pending_frames=len(self.pending))
+        faults=getattr(self,'frame_faults',{})
+        value=dict(implementation_sha256=implementation_sha256(),actor_api_used=False,published_ns=now,sensors=sensors,auxiliary_ready=ready and not faults,auxiliary_source_ns=ns,auxiliary_reason=auxiliary['reason'],auxiliary_status_state=auxiliary['status_state'],auxiliary_groups=groups,errors=self.errors,pending_frames=len(self.pending),fixed_sensor_snapshot_sha256=SNAPSHOT_SHA256,fixed_sensor_faults=faults)
         small=dict(value,sensors=[{k:v for k,v in row.items() if k!='xyz_f64_le'} for row in sensors])
         self.pub.publish(String(data=json.dumps(small,allow_nan=False,separators=(',',':'))))
         if archive and self.archive_pub.get_subscription_count():self.archive_pub.publish(String(data=json.dumps(value,allow_nan=False,separators=(',',':'))))

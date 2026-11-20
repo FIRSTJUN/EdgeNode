@@ -71,6 +71,13 @@ def replay(directory,output,baseline_view=None,baseline_model=None):
         center=np.array([np.interp(source,stamps,centers[:,k]) for k in (0,1)]);velocity=np.array([np.interp(source,stamps,velocities[:,k]) for k in (0,1)])
         result=dict(source_ns=source,t=(source-start)/1e9,actual_bbox_center_xy=center.tolist(),actual_velocity_xy_mps=velocity.tolist())
         for name,tracks in [('before',before),('after',after)]:
+            result[name+'_all_track_ids']=[t.identifier for t in tracks]
+            matcher=old.matcher if name=='before' else new.matcher
+            unsupported=[]
+            for t in tracks:
+                support=nearest_native(matcher,t.state[:2])
+                if support is None or support[0]>2.2:unsupported.append(t.identifier)
+            result[name+'_unsupported_native_center_ids']=unsupported
             track=min(tracks,key=lambda t:float(np.linalg.norm(t.state[:2]-center)),default=None)
             if track is None or np.linalg.norm(track.state[:2]-center)>5.:continue
             result[name]=dict(id=track.identifier,frames=track.frames,motion=track.motion,near_actual_vehicle_ids=[t.identifier for t in tracks if np.linalg.norm(t.state[:2]-center)<3.],center_xy=track.state[:2].tolist(),velocity_xy_mps=track.state[2:].tolist(),position_error_m=float(np.linalg.norm(track.state[:2]-center)),velocity_error_mps=float(np.linalg.norm(track.state[2:]-velocity)),lateral_x_error_m=float(track.state[0]-center[0]))
@@ -79,6 +86,7 @@ def replay(directory,output,baseline_view=None,baseline_model=None):
     for name in ('before','after'):
         values=[x[name] for x in outputs if name in x]
         result[name]=dict(matched_sources=len(values),position_error_p95_m=float(np.percentile([x['position_error_m'] for x in values],95)),velocity_error_p95_mps=float(np.percentile([x['velocity_error_mps'] for x in values],95)),maximum_abs_lateral_x_error_m=max(abs(x['lateral_x_error_m']) for x in values),maximum_near_actual_vehicle_id_count=max(len(x['near_actual_vehicle_ids']) for x in values))
+        result[name].update(maximum_all_track_count=max((len(x[name+'_all_track_ids']) for x in outputs),default=0),unsupported_native_center_track_sources=sum(len(x[name+'_unsupported_native_center_ids']) for x in outputs))
         mature=[x for x in values if x['frames']>=25]
         result[name]['mature_sources']=len(mature)
         if mature:result[name].update(mature_position_error_p95_m=float(np.percentile([x['position_error_m'] for x in mature],95)),mature_velocity_error_p95_mps=float(np.percentile([x['velocity_error_mps'] for x in mature],95)))

@@ -38,6 +38,8 @@ class DynamicPlanningNode(Static20PlanningNode):
         if dynamic and planner.state!='BLOCKED' and self.get_parameter('enable_drive').value:
             budget=costs.estimate(time.monotonic());defer,remaining=should_defer(self,now,budget)
             self._d_deadline_state=dict(remaining_source_deadline_s=remaining,required_validation_budget_s=budget,deferred=defer,now_ns=now)
+            matched=self.sensor_guard.matched
+            self._d_deadline_state['input_sources_ns']=dict(main=matched[0]['source_stamp_ns'] if matched else None,pose=self.latest_pose_stamp_ns,traffic=self.traffic.get('source_stamp_ns'),auxiliary=self.rear.get('auxiliary_source_ns'),rays=[(r['name'],r['ray'].source_ns) for r in self.rear.get('rear_sensors',[])])
             if defer:
                 self._d_deadline_deferrals+=1
                 if phase=='active':return

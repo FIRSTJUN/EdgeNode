@@ -10,8 +10,8 @@ rear_lidar_obstacle_node:
     ground_plane_min_seed_points: 5
     ground_plane_neighbor_m: 1.5
     ground_plane_tolerance_m: 0.04
-    ground_z_threshold: -2.09
-    lidar_offset_x_m: 0.0
+    ground_z_threshold: -0.968
+    lidar_offset_x_m: 0.431
     lidar_offset_y_m: 0.0
     lidar_topic: /lidar_rear/points
     localization_timeout_sec: 0.6
@@ -23,7 +23,7 @@ rear_lidar_obstacle_node:
     nearest_distance_topic: /perception/rear_nearest_obstacle_distance
     obstacle_count_topic: /perception/rear_lidar_obstacle_count
     obstacle_height_filter_enabled: true
-    obstacle_max_z_m: -0.79
+    obstacle_max_z_m: 0.332
     obstacles_topic: /planning/rear_obstacles
     oriented_footprints: true
     publish_debug_clouds: false

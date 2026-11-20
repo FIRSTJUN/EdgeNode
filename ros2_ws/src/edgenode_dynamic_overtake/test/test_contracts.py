@@ -17,6 +17,68 @@ def test_absent_rear_returns_are_unproven_and_old_frames_never_clear_space():
 
 def lead():return dict(id=1,center_xy=(35.,0.),velocity_xy_mps=(10/3.6,0.),vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,heading_rad=0.,covariance=np.diag((.01,.01,.005,.005)).tolist(),observed_ns=1_000_000_000)
 
+def test_only_fresh_exact_owned_moving_pieces_use_timed_future_occupancy():
+    from copy import deepcopy
+    from edgenode_dynamic_overtake.motion_occupancy import future_fixed_pieces
+    piece=((34.,-.5),(36.,-.5),(36.,.5),(34.,.5))
+    wall=((34.,3.),(36.,3.),(36.,4.),(34.,4.))
+    track=dict(lead(),usable=True,missed=False,motion='MOVING',road_motion_conditioned=True,lane='native',source_footprints_raw=[piece])
+    value=dict(ready=True,source_stamp_ns=1_000_000_000,tracks=[track])
+    assert future_fixed_pieces([piece,wall],value,now_ns=1_000_000_000)==(wall,)
+    packet=(piece[0],(35.,-.5),piece[1],(36.,0.),piece[2],(35.,.5),piece[3],(34.,0.))
+    # The exact same measured solid survives packet-to-hull normalization.
+    value['tracks'][0]['source_footprints_raw']=[packet]
+    assert future_fixed_pieces([piece,wall],value,now_ns=1_000_000_000)==(wall,)
+    value['tracks'][0]['source_footprints_raw']=[piece]
+    # No approximate spatial matching, lost observations or unsupported model
+    # can turn an unowned raw return into permission to occupy that location.
+    shifted=tuple((x+.01,y) for x,y in piece)
+    assert future_fixed_pieces([shifted,wall],value,now_ns=1_000_000_000)==(shifted,wall)
+    for changes in [dict(motion='UNKNOWN'),dict(motion='STATIONARY'),dict(missed=True),dict(usable=False),dict(observed_ns=900_000_000),dict(road_motion_conditioned=False),dict(lane=None),dict(center_xy=(40.,0.))]:
+        unsafe=deepcopy(value);unsafe['tracks'][0].update(changes)
+        assert future_fixed_pieces([piece,wall],unsafe,now_ns=1_000_000_000)==(piece,wall)
+    assert future_fixed_pieces([piece],value,now_ns=1_600_000_001)==(piece,)
+
+
+def test_moving_current_position_is_not_frozen_into_a_future_safe_entry():
+    from edgenode_dynamic_overtake.motion_occupancy import future_fixed_pieces
+    from edgenode_planning.avoidance_geometry import polygon_distance
+    piece=((23.,-1.),(27.,-1.),(27.,1.),(23.,1.))
+    track=dict(lead(),center_xy=(25.,0.),usable=True,missed=False,motion='MOVING',road_motion_conditioned=True,lane='native',source_footprints_raw=[piece])
+    value=dict(ready=True,source_stamp_ns=1_000_000_000,tracks=[track])
+    points=[(float(i),0. if i<6 else min(3.8,(i-6)*.25),0.) for i in range(61)]
+    # The complete current body is still disjoint; future prediction must
+    # continue to carry this vehicle even though fixed occupancy omits it.
+    assert polygon_distance(sonata_geometry().polygon(0.,0.,0.),piece)>.25
+    assert future_fixed_pieces([piece],value,now_ns=1_000_000_000)==()
+    assert assess(points,(0.,0.,0.),20.,[track],sonata_geometry(),now_ns=1_000_000_000,source_ns=1_000_000_000,minimum_speed_kmh=12.,margin_m=.4)['ready']
+    track['center_xy']=(5.,0.)
+    assert not assess(points,(0.,0.,0.),20.,[track],sonata_geometry(),now_ns=1_000_000_000,source_ns=1_000_000_000,minimum_speed_kmh=12.,margin_m=.4)['ready']
+
+
+def test_d_prepared_rollout_pp_matches_unchanged_control_for_curves_and_replaced_windows():
+    from edgenode_dynamic_overtake.prepared_pp import PreparedPurePursuit
+    from edgenode_control.pure_pursuit import PurePursuit
+    original=PurePursuit();prepared=PreparedPurePursuit(original)
+    rng=np.random.default_rng(61032)
+    for phase in (0.,.5,1.7):
+        path=[(float(i)*.5,float(2*math.sin(i*.04+phase)),.01*i) for i in range(101)]
+        path.insert(20,list(path[19]))
+        for _ in range(80):
+            x=float(rng.uniform(-2.,48.));y=float(2*math.sin(x*.08+phase)+rng.uniform(-.2,.2));yaw=float(rng.uniform(-.2,.2));look=float(rng.uniform(2.5,12.))
+            assert prepared.compute(path,x,y,yaw,look)==original.compute(path,x,y,yaw,look)
+    for invalid in ([],[(0.,0.,0.)]*2,[(0.,0.,0.),(float('nan'),0.,0.)]):
+        assert prepared.compute(invalid,0.,0.,0.) is None
+
+
+def test_d_native_geometry_preserves_original_inflations_and_timed_conflict_decisions():
+    from edgenode_dynamic_overtake.geometry_ops import inflate
+    from edgenode_planning.avoidance_geometry import inflate as reference_inflate
+    rng=np.random.default_rng(61033)
+    for _ in range(100):
+        points=[tuple(p) for p in rng.normal(size=(8,2))+np.array((202.,1450.))]
+        assert inflate(points,.1)==reference_inflate(points,.1)
+
 def test_finite_native_return_reserves_the_moving_lead_and_rejects_short_lane():
     pair=LanePair([(0.,0.,0.),(143.,0.,0.)],[(0.,3.5,0.),(143.,3.5,0.)],[('native','adjacent')],'left',[143.])
     body=sonata_geometry();m=maneuver(pair,(5.,0.,0.),0.,20.,lead(),body)
@@ -151,7 +213,7 @@ def test_rear_cloud_waits_for_later_source_pose_and_attitude_without_inventing_a
     worker=RearSensingNode.__new__(RearSensingNode);ns=2_000_000_000
     worker.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=ns+100_000_000))
     worker.ego=EgoHistory();worker.pending={};worker.frames={};worker.attitudes=deque();worker.errors=0
-    h=Header();h.stamp.sec=2;cloud=create_cloud_xyz32(h,[[-10.,3.,-2.],[-20.,6.,-4.]])
+    h=Header();h.stamp.sec=2;h.frame_id='d_roof_lidar';cloud=create_cloud_xyz32(h,[[-10.,3.,-2.],[-20.,6.,-4.]])
     worker.cloud('roof',cloud);worker.process();assert ('roof',ns) in worker.pending and not worker.frames
     worker.ego.add(ns-20_000_000,(10.,20.,0.),5.);worker.ego.add(ns+20_000_000,(10.2,20.,0.),5.)
     worker.attitudes.append((ns,0.,0.));worker.process();assert not worker.pending and worker.errors==0
@@ -192,9 +254,10 @@ def test_prepared_geometry_is_not_permission_and_current_rear_or_new_raw_hazard_
     assert not planner._admit_proposal(proposal,path,[],(0.,0.,0.),lead_row,value,kwargs)
     assert planner.dynamic is None and planner.state=='NORMAL'
     planner._rear_proof=lambda *args:dict(proven=True);seen=[]
-    def current_hazard(points,obstacles,speed):
+    def current_hazard(points,obstacles,speed,**kwargs):
         seen.extend(obstacles);return 'BODY_COLLISION'
     planner._path_safety=current_hazard
+    planner._body_safety=lambda *args:'' # the new wall is ahead, not at Ego
     planner._rollout=lambda *args:pytest.fail('collision must reject before rollout')
     new_wall=[(10.,-1.),(12.,-1.),(12.,1.),(10.,1.)]
     assert not planner._admit_proposal(proposal,path,[new_wall],(0.,0.,0.),lead_row,value,kwargs)
@@ -410,4 +473,39 @@ def test_return_space_reservation_includes_measured_acceleration_delay():
         return plan['return_start_s']-body.rear_overhang_m-35.-10/3.6*elapsed-4.93/2
     assert gap(constant,accelerating['acceleration_time_penalty_s'])<8.
     assert gap(accelerating,accelerating['acceleration_time_penalty_s'])>=9.-1e-6
+
+def test_fixed_user_sensor_origin_and_same_physical_body_belt_reject_legacy(tmp_path):
+    from edgenode_dynamic_overtake.fixed_sensor_calibration import sensor_profiles
+    sensors=sensor_profiles();rear=sensors['roof']
+    assert rear['offset_x_m']==pytest.approx(.431) and rear['offset_z_m']==pytest.approx(1.078)
+    assert rear['minimum_belt_z']==pytest.approx(-.868) and rear['maximum_belt_z']==pytest.approx(-.368)
+    for row in sensors.values():
+        assert row['minimum_belt_z']+row['offset_z_m']==pytest.approx(.21)
+        assert row['maximum_belt_z']+row['offset_z_m']==pytest.approx(.71)
+    target=np.array((-12.-rear['offset_x_m'],3.8));ray=RaySupport([[*(2*target),-1.2],[*(3*target),-1.8]],2_000_000_000)
+    assert ray.support(target,now_ns=2_000_000_000,minimum_belt_z=rear['minimum_belt_z'],maximum_belt_z=rear['maximum_belt_z'])['proven']
+    assert not ray.support((-12.,3.8),now_ns=2_000_000_000,minimum_belt_z=rear['minimum_belt_z'],maximum_belt_z=rear['maximum_belt_z'])['proven']
+    legacy=tmp_path/'old.json';legacy.write_text('{}')
+    with pytest.raises(ValueError,match='snapshot integrity'):sensor_profiles(legacy)
+
+def test_changed_sensor_frame_latches_and_never_reuses_old_ray_permission():
+    from edgenode_dynamic_overtake.rear_sensing import RearSensingNode
+    from sensor_msgs.msg import PointCloud2
+    worker=RearSensingNode.__new__(RearSensingNode);worker.frames={'roof':{'source_ns':1}};worker.errors=0;worker.pending={};worker.frame_faults={}
+    msg=PointCloud2();msg.header.frame_id='old_roof';worker.cloud('roof',msg)
+    assert worker.frame_faults['roof']=='FIXED_SENSOR_FRAME_MISMATCH' and not worker.frames
+    msg.header.frame_id='d_roof_lidar';worker.cloud('roof',msg)
+    assert worker.frame_faults and not worker.pending
+
+def test_inferred_vehicle_center_requires_native_support_but_lane_crossing_remains_possible():
+    from edgenode_dynamic_overtake.vehicle_observation import vehicle_observation
+    from edgenode_dynamic_tracking.kinematics import Observation
+    def link(y):return dict(idx=str(y),points=[(0.,y,0.),(100.,y,0.)],_bbox=(0.,y-2.2,100.,y+2.2))
+    matcher=SimpleNamespace(links=[link(0.)],bbox_candidate=lambda *args:True)
+    wall=Observation((22.,2.0),(((20.,1.98),(24.,1.98),(24.,2.03),(20.,2.03)),))
+    fitted,debug=vehicle_observation(wall,(10.,-4.,0.),matcher)
+    assert fitted is None and debug['reason']=='D_INFERRED_VEHICLE_CENTER_HAS_NO_NATIVE_TRAFFIC_SUPPORT' and debug['raw_collision_solids_unchanged']
+    matcher.links.append(link(3.8));car=Observation((22.,1.9),(((19.535,.84),(24.465,.84),(24.465,2.96),(19.535,2.96)),))
+    fitted,_=vehicle_observation(car,(10.,-4.,0.),matcher)
+    assert fitted is not None and fitted.center_xy==pytest.approx((22.,1.9)) and fitted.footprints is car.footprints
 
