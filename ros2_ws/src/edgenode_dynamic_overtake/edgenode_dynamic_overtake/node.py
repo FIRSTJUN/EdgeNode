@@ -21,7 +21,7 @@ from .provenance import implementation_sha256,manifest
 
 class DynamicPlanningNode(Static20PlanningNode):
     def __init__(self):
-        self._d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22)};self._d_deadline_deferrals=0;self._d_deadline_state={}
+        self._d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
         self._coherent_snapshot={};self._d_health_ns=0
         self.traffic={};self.rear={};self.rear_history=RearHistory();self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
         super().__init__();old=self.avoidance_planner;old.close()
@@ -50,13 +50,17 @@ class DynamicPlanningNode(Static20PlanningNode):
                 if phase=='active':return
                 # A costly optional lateral admission must not starve the
                 # current lane's fully checked normal following command.
+                follow_budget=self._d_plan_costs['follow'].estimate(time.monotonic())
+                defer_follow,follow_remaining=should_defer(self,now,follow_budget)
+                self._d_deadline_state.update(follow_validation_budget_s=follow_budget,follow_remaining_source_deadline_s=follow_remaining,follow_deferred=defer_follow)
+                if defer_follow:return # Let queued ORIGINAL fresh frames run; publish/renew nothing.
                 follow_fallback=True;planner.lateral_admission_allowed=False
                 self._d_deadline_state['safe_follow_fallback']=True
         began=time.perf_counter()
         try:return PlanningNode.plan(self)
         finally:
             planner.lateral_admission_allowed=True
-            if not follow_fallback:costs.record(time.monotonic(),time.perf_counter()-began)
+            (self._d_plan_costs['follow'] if follow_fallback else costs).record(time.monotonic(),time.perf_counter()-began)
     def drain_d_inputs(self):
         with self._d_input_lock:
             for name,callback in (('d_tracks_sub',self.tracks),('d_rear_sub',self.rear_scene)):

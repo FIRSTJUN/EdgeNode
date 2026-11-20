@@ -121,7 +121,8 @@ class Recorder(Monitor):
   if not r.success:raise RuntimeError(r.message)
  def admit_latest_supervision(self):
   essential={'/ego_vehicle_status','/ctrl_cmd','/collision_data','/planning/target_speed',
-      '/planning/s4_sensor_state','/planning/fsm_state','/planning/goal_state','/planning/avoidance_debug'}
+      '/planning/s4_sensor_state','/planning/fsm_state','/planning/drive_status','/planning/map_match_status',
+      '/planning/local_path','/planning/diagnostics','/planning/goal_state','/planning/avoidance_debug'}
   for sub in self.subscriptions:
    if sub.topic_name not in essential:continue
    latest=None

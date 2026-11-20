@@ -25,12 +25,13 @@ def stationary_startup_validation(values,elapsed_s,grace_s,departed):
         and not debug.get('active') and not debug.get('reason')
         and values.get('/planning/local_path',{}).get('points',0)>=2)
     return bool(values.get('/planning/fsm_state')=='EMERGENCY_STOP'
-        and values.get('/planning/drive_status')=='NOT_READY'
+        and (values.get('/planning/drive_status')=='NOT_READY'
+            or interlock and values.get('/planning/drive_status')=='DISABLED')
         and values.get('/planning/map_match_status')=='MATCHED'
         and values.get('/planning/target_speed')==0.
         and ego.get('speed_kmh',float('inf'))<=.15
         and command.get('accel')==0. and command.get('brake',0.)>=.6
-        and sensor.get('ready') is True and not sensor.get('latched_reason')
+        and sensor.get('ready') is True and not sensor.get('latched_reason') and not sensor.get('recovery_pending')
         and (interlock or normal)
         and not diagnostics.get('route_error')
         )

@@ -281,11 +281,14 @@ def test_prepared_geometry_is_not_permission_and_current_rear_or_new_raw_hazard_
         seen.extend(obstacles);return 'BODY_COLLISION'
     planner._path_safety=current_hazard
     planner._body_safety=lambda *args:'' # the new wall is ahead, not at Ego
-    planner._rollout=lambda *args:pytest.fail('collision must reject before rollout')
+    # Independent prediction may finish before the joined path check; neither
+    # successful prediction nor prepared geometry permits a hazardous path.
+    planner._dynamic_rollout=lambda *args:''
     new_wall=[(10.,-1.),(12.,-1.),(12.,1.),(10.,1.)]
     assert not planner._admit_proposal(proposal,path,[new_wall],(0.,0.,0.),lead_row,value,kwargs)
     assert seen and planner.dynamic is None and planner.state=='NORMAL' and planner.selected is None
     assert planner.dynamic_debug['proposal_rejected']=='BODY_COLLISION'
+    planner._admission_normal_executor.shutdown(wait=True)
 
 
 def test_late_lane_position_is_safe_infeasibility_and_native_tail_covers_timed_handoff():
@@ -988,3 +991,70 @@ def test_nominal_return_reserve_is_bounded_by_real_source_age_and_covariance_wit
     plan=maneuver(pair,(5.,0.,0.),0.,20.,base,sonata_geometry())
     assert plan['required_return_gap_m']==8. and plan['return_time_uncertainty_reserve_m']==pytest.approx(small)
     assert plan['return_end_s']+plan['native_handoff_tail_m']<=160.
+
+
+@pytest.mark.parametrize('failure',['normal','body','path','rollout','normal_exception',None])
+def test_parallel_admission_still_joins_and_requires_every_unchanged_safety_gate(monkeypatch,failure):
+    import threading,time
+    from copy import deepcopy
+    import edgenode_dynamic_overtake.planner as module
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    node=DynamicPlanner.__new__(DynamicPlanner);finished=threading.Event();calls=[]
+    now=1_000_000_000;monkeypatch.setattr(module.time,'time_ns',lambda:now)
+    monkeypatch.setattr(module,'assess',lambda *a,**k:dict(ready=True,reason='CLEAR'))
+    body=sonata_geometry();config=SimpleNamespace(avoid_speed_kmh=20.,observation_padding_m=.05,obstacle_margin_m=.25,tracking_limit_m=.15)
+    pair=LanePair([(0.,0.,0.),(140.,0.,0.)],[(0.,3.5,0.),(140.,3.5,0.)],[('native','adjacent')],'left',[140.])
+    points=[(0.,0.,0.),(140.,0.,0.)];node.body=body;node.config=config
+    node._proposal_generation=1;node.network=SimpleNamespace(road_corridor=None);node.dynamic_debug={};node.dynamic=None;node.state='NORMAL';node.entry_commits=0
+    node._map_sweep_cache={};node._fixed_sweep_cache={};node._admission_normal_executor=None
+    node._map_identity=lambda:'map';node._geometry_context=lambda:'geometry';node._rear_proof=lambda *args:dict(proven=True)
+    def normal(*args,**kwargs):
+        assert kwargs['observation_stamp_ns']==now-100_000_000
+        time.sleep(.01)
+        finished.set()
+        if failure=='normal_exception':raise ValueError('NORMAL validation failed')
+        return dict(blocked=failure=='normal',reason='NORMAL_ROAD_CONTAINMENT_UNPROVEN')
+    node.normal_guard=SimpleNamespace(plan=normal,occupancy=SimpleNamespace(static=SimpleNamespace(tracks=[])))
+    node._body_safety=lambda *args:'BODY_COLLISION' if failure=='body' else ''
+    node._dynamic_rollout=lambda *args:'TRACKING_ERROR' if failure=='rollout' else ''
+    def path(*args,**kwargs):
+        assert finished.is_set() # Fresh retained static history is ready first.
+        calls.append('path');return 'PHYSICAL_BOUNDARY_COLLISION' if failure=='path' else ''
+    node._path_safety=path
+    def stop(reason):node.state='BLOCKED';node.reason=reason
+    node.stop=stop
+    value=dict(source_stamp_ns=now-100_000_000,tracker_session_id='session',ready=True,tracks=[]);saved=deepcopy(value)
+    proposal=dict(generation=1,current_link='native',tracker_session='session',lead_id=1,accepted_geometry=True,dynamic=dict(points=points,approach_end_s=30.,original_ids=['native']),pair=pair,selected=SimpleNamespace(complete_return=False),owner_map_context='map',config=config,body=body,map_proofs=[],fixed_sweeps=[])
+    kwargs=dict(current_link_id='native',speed_kmh=20.,actual_curvature=0.,observation_stamp_ns=now-100_000_000)
+    try:
+        if failure=='normal_exception':
+            with pytest.raises(ValueError,match='NORMAL validation failed'):node._admit_proposal(proposal,points,(),(5.,0.,0.),dict(track=dict(id=1)),value,kwargs)
+        else:
+            admitted=node._admit_proposal(proposal,points,(),(5.,0.,0.),dict(track=dict(id=1)),value,kwargs)
+            assert admitted is (failure is None)
+        assert finished.is_set() and value==saved
+        assert (node.dynamic is not None) is (failure is None)
+        assert node.entry_commits==(1 if failure is None else 0)
+    finally:
+        if node._admission_normal_executor is not None:node._admission_normal_executor.shutdown(wait=True)
+
+
+@pytest.mark.parametrize('age,reason,expected',[(.5,'','DEFER'),(.39,'','FOLLOW'),(.2,'','NORMAL'),(.61,'SENSOR_SOURCE_STALE','NORMAL'),(.5,'SENSOR_FAULT','NORMAL')])
+def test_follow_fallback_also_needs_compute_slack_and_never_defers_real_fault(monkeypatch,age,reason,expected):
+    import edgenode_dynamic_overtake.node as module
+    from edgenode_dynamic_overtake.deadline import ValidationBudget
+    now=10_000_000_000;source=now-round(age*1e9);status=dict(source_stamp_ns=source,frame_received_ns=source,published_ns=now-10_000_000)
+    guard=SimpleNamespace(max_age_ns=600_000_000,timeout_ns=600_000_000,matched=(status,[],now-100_000_000,now-100_000_000),status=status,steady_time_ns=lambda:now)
+    planner=SimpleNamespace(dynamic=None,state='NORMAL',lateral_admission_allowed=True)
+    node=SimpleNamespace(rear={},sensor_guard=guard,latest_pose_stamp_ns=now-20_000_000,traffic=dict(ready=True,source_stamp_ns=source,tracks=[dict(motion='MOVING')]),_sensor_pause=None,sensor_reason=lambda ns:reason,coverage=lambda:dict(auxiliary_ready=True,auxiliary_source_ns=source,evidence_published_ns=now-10_000_000,rear_sensors=[]),avoidance_planner=planner,get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now)),get_parameter=lambda name:SimpleNamespace(value=True),drain_d_inputs=lambda:None,_d_deadline_deferrals=0,_d_deadline_state={},_d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)})
+    calls=[]
+    monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',lambda self:None)
+    monkeypatch.setattr(module.PlanningNode,'drain_atomic_sensor',lambda self:None)
+    monkeypatch.setattr(module.PlanningNode,'plan',lambda self:calls.append('NORMAL' if planner.lateral_admission_allowed else 'FOLLOW'))
+    module.DynamicPlanningNode.plan_with_deadline(node)
+    assert calls==([] if expected=='DEFER' else [expected])
+    assert status['source_stamp_ns']==source and planner.lateral_admission_allowed
+    if expected=='DEFER':
+        assert node._d_deadline_state['follow_deferred']
+        assert not node._d_plan_costs['follow'].costs
+    elif expected=='FOLLOW':assert node._d_plan_costs['follow'].costs

@@ -1,29 +1,29 @@
 {
   "status": "D_INCOMPLETE_E_F_NOT_STARTED",
-  "checkpoint": "354ce0e",
+  "checkpoint": "ed56351837791d9444f5987e9b3c7595bb3b1844",
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
-  "current_rigid_transform_certificate": "config/s4_d/fixed_sensor_alignment_evidence_d54.json",
+  "current_rigid_transform_certificate": "config/s4_d/fixed_sensor_alignment_evidence_d57.json",
   "current_rigid_transform_scope": "UNCHANGED_REAR15_REAR28_PLUS_FRONT15_ONLY_NOT_ALL_RANGES_OR_DRIVING",
   "failed_point_metrics_preserved": {
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d54_fixed_start5_npc30_pass20",
+  "latest_actual_case": "d58_fixed_start5_npc30_pass20",
   "latest_actual_success": false,
-  "latest_actual_result": "SAFE_STOP_AT_RETURN_FRONT_GAP_7_8629_BELOW_UNCHANGED_8M_NO_ARMED_SENSOR_HOLD",
+  "latest_actual_result": "STATIONARY_ARMING_STOP_RAW_IMU_AND_LOCALIZATION_0_302S_GAP_CLOUD_POSE_UNPAIRABLE",
   "latest_actual_restored": true,
-  "latest_raw_cdr_audit": "d51_fixed_start5_npc30_pass20/raw-cdr-source-audit-d51-timed-conflict-r1.json",
-  "current_source": "D55",
-  "implementation_sha256": "e310e2a49d6969f428c205fd5de74ce2f8caf226326fb5e3f4838b2edda5e58c",
-  "focused_tests": 74,
+  "latest_raw_cdr_audit": "d57_fixed_start5_npc30_pass20/raw-cdr-source-audit-d57-failure-r1.json",
+  "current_source": "D58",
+  "implementation_sha256": "f44bb4340d7b316ad792d237f12eb88a6538719fa421b4cf965c70ab598dbf86",
+  "focused_tests": 90,
   "build_packages": 2,
   "full_selected_regression": {
     "passed": 667,
     "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d40-selected-regression-r1.xml",
     "log": "/workspace/local_data/s4_d_fixed_sensor_20261120/d40-selected-regression-r1.log",
-    "source": "D40_ONLY_NOT_D50"
+    "source": "D40_ONLY_NOT_CURRENT_D58"
   },
   "current_layout_qualified_overtakes": 0,
   "E_started": false,
@@ -39,6 +39,15 @@
   "dense_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d44-dense-raw-detector-equivalence-r1.json",
   "dense_rear_actual_raw_equivalence_frames": 20,
   "dense_rear_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json",
-  "latest_raw_cdr_audit_scope": "D51_FAILED_DRIVE_EXACT_RAW_SOURCE_PRESERVATION",
-  "exact_source_ownership_diagnostic": "/workspace/local_data/s4_d_fixed_sensor_20261120/d48-d45-exact-source-ownership-diagnostic-r1.json"
+  "latest_raw_cdr_audit_scope": "D57_FAILED_DRIVE_EXACT_ORIGINAL_SOURCE_PRESERVATION",
+  "exact_source_ownership_diagnostic": "/workspace/local_data/s4_d_fixed_sensor_20261120/d48-d45-exact-source-ownership-diagnostic-r1.json",
+  "focused_tests_xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d58-follow-compute-slack-tests-r2.xml",
+  "build_log": "/workspace/local_data/s4_d_fixed_sensor_20261120/d58-build-r1.log",
+  "pending_actual_case": "d58r2_fixed_start5_npc30_pass20",
+  "stationary_delivery_evidence": "d57-coordinated-passive-r1/summary.json",
+  "stationary_delivery_success": true,
+  "original_source_receivers": 2,
+  "physical_sensor_configuration_changed": false,
+  "source_deadline_sec": 0.6,
+  "admission_source_deadline_sec": 0.5
 }

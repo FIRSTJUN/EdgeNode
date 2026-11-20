@@ -1,6 +1,6 @@
 """D-only dynamic passing; B static behavior is delegated outside an episode."""
 import math,time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor,ThreadPoolExecutor
 from multiprocessing import get_context
 from copy import copy
 import os
@@ -32,17 +32,19 @@ class DynamicPlanner(Static20Planner):
         self.input_admitter=input_admitter;self.lateral_admission_allowed=True
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
         if not self.lane_clearance_offsets_m or any(not 0.<=x<=.5 for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
-        self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
+        self._admission_normal_executor=None;self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
         self.traffic_provider=traffic_provider;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         super().__init__(*args,**kwargs)
         self.normal_guard=CachedNormalSafetyPlanner.from_existing(self.normal_guard)
         self.normal_guard.occupancy=SceneMemory(self.traffic_provider)
         self._proposal_executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=initialize,initargs=(copy(self),));self._proposal_warmup=self._proposal_executor.submit(os.getpid)
+        self._admission_normal_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='d_admission_normal')
     def close(self):
+        if getattr(self,'_admission_normal_executor',None) is not None:self._admission_normal_executor.shutdown(wait=True)
         super().close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
-        state=super().__getstate__();state['traffic_provider']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None
+        state=super().__getstate__();state['traffic_provider']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_admission_normal_executor']=None
         return state
     def reset(self):
         self._proposal_generation=getattr(self,'_proposal_generation',0)+1
@@ -218,21 +220,37 @@ class DynamicPlanner(Static20Planner):
         self._fixed_sweep_cache.update(proposal['fixed_sweeps'])
         timing['map_proof_adoption_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         window=control_local_path(d['points'],pose,max(20.,kwargs['speed_kmh']/3.6*3.))
-        normal=self.normal_guard.plan(window,groups,pose,**kwargs)
-        timing['normal_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
+        # Both jobs see the same immutable source/pose transaction. They own
+        # separate planner state. Joining is mandatory, including exceptions;
+        # no path is committed and no source clock changes before all gates.
+        def check_normal():
+            began=time.perf_counter();result=self.normal_guard.plan(window,groups,pose,**kwargs)
+            return result,(time.perf_counter()-began)*1000.
+        if getattr(self,'_admission_normal_executor',None) is None:
+            self._admission_normal_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='d_admission_normal')
+        pending_normal=self._admission_normal_executor.submit(check_normal)
+        speed=max(kwargs['speed_kmh'],self.config.avoid_speed_kmh)
+        try:
+            all_raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in obstacle_polygons(groups))
+            measured_reason=self._body_safety(pose,pose,all_raw)
+            raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in future_fixed_pieces(obstacle_polygons(groups),value,now_ns=time.time_ns()))
+            began=time.perf_counter()
+            rollout_reason='' if measured_reason else self._dynamic_rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
+            timing['rollout_ms']=(time.perf_counter()-began)*1000.
+            rollout_context=dict(getattr(self,'_collision_context',{}))
+        finally:
+            normal,timing['normal_ms']=pending_normal.result()
+        timing['parallel_normal_and_prediction_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
+        timing['parallel_frame_source_ns']=value['source_stamp_ns']
         if normal['blocked']:
             self._clear_proposed_selection();self.stop('D_ADMISSION_'+normal['reason']);return False
-        all_raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in obstacle_polygons(groups))
-        reason=self._body_safety(pose,pose,all_raw)
-        if reason:
-            self.dynamic_debug['proposal_rejected']='D_MEASURED_'+reason;self._clear_proposed_selection();return False
-        raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in future_fixed_pieces(obstacle_polygons(groups),value,now_ns=time.time_ns()))
+        if measured_reason:
+            self.dynamic_debug['proposal_rejected']='D_MEASURED_'+measured_reason;self._clear_proposed_selection();return False
         static=tuple(tuple(part.exterior.coords)[:-1] for record in self.normal_guard.occupancy.static.tracks for part in collision_parts(record['shape']) if part.geom_type=='Polygon')
-        speed=max(kwargs['speed_kmh'],self.config.avoid_speed_kmh)
         reason=self._path_safety(d['points'],raw+static,speed,native_reference=True)
         timing['path_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
-        if not reason:reason=self._dynamic_rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
-        timing['rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
+        if not reason and rollout_reason:
+            reason=rollout_reason;self._collision_context=rollout_context
         if reason:
             self.dynamic_debug['proposal_rejected']=reason;self._clear_proposed_selection();return False
         risk=assess(d['points'],pose,speed,[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],speed),horizon_s=2.3,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)

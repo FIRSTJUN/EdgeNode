@@ -44,3 +44,13 @@ def test_motion_during_rpc_wait_cannot_be_hidden_by_a_later_stationary_snapshot(
         observation.observe('/ego_vehicle_status',{'speed_kmh':0.})
         assert observation.departed
         assert not stationary_startup_validation(ready_stationary(),.1,3.,observation.departed)
+
+
+def test_recorded_startup_interlock_can_arrive_before_drive_status_but_never_mask_sensor_recovery():
+    values=ready_stationary();values['/planning/drive_status']='DISABLED'
+    assert not stationary_startup_validation(values,.1,3.,False)
+    values['/planning/avoidance_debug'].update(state='VALIDATING',reason='WAIT_FRESH_VALIDATION',blocked=True)
+    assert stationary_startup_validation(values,.1,3.,False)
+    assert not stationary_startup_validation(values,.1,3.,True)
+    values['/planning/s4_sensor_state']['recovery_pending']=True
+    assert not stationary_startup_validation(values,.1,3.,False)

@@ -193,3 +193,24 @@ D55는 복귀 계획에 기존 최악 source age0.6초의 lead 전진 거리, �
 D55 집중74검사·2패키지 빌드 통과, 지문 `e310e2a49d6969f428c205fd5de74ce2f8caf226326fb5e3f4838b2edda5e58c`. 가속 지연 회귀의 기대값도 새 추가 예약 여유를 포함하도록 강화했다. 실제 D54 초반 관측26source의 비실행 재생에서 모두 실제143.0168m 안의 복귀/인계 길이를 예약할 수 있었다. 근거 `d55-d54-finite-return-reservation-replay-r1.json`은 실제 주행 성공을 대신하지 않는다. D54의 좌표/원본 전달 의존 파일 SHA는 그대로라 해당 인증을 재사용한다. 현재 source를 고정하고 같은 MORAI 배치를 준비하며, 이 시점의 저장은 **D 미완료 체크포인트**다. E/F는 미착수다.
 
 저장 공간은 원래 복원된 과거 S4 실험의 닫힌 bag도 명시적 허용 루트의 하위 시험 폴더에서 원본 전체 SHA·크기 왕복 일치를 검사해 확보한다. 원래 success/null/실패·복원 판정은 영수증에 그대로 남긴다. v61/A/B/C 완료 결과 루트는 계속 제외하며 성공/실패 메시지를 제거하지 않는다. 실제 압축 대상/복원 명령/byte proof는 `legacy-nested-closed-bag-preservation-batch-r1.json`과 각 원래 시험 폴더의 `lossless-bag-preservation.json`에 있다.
+
+
+D55 첫 시험은 실제 출발 전 VALIDATING과 이전 DISABLED 토픽의 수신 순서 차이로 관측기가 거부했다. 물리 제어 및 안전 gate는 변경하지 않고, 현재 필수 감독 토픽을 함께 갱신하며 정확한 정지 interlock만 허용하도록 관측기를 수정했다. D55r2는35초 NORMAL 추종 후 추월 미완료로 실패·복원했다.4.18초의 유효 후보는 원래 source age0.51438초>0.5초 진입 gate로 거부됐고 계산189.89ms 중 NORMAL78.38ms·PP55.30ms였다. 초기 후보의 유한 native 공간 부족과 이후 source 지연/예측 충돌을 구분하며 안전한 추월 불가능의 물리적 증명으로 해석하지 않는다.
+
+D56은 별도 D planner에서 동일 불변 source/pose에 대한 NORMAL 안전 계산과 미래 충돌 PP 계산을 병렬 수행한다. 모든 작업을 예외 상황까지 join하고 원래 raw 차체·경계·정적 경로·동적 예측·후방·0.5초 진입/0.6초 source 검사를 전부 통과한 뒤에만 진입한다. 기존 A/B/C/v61 소스와 기본 Launch는 변경하지 않았다. 초기 검사1실패는 이전 순서를 가정한 fixture의 PP stub 누락이었으며 원본 로그를 보존했다. r2 집중81검사 통과·2패키지 빌드 성공. 실행 지문 `14807bb0d2bfa2f27e749fd83784aeacaad996391817c5c3d7852a9a2a113b71`, `d56-runtime-frozen-manifest-r1.json`에 native binary와 D54 좌표/전달 의존 SHA를 연결했다. 현재 동일5m/30m·Ego20/NPC10 실제 MORAI 재시험을 진행하며 성공이나 D 완료로 집계하지 않는다.
+
+
+D56 실제5/30 배치는 ENTRY→HOLD·약20km/h까지 진행했으나12.246초 `SENSOR_SOURCE_STALE`로 실패·장면 복원했다. source age0.60867초로 원래0.6초 한도를 넘었고 완주/복귀 성공이 아니다. 독립 감사에서 충돌0·빈 경로0·금지/물리 경계0·도로 미증명0, **armed sensor HOLD1개**였으며 동적 추월 감사는 실패다. 추적·광선·원시CDR·IMU 감사는 통과했고 IMU539source의 원래 모든 필드가 같았다. 원본 LiDAR bag은 계속 수신했지만 경량 rear raw relay가11.615~12.195초의0.580초 source 공백을 보였다. 당시 coordinator timeout은 증가하지 않았으며 geometry 계산 과부하와 실제 물리센서 전체 단절을 원인으로 단정하지 않는다. 근거 `d56-source-latency-failure-window-r1.json`, `d56-exact-raw-epoch-availability-r1.json` 및 원시 bag을 보존한다.
+
+D57은 고정 후방 LiDAR의 원래 BEST_EFFORT pub/주기/모든 물리 설정을 유지한 채 D 전용 독립 ROS 수신 프로세스 하나를 추가한다. 두 프로세스가 받은 완전한 원래CDR의 source/길이/SHA를 검증하고 하나의 canonical 원본 참조 발행자가 단조 source만 발행한다. 같은 source의 다른 bytes는 integrity fault로 고정해 이후 발행을 중지하며, 늦거나 오래된 메시지는 시각을 갱신하지 않는다. 원래 CDR decode/file helper의 AST가 동일함을 보존했고 변환·점·필터·센서/차체/경계/제어 안전 기준은 변경하지 않았다. 집중85검사·2패키지 빌드 통과 후 실제 정지30초 원본 일치/연속 검증 중이다. 새 센서 배치의 완결 추월은 아직0회이며 D/E/F 미완료다.
+
+
+D57 정지30초 실제 검증 통과: 결합267source·최대 공백0.233초, IMU 원본831source 검증, 두 수신 경로의 중복648source 일치, 독립 경로51source 채택, 새 오류/timeout/HOLD0. `d57-coordinated-passive-r1/summary.json` 및 [D57 좌표/전달 인증](../config/s4_d/fixed_sensor_alignment_evidence_d57.json)에 연결했다. 초기 coordinator timeout3은 평가 시작 전 누적이며 평가 중 증가0이다. 실행 지문 `884747826a8e23e4c0e68e5784f9a66ab0bf80f825bcbbaacec3735cbb8e3f83`. 이는 정지 원본 전달 검증이며 실제 추월 성공을 대신하지 않는다. 같은5/30·Ego20/NPC10·NORMAL18이상3초의 실제 MORAI 재시험을 시작했다.
+
+
+D57 첫 실제 시험은4.602초 NORMAL에서 source age0.63843초로 중단·복원됐다. 이 구간 canonical 원본의 최대 공백은 약0.326초로 D56의0.580초보다 줄었지만, 새 결합 프레임이4.413초 발행된 동안 이전 source로 NORMAL fallback 계산137.8ms가 실행돼 감독 callback이 지연됐다. `d57-source-gap-window-r1.json`에 원시·canonical·paired·두 detector·tracking·Planning 시각을 보존했다. 원본 CDR/IMU 감사는 통과했으며, 짧은 미완결 시험의 추적/광선/동적 감사 실패를 성공으로 바꾸지 않는다.
+
+D58은 원래 source/producer/receipt/steady/pose/auxiliary deadline의 남은 시간에 대해 lateral admission뿐 아니라 NORMAL fallback의 최근 계산 예산도 검사한다. 예산이 없으면 경로/명령/시각을 새로 발행하지 않고 queued 원래 입력을 받을 시간을 준다. 이미 만료되거나 fault인 입력은 deferral 없이 기존 정지 로직으로 전달한다. 기본 Control watchdog·0.6초 source 한도는 유지한다. 집중90검사(r2)·2패키지 빌드 통과, 지문 `f44bb4340d7b316ad792d237f12eb88a6538719fa421b4cf965c70ab598dbf86`. r1의5실패는 mock node의 rear diagnostic fixture 누락이었고 원본 로그를 유지했다. 변환/원본 전달 의존 SHA는 D57과 같아 D57 정지 검증 인증을 재사용한다. 같은5/30 실제 재시험을 진행한다.
+
+
+D58 첫 실제 시험은arming 응답5.05초 동안 실제 속도0인 상태에서5.512초 source/input timeout으로 중단·복원했다. D58의 fallback deferral 자체는 남은0.0487초<계산0.16초에서 발행 없이 대기한 사실을 확인했다. 이때 bag 원시IMU 및 원래Localization source가4.900→5.202초(0.302초), 전방 LiDAR4.912→5.279초(0.367초)로 끊겼고, source4.912 cloud는 기존 자세 최대 결합 공백0.25초를 넘겨 두 detector에서 LOCALIZATION_UNAVAILABLE이 됐다. 전체 센서의 원시 source 공백과 D 내부 relay 누락/계산 지연을 구분한다. `d58-arming-deadline-latency-window-r1.json`, `d58-detector-input-source-failure-window-r1.json`, `d58-raw-imu-localization-source-gap-r1.json`과 원시 bag을 보존했다. 동일 D58 지문/설정으로 r2를 진행하며 실제 정상 주행 성공으로 세지 않는다.

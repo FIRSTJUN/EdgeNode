@@ -50,23 +50,34 @@ def read_cloud(reference):
 
 class RearRawTransportNode(Node):
     def __init__(self):
-        super().__init__('rear_raw_transport_node');self.files=RawCloudFiles();self.last_source=None;self.errors=0;self.count=0;self.maximum_gap_s=0.
+        from .cloud_redundancy import OriginalSourceLedger
+        super().__init__('rear_raw_transport_node');self.ledger=OriginalSourceLedger();self.files=RawCloudFiles();self.last_source=None;self.errors=0;self.count=0;self.maximum_gap_s=0.
         self.pub=self.create_publisher(String,'/dynamic_overtake/rear_raw_cloud',QoSProfile(depth=5,reliability=ReliabilityPolicy.RELIABLE))
         self.status_pub=self.create_publisher(String,'/dynamic_overtake/rear_raw_transport_status',1)
         self.create_subscription(PointCloud2,'/lidar_rear/points',self.cloud,QoSProfile(depth=5,reliability=ReliabilityPolicy.BEST_EFFORT),raw=True)
+        self.create_subscription(String,'/dynamic_overtake/rear_original_fallback',self.fallback,5)
         self.create_timer(.2,self.status)
     def cloud(self,raw):
         try:
             source=source_stamp(raw);now=self.get_clock().now().nanoseconds
             if not -.05<=(now-source)/1e9<=.6:return
-            if self.last_source is not None and source<=self.last_source:return
             reference=self.files.write(raw,source)
-            if self.last_source is not None:self.maximum_gap_s=max(self.maximum_gap_s,(source-self.last_source)/1e9)
-            self.last_source=source;self.count+=1
-            self.pub.publish(String(data=json.dumps(reference,separators=(',',':'))))
+            self.publish_original(reference,now,'primary')
         except (ValueError,OSError):self.errors+=1
+    def fallback(self,msg):
+        from .cloud_redundancy import verified_original_reference
+        try:
+            reference=verified_original_reference(json.loads(msg.data))
+            self.publish_original(reference,self.get_clock().now().nanoseconds,'fallback')
+        except (ValueError,OSError,KeyError,TypeError):self.errors+=1
+    def publish_original(self,reference,now,role):
+        if not self.ledger.admit(reference,now,role):return
+        source=reference['source_ns']
+        if self.last_source is not None:self.maximum_gap_s=max(self.maximum_gap_s,(source-self.last_source)/1e9)
+        self.last_source=source;self.count+=1
+        self.pub.publish(String(data=json.dumps(reference,separators=(',',':'))))
     def status(self):
-        self.status_pub.publish(String(data=json.dumps(dict(source_ns=self.last_source,published_ns=self.get_clock().now().nanoseconds,received_sources=self.count,errors=self.errors,maximum_source_gap_s=self.maximum_gap_s,original_cdr_bytes_preserved=True,sensor_configuration_changed=False,actor_api_used=False,vehicle_commands_published=False))))
+        self.status_pub.publish(String(data=json.dumps(dict(source_ns=self.last_source,published_ns=self.get_clock().now().nanoseconds,received_sources=self.count,errors=self.errors,maximum_source_gap_s=self.maximum_gap_s,independent_original_receivers=2,accepted_by_receiver=self.ledger.accepted,duplicate_originals_verified=self.ledger.duplicates,integrity_fault=self.ledger.integrity_fault,original_cdr_bytes_preserved=True,sensor_configuration_changed=False,actor_api_used=False,vehicle_commands_published=False))))
 
 def main(args=None):
     rclpy.init(args=args);node=RearRawTransportNode()
