@@ -13,6 +13,7 @@ from edgenode_planning.lane_geometry import arc
 from edgenode_planning.search_budget import check as check_search_budget
 from edgenode_planning.static_obstacle_planner import bicycle_step
 from .command_envelope import D_PREDICTION_TIME_SEC
+from .vector_pp import PreparedLookahead
 
 def dynamic_rollout(self, points, pose, speed, actual_curvature, obstacles, duration_s=None):
     self._check_phase='PP_ROLLOUT'
@@ -38,13 +39,13 @@ def dynamic_rollout(self, points, pose, speed, actual_curvature, obstacles, dura
     applied_angle=requested_angle=previous_angle
     queue=deque()
     duration=self.config.rollout_seconds if duration_s is None else duration_s
+    prepared_lookahead=PreparedLookahead(points,self.config.lookahead_min_m,self.config.lookahead_max_m,self.config.lookahead_preview_time_sec,self.config.lookahead_heading_budget_rad)
     for tick in range(math.ceil(duration/dt)):
         check_search_budget(self)
         if duration_s is not None and tick%max(1,round(self.config.control_rate_hz*.1))==0:
             points=control_local_path(fixed_points,pose,self._control_horizon_m)
-        lookahead=path_lookahead_distance(velocity*3.6,points,pose,
-            self.config.lookahead_min_m,self.config.lookahead_max_m,
-            self.config.lookahead_preview_time_sec,self.config.lookahead_heading_budget_rad)
+        if prepared_lookahead.points is not points:prepared_lookahead=PreparedLookahead(points,self.config.lookahead_min_m,self.config.lookahead_max_m,self.config.lookahead_preview_time_sec,self.config.lookahead_heading_budget_rad)
+        lookahead=prepared_lookahead.get(velocity*3.6,pose)
         if lookahead is None:return 'INVALID_LOOKAHEAD'
         response=PurePursuit.compute_compensated(self.pp,points,*pose,speed_kmh=velocity*3.6,
             measured_curvature=math.tan(applied_angle)/self.config.wheelbase_m,

@@ -33,6 +33,23 @@ def main():
             elif saved['message_digest']!=digest_message(message):errors.append(dict(source_ns=source,reason='BAG_AND_ORIGINAL_CDR_FIELDS_DIFFER'))
             else:matched_bag_sources.add(source)
     first=summary['drive_started_ros_ns']-600_000_000;last=summary['supervisor_stop_requested_ros_ns']+600_000_000;decision_sources=set()
+    main_sources={};main_pointers=set();main_matches=set()
+    for record in manifest.get('main_raw_cloud_cdr_files',[]):
+        data=(archive/record['path']).read_bytes();source=record['source_ns']
+        if len(data)!=record['bytes'] or hashlib.sha256(data).hexdigest()!=record['sha256'] or source_stamp(data)!=source:
+            errors.append(dict(source_ns=source,reason='MAIN_ORIGINAL_CDR_INTEGRITY'));continue
+        cloud=deserialize_message(data,PointCloud2)
+        if cloud.header.frame_id!='/map':errors.append(dict(source_ns=source,reason='FIXED_MAIN_FRAME_CHANGED'))
+        main_sources[source]=dict(sha256=record['sha256'],message_digest=digest_message(cloud))
+    for topic,ns,message in messages(directory,['/dynamic_overtake/paired_main_raw_cloud','/lidar/points'],0,2**63-1):
+        if topic.endswith('paired_main_raw_cloud'):
+            ref=json.loads(message.data);source=ref['source_ns'];main_pointers.add(source);saved=main_sources.get(source)
+            if saved is None or saved['sha256']!=ref['sha256']:errors.append(dict(source_ns=source,reason='MAIN_POINTER_ORIGINAL_CDR_NOT_PRESERVED'))
+        else:
+            source=message.header.stamp.sec*10**9+message.header.stamp.nanosec;saved=main_sources.get(source)
+            if saved is not None:
+                if saved['message_digest']!=digest_message(message):errors.append(dict(source_ns=source,reason='MAIN_BAG_AND_ORIGINAL_CDR_FIELDS_DIFFER'))
+                else:main_matches.add(source)
     for record in manifest['files']:
         if not Path(record['path']).name.startswith('roof-'):continue
         ns=record['source_ns']
@@ -40,5 +57,6 @@ def main():
             decision_sources.add(ns)
             if ns not in sources:errors.append(dict(source_ns=ns,reason='DECISION_RAY_ORIGINAL_CDR_NOT_PRESERVED'))
     result=dict(scope='CLOSED_BAG_ORIGINAL_CDR_BYTES_SOURCE_CLOCKS_AND_ALL_POTENTIAL_DECISION_RAYS_NO_TRUTH',original_cdr_sources_verified=len(sources),bag_pointer_sources=len(pointers),bag_and_cdr_exact_message_field_matches=len(matched_bag_sources),bag_only_original_sources=len(bag_only),potential_decision_roof_ray_sources=len(decision_sources),errors=errors,success=bool(len(sources)>=30 and len(decision_sources)>=10 and not errors))
+    result.update(original_main_cdr_sources_verified=len(main_sources),coordinated_main_pointer_sources=len(main_pointers),main_bag_exact_field_matches=len(main_matches))
     out.write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2));return 0 if result['success'] else 1
 if __name__=='__main__':raise SystemExit(main())

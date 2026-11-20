@@ -3,6 +3,7 @@ import math
 from edgenode_planning.lane_geometry import PolylineIndex,sample,arc,curvature_at
 from edgenode_planning.lattice_path import transition,center_suffix
 from edgenode_static20_experiment.entry_search import matched_approach_prefix
+from .return_safety import nominal_return_reserve
 
 APPROACH_M=8.0
 
@@ -32,7 +33,8 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
     adjacent=pair.adjacent_index.project(sample(pair.original,entry_station)[0])
     # An estimated completion time reserves map space; the actual front gap
     # is re-proved from fresh observations before the fixed return begins.
-    separation=return_gap_m+body.rear_overhang_m+lead['vehicle_length_model_m']/2+1.
+    return_reserve=nominal_return_reserve(lead,row[1],lead_speed)
+    separation=return_gap_m+body.rear_overhang_m+lead['vehicle_length_model_m']/2+1.+return_reserve
     initial=v if initial_speed_kmh is None else max(0.,min(v,initial_speed_kmh/3.6))
     # Space reservation includes acceleration from the measured approach
     # speed. Constant requested speed from the first point starts RETURN too
@@ -58,4 +60,4 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
     p,t=sample(pair.adjacent,adjacent_return);back=transition(p[:2],math.atan2(t[1],t[0]),curvature_at(pair.adjacent,adjacent_return),pair.original,end,length)
     tail=center_suffix(pair.original,end,end+tail_m)
     fixed=approach+entry[1:]+hold[1:]+back[1:]+tail[1:]
-    return dict(points=fixed,approach=approach,native_handoff_tail_m=tail_m,approach_end_s=origin+APPROACH_M,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s,acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m)
+    return dict(points=fixed,approach=approach,native_handoff_tail_m=tail_m,approach_end_s=origin+APPROACH_M,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s,acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m,return_time_uncertainty_reserve_m=return_reserve)

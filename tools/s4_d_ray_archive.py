@@ -39,6 +39,17 @@ class RayArchive:
                 except OSError:shutil.copyfile(source,destination)
             except FileNotFoundError:continue
             self.seen.add(key)
+        for source in Path('/tmp/edgenode_d_main_clouds').glob('*/*.cdr'):
+            key=('main-raw-cloud-cdr',source.parent.name,source.name)
+            if key in self.seen:continue
+            try:
+                if source.stat().st_mtime<self.oldest_mtime:self.seen.add(key);continue
+                destination=self.directory/'main-raw-cloud-cdr'/source.parent.name/source.name
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                try:os.link(source,destination)
+                except OSError:shutil.copyfile(source,destination)
+            except FileNotFoundError:continue
+            self.seen.add(key)
     def finalize(self):
         self.capture();rows=[]
         for filename in sorted(self.directory.glob('*/*.bin')):
@@ -49,7 +60,10 @@ class RayArchive:
         clouds=[]
         for filename in sorted((self.directory/'raw-cloud-cdr').glob('*/*.cdr')):
             data=filename.read_bytes();clouds.append(dict(path=str(filename.relative_to(self.directory)),source_ns=source_stamp(data),sha256=hashlib.sha256(data).hexdigest(),bytes=len(data)))
-        (self.directory/'manifest.json').write_text(json.dumps(dict(scope='EXACT_ATOMIC_TRANSPORT_BYTES_PRESERVED_BY_READ_ONLY_TRIAL_OBSERVER',files=rows,raw_cloud_cdr_files=clouds),indent=2))
+        main_clouds=[]
+        for filename in sorted((self.directory/'main-raw-cloud-cdr').glob('*/*.cdr')):
+            data=filename.read_bytes();main_clouds.append(dict(path=str(filename.relative_to(self.directory)),source_ns=source_stamp(data),sha256=hashlib.sha256(data).hexdigest(),bytes=len(data)))
+        (self.directory/'manifest.json').write_text(json.dumps(dict(scope='EXACT_ATOMIC_TRANSPORT_BYTES_PRESERVED_BY_READ_ONLY_TRIAL_OBSERVER',files=rows,raw_cloud_cdr_files=clouds,main_raw_cloud_cdr_files=main_clouds),indent=2))
         return len(rows)
 
 def main():

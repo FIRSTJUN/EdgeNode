@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Losslessly compress closed, FAILED D prototype bags, with verified restore.
+"""Losslessly preserve closed S4 experiment bags, with verified restore.
 
 Only SQLite's byte representation changes. Metadata, summaries, raw messages,
 source snapshots and logs remain. A full gzip round trip SHA256 match is
@@ -11,17 +11,35 @@ from pathlib import Path
 
 ROOT=Path('/workspace/local_data/s4_d_dynamic_overtake_20261119')
 ROOTS=(ROOT,Path('/workspace/local_data/s4_d_fixed_sensor_20261120'))
+LEGACY_ROOTS=tuple(Path('/workspace/local_data',name) for name in
+    ('s4_followup_20261118','s4_static_integrated_validation_20261118',
+     's4_integrated_lattice_20261117','s4_live_validation_20261117'))
 def digest(stream):
     h=hashlib.sha256();size=0
     while block:=stream.read(4*1024*1024):h.update(block);size+=len(block)
     return h.hexdigest(),size
 def file_digest(filename):
     with filename.open('rb') as stream:return digest(stream)
-def compress(trial,codec='gzip',restoration_receipt=None,include_closed_d_success=False):
-    trial=trial.resolve();assert trial.parent in ROOTS and trial.is_dir()
-    summary=json.loads((trial/'summary.json').read_text());assert not summary.get('success') or include_closed_d_success
+def compress(trial,codec='gzip',restoration_receipt=None,include_closed_d_success=False,include_closed_d_calibration=False,include_closed_legacy_s4=False):
+    trial=trial.resolve();assert trial.is_dir()
+    legacy=any(trial.is_relative_to(root) and trial!=root for root in LEGACY_ROOTS)
+    assert trial.parent in ROOTS or include_closed_legacy_s4 and legacy
+    summary=json.loads((trial/'summary.json').read_text())
+    stationary=bool(include_closed_d_calibration
+        and trial.parent==ROOTS[1]
+        and summary.get('scope')=='STATIONARY_EXTRINSIC_DATA_COLLECTION_NOT_DRIVING_QUALIFICATION')
+    assert not summary.get('success') or include_closed_d_success or stationary
     restoration_evidence=dict(summary_sha256=file_digest(trial/'summary.json')[0],summary_restored=summary.get('restored'))
-    if not summary.get('restored'):
+    if stationary:
+        assert all(summary.get(k) is False for k in ('ego_motion_enabled_by_tool','sensor_mutation_by_tool','ego_relocation_by_tool'))
+        assert summary.get('stop_confirmed') and summary.get('original_inventory_restored') and summary.get('runtime_files_unchanged')
+        assert summary['original_ego_position_error_m']<.05 and not summary['final_parameters']['enable_drive']
+        final=summary['final_runtime'];values=final['values'];assert final['ctrl_publishers']==1
+        assert values['/ego_vehicle_status']['speed_kmh']<=.15 and values['/ctrl_cmd']['accel']==0. and values['/ctrl_cmd']['brake']>=.6
+        before=summary['actors_before']['states'];after=summary['actors_after']['states']
+        assert sorted(x['actor_info']['id']['value'] for x in before)==sorted(x['actor_info']['id']['value'] for x in after)
+        restoration_evidence.update(stationary_no_motion_or_relocation=True,original_inventory_restored=True,original_summary_unchanged=True)
+    elif not summary.get('restored'):
         # One historical observer/RPC failure recovered in a separate, already
         # recorded physical recovery. Never rewrite its original failed summary.
         assert trial.name=='d35_fixed_start5_npc30_pass20' and trial.parent==ROOTS[1]
@@ -68,7 +86,8 @@ def compress(trial,codec='gzip',restoration_receipt=None,include_closed_d_succes
         record=dict(original=str(original.relative_to(trial)),original_sha256=before,original_bytes=size,archive=str(archived.relative_to(trial)),archive_sha256=archived_sha,archive_bytes=archived_size,codec=codec,full_round_trip_verified=True)
         records.append(record)
         # Save the proof before releasing duplicate byte-for-byte data.
-        receipt.write_text(json.dumps(dict(scope='LOSSLESS_REPRESENTATION_OF_CLOSED_D_BAGS_NO_MESSAGE_DATA_REMOVED',original_summary_success=summary.get('success'),original_verification=summary.get('verification'),restoration_evidence=restoration_evidence,files=records,restore_command=f'python3 /workspace/tools/s4_closed_bag_preservation.py restore {trial} --output /workspace/local_data/RESTORE_TO_A_NEW_DIRECTORY',complete=False),indent=2))
+        scope='LOSSLESS_REPRESENTATION_OF_CLOSED_'+('LEGACY_S4' if legacy else 'D')+'_BAGS_NO_MESSAGE_DATA_REMOVED'
+        receipt.write_text(json.dumps(dict(scope=scope,original_summary_success=summary.get('success'),original_verification=summary.get('verification'),restoration_evidence=restoration_evidence,files=records,restore_command=f'python3 /workspace/tools/s4_closed_bag_preservation.py restore {trial} --output /workspace/local_data/RESTORE_TO_A_NEW_DIRECTORY',complete=False),indent=2))
         original.unlink()
     data=json.loads(receipt.read_text());data.update(complete=True,completed_utc_ns=time.time_ns());receipt.write_text(json.dumps(data,indent=2))
     return data
@@ -86,7 +105,7 @@ def restore(trial,output):
         assert file_digest(destination)==(row['original_sha256'],row['original_bytes'])
     return dict(restored=str(output),byte_identical_to_original=True)
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=('compress','restore'));p.add_argument('trial',type=Path);p.add_argument('--output',type=Path);p.add_argument('--codec',choices=('gzip','zstd'),default='gzip');p.add_argument('--restoration-receipt',type=Path);p.add_argument('--include-closed-d-success',action='store_true',help='Explicitly include restored D prototype successes; completed v61/A/B/C roots remain excluded');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=('compress','restore'));p.add_argument('trial',type=Path);p.add_argument('--output',type=Path);p.add_argument('--codec',choices=('gzip','zstd'),default='gzip');p.add_argument('--restoration-receipt',type=Path);p.add_argument('--include-closed-d-success','--include-closed-success',action='store_true',help='Explicitly include restored prototype successes; completed v61/A/B/C roots remain excluded');p.add_argument('--include-closed-d-calibration',action='store_true',help='Include closed D stationary calibration with no-motion and restored-inventory evidence; all original SHA and byte proofs remain required');p.add_argument('--include-closed-legacy-s4',action='store_true',help='Explicitly allow older closed S4 experiment roots only; sealed v61/A/B/C result roots remain excluded');a=p.parse_args()
     if a.action=='restore':assert a.output is not None
-    print(json.dumps(compress(a.trial,a.codec,a.restoration_receipt,a.include_closed_d_success) if a.action=='compress' else restore(a.trial,a.output),indent=2))
+    print(json.dumps(compress(a.trial,a.codec,a.restoration_receipt,a.include_closed_d_success,a.include_closed_d_calibration,a.include_closed_legacy_s4) if a.action=='compress' else restore(a.trial,a.output),indent=2))
 if __name__=='__main__':main()

@@ -21,6 +21,7 @@ from .ray_transport import RayFiles,read as read_ray_file,verify_inline
 from .provenance import implementation_sha256
 from .fixed_sensor_calibration import sensor_profiles,SNAPSHOT,SNAPSHOT_SHA256
 from .raw_cloud_transport import read_cloud
+from .imu_transport import attach
 from rcl_interfaces.msg import ParameterDescriptor
 
 SENSORS=sensor_profiles()
@@ -47,6 +48,7 @@ class RearSensingNode(Node):
         self.pub=self.create_publisher(String,'/dynamic_overtake/rear_scene',QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
         self.create_subscription(Imu,'/Imu',self.imu,QoSProfile(depth=50,reliability=ReliabilityPolicy.BEST_EFFORT))
+        self._d_imu_subscription=attach(self,self.imu)
         self.create_subscription(PointCloud2,'/lidar/points',lambda msg:self.cloud('main',msg),QoSProfile(depth=5,reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(String,'/dynamic_overtake/rear_raw_cloud',self.roof_reference,5)
         self.aux_sub=self.create_subscription(String,'/perception/rear_lidar_frame',self.rear_frame,1)

@@ -14,6 +14,7 @@ from .provenance import implementation_sha256,manifest
 from edgenode_perception.lidar_obstacle_node import LidarObstacleNode
 from .raw_cloud_transport import read_cloud
 from .radius_components import detect_clusters
+from .imu_transport import attach
 import edgenode_perception.lidar_obstacle_node as completed_node
 # This Python process belongs only to the explicit D roof adapter.
 completed_node.detect_clusters=detect_clusters
@@ -21,6 +22,7 @@ completed_node.detect_clusters=detect_clusters
 class RoofFrontPerceptionNode(LidarObstacleNode):
     def __init__(self):
         super().__init__()
+        self._d_imu_subscription=attach(self,self.imu_callback)
         self.declare_parameter('d_radius_component_backend','EXACT_RADIUS_FOREST_V1',ParameterDescriptor(read_only=True))
         self.detector_runtime=self.create_publisher(String,'/dynamic_overtake/'+self.get_name()+'/detector_runtime',1)
         self.create_timer(1.,self.publish_detector_runtime)

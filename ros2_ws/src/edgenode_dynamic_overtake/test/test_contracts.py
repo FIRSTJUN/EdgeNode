@@ -302,7 +302,7 @@ def test_queued_rear_admission_precedes_planning_and_late_old_callback_cannot_ro
     from std_msgs.msg import String
     import edgenode_dynamic_overtake.node as module
     node=module.DynamicPlanningNode.__new__(module.DynamicPlanningNode)
-    node._d_input_lock=threading.RLock();node._d_drained=0;node.traffic={};node.rear={};node.rear_errors=0
+    node._d_input_lock=threading.RLock();node._d_drained=0;node.traffic={'source_stamp_ns':1_900_000_000,'tracker_session_id':'test'};node.rear={};node.rear_history=module.RearHistory();node.rear_errors=0
     now=2_000_000_000
     node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now))
     monkeypatch.setattr(module,'implementation_sha256',lambda:'test')
@@ -539,8 +539,9 @@ def test_return_space_reservation_includes_measured_acceleration_delay():
     def gap(plan,penalty):
         elapsed=(plan['return_start_s']-5.)/(20/3.6)+penalty
         return plan['return_start_s']-body.rear_overhang_m-35.-10/3.6*elapsed-4.93/2
-    assert gap(constant,accelerating['acceleration_time_penalty_s'])<8.
-    assert gap(accelerating,accelerating['acceleration_time_penalty_s'])>=9.-1e-6
+    reserve=accelerating['return_time_uncertainty_reserve_m']
+    assert gap(constant,accelerating['acceleration_time_penalty_s'])<8.+reserve
+    assert gap(accelerating,accelerating['acceleration_time_penalty_s'])>=9.+reserve-1e-6
 
 def test_fixed_user_sensor_origin_and_same_physical_body_belt_reject_legacy(tmp_path):
     from edgenode_dynamic_overtake.fixed_sensor_calibration import sensor_profiles
@@ -826,3 +827,164 @@ def test_light_health_cannot_replace_geometry_source_or_tracker_session_or_renew
     assert snapshot['source_stamp_ns']==123 and snapshot['published_ns']==150
     for changes in (dict(source_stamp_ns=124),dict(tracker_session_id='new'),dict(main_observation_digest='wrong'),dict(ready=False)):
         assert not health_matches_snapshot(status,snapshot,dict(health,**changes))
+
+
+def test_vector_pp_proposals_return_exact_original_scalar_controls_for_curves_duplicates_and_ties():
+    from edgenode_control.pure_pursuit import PurePursuit
+    from edgenode_dynamic_overtake.vector_pp import VectorPreparedPurePursuit
+    pp=PurePursuit();vector=VectorPreparedPurePursuit(pp);rng=np.random.default_rng(61050)
+    for phase in (0.,.5,1.7):
+        path=[(202.+i*.3,1450.+2*math.sin(i*.03+phase),.01*i) for i in range(180)]
+        path.insert(20,path[19]);path.insert(70,path[69])
+        for _ in range(200):
+            x=float(rng.uniform(201.,250.));y=float(1450.+2*math.sin((x-202.)*.1+phase)+rng.uniform(-.3,.3));yaw=float(rng.uniform(-.2,.2));look=float(rng.uniform(2.5,12.))
+            assert vector.compute(path,x,y,yaw,look)==pp.compute(path,x,y,yaw,look)
+    for path in ([],[(0.,0.,0.)]*2,[(0.,0.,0.),(float('nan'),0.,0.)],[(0.,0.,0.),(1.,0.,0.),(1.,0.,0.),(2.,0.,0.)]):
+        for x in (0.,1.,2.):assert vector.compute(path,x,0.,0.)==pp.compute(path,x,0.,0.)
+
+
+def test_prepared_heading_bound_returns_exact_lookahead_and_falls_back_for_tight_turns():
+    from edgenode_control.dynamic_lookahead import path_lookahead_distance
+    from edgenode_dynamic_overtake.vector_pp import PreparedLookahead
+    for scale in (.01,.1,1.):
+        path=[(i*.2,scale*math.sin(i*.08),0.) for i in range(150)]
+        for budget in (.05,.25,1.6):
+            prepared=PreparedLookahead(path,2.5,12.,.8,budget)
+            for x in np.arange(0.,20.,.3):
+                pose=(float(x),0.,0.)
+                assert prepared.get(20.,pose)==path_lookahead_distance(20.,path,pose,2.5,12.,.8,budget)
+
+
+def test_d_normal_geometry_cache_preserves_swept_polygons_lines_and_exact_buffers():
+    from shapely.geometry import Polygon,LineString
+    from edgenode_planning.avoidance_geometry import swept_body
+    from edgenode_dynamic_overtake.cached_normal import polygon,line,swept
+    body=sonata_geometry();rng=np.random.default_rng(61051)
+    for _ in range(100):
+        a=(float(rng.uniform(200.,220.)),float(rng.uniform(1400.,1500.)),float(rng.uniform(-2.,2.)));b=(a[0]+.3,a[1]-.2,a[2]+.01)
+        points=swept_body(body,a,b);cached=polygon(points);original=Polygon(points)
+        assert tuple(swept(body,a,b))==tuple(points) and cached.wkb==original.wkb
+        assert cached.buffer(.250000001).wkb==original.buffer(.250000001).wkb
+        segment=(a[:2],b[:2]);assert line(segment).wkb==LineString(segment).wkb
+        assert line(segment).buffer(1.200000001).wkb==LineString(segment).buffer(1.200000001).wkb
+        assert polygon(points) is cached
+
+
+def test_rear_history_selects_one_real_source_per_sensor_and_never_renews_age_or_crosses_reset():
+    from edgenode_dynamic_overtake.rear_history import RearHistory
+    history=RearHistory();now=10_000_000_000
+    def frame(name,stamp):return dict(name=name,ray=SimpleNamespace(source_ns=stamp),ego_source_pose=(1.,2.,0.))
+    old=frame('roof',now-350_000_000);new=frame('roof',now-50_000_000);main=frame('main',now-360_000_000)
+    history.update([old,main],now-300_000_000,'one');history.update([new],now,'one')
+    chosen=history.select(now-340_000_000,now,'one')
+    assert {row['name'] for row in chosen}=={'roof','main'} and old in chosen and new not in chosen
+    assert history.select(now-340_000_000,now,'two')==[]
+    # Repeated delivery of the same old source cannot extend its .6s life.
+    history.update([old],now+300_000_000,'one')
+    assert not history.select(old['ray'].source_ns,now+300_000_000,'one')
+    history.update([new],now,'two')
+    assert history.select(old['ray'].source_ns,now,'two')==[]
+
+
+def test_actual_passing_nose_patch_uses_fixed_lidar_origins_and_keeps_longitudinal_uncertainty():
+    from edgenode_dynamic_overtake.vehicle_observation import vehicle_observation
+    from edgenode_dynamic_tracking.kinematics import Observation
+    matcher=SimpleNamespace(links=[dict(idx='native',points=[(202.7,1500.,0.),(202.7,1400.,0.)],_bbox=(200.,1400.,205.,1500.))],bbox_candidate=lambda *args:True)
+    piece=((202.20284,1429.65187),(202.63757,1429.65204),(203.07230,1429.65221),(203.31750,1429.89761),(203.31748,1429.96177),(202.70690,1429.96152),(202.09633,1429.96128),(202.09641,1429.75821))
+    raw=Observation((202.7069,1429.8068),(piece,))
+    ego=(206.80209155,1430.7217637,-1.56555933);prior=(202.78277668,1432.03745822)
+    fitted,debug=vehicle_observation(raw,ego,matcher,predicted_centers=[prior])
+    assert math.dist(fitted.center_xy,prior)<.1 and fitted.footprints is raw.footprints
+    along=next(c for c in debug['view_constraints'] if c['axis']=='longitudinal')
+    assert along['kind']=='VISIBLE_SUPPORT_INTERVAL' and len(along['sensor_origin_projections'])==2
+    assert all(abs(axis[1])<.1 for axis in fitted.point_axes)
+    # A small patch supported by two priors cannot pick either identity.
+    ambiguous,_=vehicle_observation(raw,ego,matcher,predicted_centers=[prior,(prior[0]+.1,prior[1])])
+    assert abs(ambiguous.center_xy[1]-prior[1])>1.
+
+
+def test_coordinated_sources_preserve_bytes_and_wait_for_both_real_detector_results():
+    from edgenode_dynamic_overtake.paired_clouds import CloudPairSchedule
+    schedule=CloudPairSchedule();now=100_000_000_000;raw=b'original complete point cloud';reference=dict(source_ns=now+1_000_000)
+    schedule.add('main',now,raw);schedule.add('roof',now+1_000_000,reference)
+    stamp,delivered,roof=schedule.take(now+5_000_000)
+    assert stamp==now and delivered is raw and roof is reference
+    schedule.add('main',now+100_000_000,b'next');schedule.add('roof',now+101_000_000,dict(source_ns=now+101_000_000))
+    schedule.acknowledge('main',stamp,True)
+    schedule.acknowledge('roof',now+1_000_000,False)
+    assert schedule.take(now+110_000_000) is None
+    schedule.acknowledge('roof',now+1_000_000,True)
+    assert schedule.take(now+115_000_000)[0]==now+100_000_000
+    assert schedule.timeouts==0
+
+
+def test_coordinator_does_not_reclock_stale_sources_or_deadlock_after_a_detector_failure():
+    from edgenode_dynamic_overtake.paired_clouds import CloudPairSchedule
+    schedule=CloudPairSchedule();now=100_000_000_000
+    schedule.add('main',now,b'a');schedule.add('roof',now,{'source_ns':now})
+    assert schedule.take(now)[0]==now
+    schedule.add('main',now+300_000_000,b'b');schedule.add('roof',now+300_000_000,{'source_ns':now+300_000_000})
+    assert schedule.take(now+349_000_000) is None
+    assert schedule.take(now+351_000_000)[0]==now+300_000_000 and schedule.timeouts==1
+    schedule.acknowledge('main',now+300_000_000,True);schedule.acknowledge('roof',now+300_000_000,True)
+    schedule.add('main',now+500_000_000,b'c');schedule.add('roof',now+530_000_000,{'source_ns':now+530_000_000})
+    assert schedule.take(now+550_000_000) is None # unchanged 20ms pair bound
+    schedule.add('roof',now+501_000_000,{'source_ns':now+501_000_000})
+    assert schedule.take(now+700_000_000) is None # original source too old for dispatch
+
+
+def test_coordinated_main_transport_preserves_complete_ros_message_and_rejects_changed_bytes(tmp_path,monkeypatch):
+    import array,struct
+    from pathlib import Path
+    from sensor_msgs.msg import PointCloud2,PointField
+    from rclpy.serialization import serialize_message
+    import edgenode_dynamic_overtake.paired_clouds as module
+    monkeypatch.setattr(module,'MAIN_ROOT',tmp_path/'main')
+    cloud=PointCloud2();cloud.header.frame_id='/map';cloud.header.stamp.sec=100;cloud.header.stamp.nanosec=1
+    cloud.height=cloud.width=1;cloud.point_step=cloud.row_step=12;cloud.is_dense=True
+    cloud.fields=[PointField(name=name,offset=4*i,datatype=PointField.FLOAT32,count=1) for i,name in enumerate(('x','y','z'))]
+    cloud.data=array.array('B',struct.pack('<fff',-1.,2.,-.5));raw=serialize_message(cloud)
+    reference=module.MainCloudFiles().write(raw,100_000_000_001)
+    assert module.read_main_cloud(reference)==cloud and Path(reference['path']).read_bytes()==raw
+    Path(reference['path']).write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+    with pytest.raises(ValueError,match='integrity'):module.read_main_cloud(reference)
+
+
+def test_d_imu_relay_preserves_original_orientation_covariance_and_clock_and_rejects_tampering():
+    from sensor_msgs.msg import Imu
+    from rclpy.serialization import serialize_message
+    from edgenode_dynamic_overtake.imu_transport import encode,decode
+    message=Imu();message.header.frame_id='IMU-3';message.header.stamp.sec=100;message.header.stamp.nanosec=123
+    message.orientation.x=.01;message.orientation.y=-.02;message.orientation.z=.3;message.orientation.w=.95
+    message.angular_velocity.z=.17;message.linear_acceleration.x=1.23
+    message.orientation_covariance=[float(i)*.01 for i in range(9)]
+    value=encode(serialize_message(message));assert value['source_ns']==100_000_000_123 and decode(value)==message
+    for change in (dict(source_ns=value['source_ns']+1),dict(sha256='0'*64),dict(bytes=value['bytes']-1)):
+        with pytest.raises(ValueError,match='integrity|clock'):decode(dict(value,**change))
+
+
+def test_return_clearance_advances_old_track_and_encloses_its_covariance_before_the_same_eight_metre_gate():
+    from edgenode_dynamic_overtake.return_safety import return_clearance
+    from edgenode_planning.lane_geometry import PolylineIndex
+    body=sonata_geometry();index=PolylineIndex([(0.,0.,0.),(150.,0.,0.)]);now=10_000_000_000
+    track=dict(lead(),center_xy=(60.,0.),velocity_xy_mps=(2.,0.),covariance=np.eye(4).tolist(),observed_ns=now,state_source_ns=now,road_motion_conditioned=True)
+    track['covariance']=(np.eye(4)*.0025).tolist()
+    station=60.+4.93/2+body.rear_overhang_m+8.5
+    fresh=return_clearance(index,station,body,track,now)
+    assert fresh['ready'] and fresh['conservative_gap_m']>=8.
+    aged=return_clearance(index,station,body,dict(track,state_source_ns=now-400_000_000,observed_ns=now-400_000_000),now)
+    assert aged['ready'] and aged['conservative_gap_m']<8. and aged['source_age_s']==.4
+    assert not return_clearance(index,station,body,dict(track,observed_ns=now-600_000_001),now)['ready']
+    assert not return_clearance(index,station,body,dict(track,missed=True),now)['ready']
+
+
+def test_nominal_return_reserve_is_bounded_by_real_source_age_and_covariance_without_lowering_actual_gap():
+    from edgenode_dynamic_overtake.return_safety import nominal_return_reserve
+    base=lead();small=nominal_return_reserve(base,(1.,0.),10/3.6)
+    uncertain=dict(base,covariance=(np.eye(4)*.25).tolist())
+    assert small==pytest.approx(.6*10/3.6+.2+.5)
+    assert nominal_return_reserve(uncertain,(1.,0.),10/3.6)>small
+    pair=LanePair([(0.,0.,0.),(160.,0.,0.)],[(0.,3.5,0.),(160.,3.5,0.)],[('native','adjacent')],'left',[160.])
+    plan=maneuver(pair,(5.,0.,0.),0.,20.,base,sonata_geometry())
+    assert plan['required_return_gap_m']==8. and plan['return_time_uncertainty_reserve_m']==pytest.approx(small)
+    assert plan['return_end_s']+plan['native_handoff_tail_m']<=160.

@@ -1,0 +1,39 @@
+"""D-only exact GEOS reuse for the preserved NORMAL safety function."""
+from functools import lru_cache
+from types import FunctionType
+from shapely.geometry import Polygon,LineString
+from edgenode_normal_experiment.normal_safety import NormalSafetyPlanner
+from edgenode_planning.avoidance_geometry import swept_body
+from .geometry_ops import inflate
+
+class BufferedPolygon(Polygon):
+    def __init__(self,points):
+        super().__init__(points);object.__setattr__(self,'_d_key',points)
+    def buffer(self,distance,*args,**kwargs):
+        return super().buffer(distance,*args,**kwargs) if args or kwargs else cached_buffer('polygon',self._d_key,float(distance))
+class BufferedLine(LineString):
+    def __init__(self,points):
+        super().__init__(points);object.__setattr__(self,'_d_key',points)
+    def buffer(self,distance,*args,**kwargs):
+        return super().buffer(distance,*args,**kwargs) if args or kwargs else cached_buffer('line',self._d_key,float(distance))
+@lru_cache(maxsize=8192)
+def cached_polygon(points):return BufferedPolygon(points)
+@lru_cache(maxsize=8192)
+def cached_line(points):return BufferedLine(points)
+@lru_cache(maxsize=8192)
+def cached_buffer(kind,points,distance):
+    if kind=='polygon':return Polygon.buffer(cached_polygon(points),distance)
+    return LineString.buffer(cached_line(points),distance)
+def polygon(points):return cached_polygon(tuple(tuple(float(v) for v in p) for p in points))
+def line(points):return cached_line(tuple(tuple(float(v) for v in p) for p in points))
+@lru_cache(maxsize=8192)
+def cached_swept(body,first,second):return swept_body(body,first,second)
+def swept(body,first,second):return cached_swept(body,tuple(first),tuple(second))
+_namespace=dict(NormalSafetyPlanner.plan.__globals__,Polygon=polygon,LineString=line,swept_body=swept,inflate=inflate)
+_plan=FunctionType(NormalSafetyPlanner.plan.__code__,_namespace,'plan',NormalSafetyPlanner.plan.__defaults__,NormalSafetyPlanner.plan.__closure__)
+_plan.__kwdefaults__=NormalSafetyPlanner.plan.__kwdefaults__
+class CachedNormalSafetyPlanner(NormalSafetyPlanner):
+    plan=_plan
+    @classmethod
+    def from_existing(cls,original):
+        result=cls.__new__(cls);result.__dict__.update(original.__dict__);return result

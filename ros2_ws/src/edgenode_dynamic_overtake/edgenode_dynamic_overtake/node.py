@@ -16,13 +16,14 @@ from .deadline import should_defer,ValidationBudget
 from .planner import DynamicPlanner
 from .paired_scene import split_frame,health_matches_snapshot
 from .rear_sensing import decode_scene
+from .rear_history import RearHistory
 from .provenance import implementation_sha256,manifest
 
 class DynamicPlanningNode(Static20PlanningNode):
     def __init__(self):
         self._d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22)};self._d_deadline_deferrals=0;self._d_deadline_state={}
         self._coherent_snapshot={};self._d_health_ns=0
-        self.traffic={};self.rear={};self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
+        self.traffic={};self.rear={};self.rear_history=RearHistory();self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
         super().__init__();old=self.avoidance_planner;old.close()
         self.declare_parameter('phase_d_lane_clearance_offsets_m',[0.,.2,.35,.5],ParameterDescriptor(read_only=True))
         self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value)
@@ -89,11 +90,13 @@ class DynamicPlanningNode(Static20PlanningNode):
             try:
                 value=json.loads(msg.data)
                 if value.get('implementation_sha256')!=implementation_sha256():raise ValueError('rear worker fingerprint mismatch')
-                if value.get('published_ns',0)>self.rear.get('evidence_published_ns',0):self.rear=decode_scene(value)
+                if value.get('published_ns',0)>self.rear.get('evidence_published_ns',0):
+                    self.rear=decode_scene(value)
+                    self.rear_history.update(self.rear['rear_sensors'],self.get_clock().now().nanoseconds,self.traffic.get('tracker_session_id'))
             except (ValueError,TypeError,KeyError,OSError):self.rear_errors+=1;self.rear={}
     def coverage(self):
         value=dict(self.rear);now=self.get_clock().now().nanoseconds;ns=value.get('evidence_published_ns');fresh=type(ns)is int and -.05<=(now-ns)/1e9<=.6
-        value['rear_sensors']=[row for row in value.get('rear_sensors',[]) if -.05<=(now-row['ray'].source_ns)/1e9<=.6]
+        value['rear_sensors']=self.rear_history.select(self.traffic.get('source_stamp_ns'),now,self.traffic.get('tracker_session_id'))
         aux=value.get('auxiliary_source_ns');aux_fresh=type(aux)is int and -.05<=(now-aux)/1e9<=.6
         value['auxiliary_ready']=bool(fresh and aux_fresh and value.get('auxiliary_ready') and any(row['name']=='d_roof_hdl64' for row in value['rear_sensors']))
         if not fresh:value['auxiliary_groups']=[]

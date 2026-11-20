@@ -23,6 +23,9 @@ from .geometry_ops import inflate as exact_inflate
 from .prepared_pp import PreparedPurePursuit
 from .command_envelope import command_limit,BoundedPurePursuit
 from .dynamic_rollout import dynamic_rollout
+from .vector_pp import VectorPreparedPurePursuit
+from .cached_normal import CachedNormalSafetyPlanner
+from .return_safety import return_clearance
 
 class DynamicPlanner(Static20Planner):
     def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,lane_clearance_offsets_m=(0.,.2,.35,.5),**kwargs):
@@ -32,6 +35,7 @@ class DynamicPlanner(Static20Planner):
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
         self.traffic_provider=traffic_provider;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         super().__init__(*args,**kwargs)
+        self.normal_guard=CachedNormalSafetyPlanner.from_existing(self.normal_guard)
         self.normal_guard.occupancy=SceneMemory(self.traffic_provider)
         self._proposal_executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=initialize,initargs=(copy(self),));self._proposal_warmup=self._proposal_executor.submit(os.getpid)
     def close(self):
@@ -69,7 +73,7 @@ class DynamicPlanner(Static20Planner):
     def _dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles):
         previous=getattr(self,'_d_command_limit',None)
         self._d_command_limit=command_limit(speed,self.config.avoid_speed_kmh,self.pp.wheelbase_m,self.pp.max_wheel_angle_rad,self.config.max_front_steer_normalized)
-        original=self.pp;self.pp=PreparedPurePursuit(original)
+        original=self.pp;self.pp=VectorPreparedPurePursuit(original)
         try:return dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles)
         finally:self.pp=original;self._d_command_limit=previous
     def _follow(self,reference,groups,pose,kwargs,lead=None,reason='D_TRACK_WARMUP',native_clear=False):
@@ -327,9 +331,10 @@ class DynamicPlanner(Static20Planner):
         station=self.pair.original_index.project(pose[:2]);self._last_progress=station
         if self.state=='AVOID_ENTRY' and station>=d['entry_end_s']-.4:self.state='AVOID_HOLD'
         if self.state=='AVOID_HOLD' and station>=d['return_start_s']-.5:
-            npc=self.pair.original_index.project(target['center_xy']);gap=station-self.body.rear_overhang_m-npc-target['vehicle_length_model_m']/2
+            proof=return_clearance(self.pair.original_index,station,self.body,target,time.time_ns())
+            self.dynamic_debug['return_gap_proof']=proof;gap=proof.get('conservative_gap_m')
             self.dynamic_debug['actual_estimated_front_gap_m']=gap
-            if gap<d['required_return_gap_m']:return self.stop('D_RETURN_FRONT_GAP_UNPROVEN')
+            if not proof['ready'] or gap<d['required_return_gap_m']:return self.stop('D_RETURN_FRONT_GAP_UNPROVEN')
             self.state='RETURN';self.return_commits+=1
         path=d['points'];index=PolylineIndex(path);progress=index.project(pose[:2]);row=sample(path,max(0.,min(index.lengths[-1],progress)))
         if math.dist(pose[:2],row[0][:2])>self.config.tracking_limit_m:return self.stop('D_TRACKING_ERROR')

@@ -136,3 +136,60 @@ D47의 전달 계층은 최신 원래 오류 상태 뒤에 과거 추적 묶음�
 D49는 큰 전체 추적의 중복 구독을 없애고 `/dynamic_overtake/tracking_health`의 작은 상태로 오류/신선도를 전달한다. 전체 관측/추적은 같은 source atomic 묶음으로 유지한다. 상태 메시지로 이전 묶음을 복원할 때 source·tracker session·원래 장애물 digest가 모두 일치해야 하며 원래 시각은 변경하지 않는다. 모든 source/충돌/차체/경계/조향/횡가속도/제어 watchdog 제한을 유지한다. 지문 `3243bdbd5da48847b73d23623aac821deaac65554d4ce7404ee50b5314bd73d9`, 집중검사61개(D59+출발 분류2)·2패키지 빌드 통과. 새 배치의 완결 추월은 아직0개이며 동일 실제 배치를 준비한다. D/E/F는 완료가 아니다.
 
 종료된 D 프로토타입 성공 bag도 `--include-closed-d-success`를 명시하면 전체 원본 SHA 왕복 일치 후 압축 보존할 수 있다. 이때 원래 summary success/verification을 영수증에 유지하고 원래 판정·코드·해석을 변경하지 않는다. v61/A/B/C 완료 결과 루트는 이 도구의 허용 범위 밖이다. 기존 D27·D28 low15의 종료 bag을 이 방식으로 보존했고 이전 장착/기준의 성공으로만 취급한다. 원본 SQLite가 필요한 감사는 영수증 명령으로 새 디렉터리에 완전 복원해야 한다.
+
+
+D49는 실제 ENTRY→HOLD 이후 약13.50초 계획 발행 신선도 감시로 중단됐고 장면을 복원했다. 완료로 집계하지 않는다. 실측 검증 비용168~213ms 중 NORMAL 안전 검사68~88ms, PP 예측57~77ms가 주요 부분이었다. thread CPU 관측상 계산 작업자가 주로 CPU를 사용했으므로 executor busy-loop라는 초기 가설은 확정하지 않고 executor 변경을 적용하지 않았다.
+
+D50은 별도 D 모듈 `vector_pp.py`에서 NumPy로 가까운 segment 후보를 찾되 최종 거리·projection·조향 값을 원래 scalar 식으로 다시 계산한다. 곡률의 전체 heading variation이 예산보다 작은 경우에만 기존 상수 lookahead 결과를 재사용하며 나머지는 원래 함수를 호출한다. `cached_normal.py`는 변경하지 않은 NORMAL safety 함수의 격리된 namespace에 동일 좌표의 원래 GEOS 도형/버퍼와 swept body 캐시를 제공한다. source·차체·경계·제동·조향·횡가속도 기준은 유지한다. 실행 코드 manifest는 첫 로드 때 고정하고 변경 전 전체 노드 종료·재빌드·재기동 순서를 지킨다. 완료된 v61/A/B/C 소스는 변경하지 않는다.
+
+D50 지문 `d9e7c5bcf5d99b80c10eba9fcca2664c4c8b871dbd2c3eb00bbba97c7915f6cd`. 집중64검사·2패키지 빌드 통과. 오프라인 정확 비교에서 PP100회 중앙값18.45→3.21ms,219개 segment의 도형/버퍼27.53→1.06ms였으며 실제 주행 성능을 대신하지 않는다. 근거는 결과 루트의 `d50-exact-math-tests-r2.xml`, `d50-build-r1.log`, `d50-exact-math-benchmark-r1.json`이다. 변경 없는 D47 좌표 검증 의존 SHA 전부 일치를 재확인했다. 주행 비활성 센서READY·단일 제어 발행자·실속도 약0과 파라미터 응답4.6ms를 `d50-passive-source-state-r1.json`에 보존한 뒤 동일 MORAI 배치 재시험을 시작했다. 아직 D 성공을 주장하지 않으며 E/F 미착수다.
+
+
+D50 첫 시험은 출발 직전0.12초의 원래 세 자세 interlock을 관측기가 잘못 거부했다. bag에서 `VALIDATING/WAIT_FRESH_VALIDATION`, blocked=true·빈 경로·목표0·브레이크0.8·실제 속도0·센서READY를 확인했다. 이전 분류기는 blocked=false와 유효 경로를 함께 요구하여 이 정확한 생산 상태를 허용할 수 없었다. `tools/s4_d_startup_validation.py`는 명시한3초 grace에서, 어떤 양의 목표/가속 또는 실속도0.15km/h 초과가 한 번이라도 관측되기 전의 이 정확한 상태만 따로 분류한다. BLOCKED·다른 사유·active·센서 fault·실제 출발 후 정지는 허용하지 않는다. 차량 알고리즘/기준은 그대로다. 새 집중65검사를 통과했다. 관측 inbox를 갱신한 경우 실제 판정 snapshot도 원본 row에 추가해 사후 감사가 처음 snapshot과 나중 판정을 혼동하지 않게 한다. 첫 실패 및 복원은 그대로 보존하고 같은 D50 소스의 r2 실제 배치를 준비한다.
+
+저장 공간 확보를 위해 닫힌 정지 좌표 검증 bag도 `--include-closed-d-calibration` 명시 인수와 실제 정지·미이동·원래 inventory 복원 기록을 검사한 뒤 전체 SHA/크기 왕복 검증으로 압축 보존한다. 원래 summary/실패 지표/증거 SHA는 바꾸지 않으며 원본 bytes는 새 폴더로 복원할 수 있다. v61/A/B/C 완료 묶음은 허용 범위에서 계속 제외한다.
+
+
+D50r2는 출발 interlock 분류 후 NORMAL 추종만 수행했다. 약34.63초 source stale로 실제 안전 정지하여 실패·복원했다. 원본 CDR 감사 통과, 발행 추적 감사 통과. 원본6종 감사에서 충돌·경계·미증명은 별도 JSON을 따르며 source HOLD 사건이 있으므로 성공으로 세지 않는다. 광선 전달 감사는 실제 승인 source가0개여서 success=false이며, CDR265개 판단 가능 source 보존 통과와 구분한다. `d50r2_fixed_start5_npc30_pass20`의 모든 실패 자료를 보존한다.
+
+D51은 `rear_history.py`에서 신선도0.6초 안의 실제 광선만 유지하고, 각 물리 센서별로 추적 source에 가장 가까운 한 프레임을 선택한다. 기존 최대0.2초 pairing을 그대로 유지하고 tracker session이 바뀌면 이력을 폐기한다. 같은 source를 재전달해도 나이가 갱신되지 않는다. 후방 빈 공간을 추정하지 않으며 현재 auxiliary 감지의 READY·fault·신선도 검사도 유지한다. 센서 변환/설치와 D47 인증 의존 SHA는 변경하지 않았다. 지문 `083aeb80db10c9b96c30300084fda45a02913bde8fa1245cd323e2b49b135979`, 집중66검사·2패키지 빌드 통과. r1 검사 실패는 초기화 없는 테스트 fixture의 history 누락이었으며 fixture만 생산 초기화에 맞춰 수정한 r2 통과를 연결한다. 실제 같은 배치를 다시 준비하며 완료를 주장하지 않는다.
+
+닫힌 D 전송 임시 ring은 `tools/s4_d_closed_transport_preservation.py`가 전체 노드 종료와 각 파일의 전체 압축 복원 SHA/크기 일치를 확인한 후 별도 `closed-transport-preservation` 보존 묶음으로 옮긴다. 시험 증거 원본 폴더는 바꾸지 않는다. 과거 종료한 S4 실험 bag도 명시적 `--include-closed-legacy-s4`로 허용된 과거 실험 루트에서만 동일 byte proof로 압축한다. 완료 v61/A/B/C 루트는 계속 제외한다. 기존 summary/판정/지도/코드/증거 hash를 변경하지 않는다.
+
+
+D51 실제 동일 배치는 ENTRY3.75초→HOLD11.07초까지 약20km/h로 진행했고16.78초 `D_LIVE_D_PREDICTED_TRAFFIC_CONFLICT`로 중단·복원했다. 원인은 원래 lead ID1이 아닌 새 UNKNOWN ID2의0초 예측 여유0.102m였다. ID2의 실제 LiDAR 표면은 같은 NPC 앞부분이고, Ego 차축 위치와 고정 LiDAR 원점 사이0.431~1.190m 차이를 무시한 표면 방향 확정이 별도 앞뒤 중심을 만들었다. 실제 충돌·금지B2·물리C3·도로 포함 미증명·센서HOLD0, 실패 전환의 unexpected empty1은 그대로 기록한다. 추적 감사 통과와 추월 실패를 구분한다. 원본 `live-timed-conflict-window-r1.json`, bag, CDR/광선 감사와 source tar를 보존했다.
+
+D52의 D 전용 `vehicle_observation.py`는 현재 두 LiDAR의 실제 고정 원점을 사용한다. 두 원점이 모두 같은 visible face를 증명할 때만 해당 축을 점 관측으로 확정하고, 센서들이 면을 가로지르는 시점에는 원시 점을 모두 포함하는 위치 구간을 유지한다. 모든 원시 점이 하나의 승용차 prior 안에 들어가는 유일한 기존 후보만 부분면 해석을 보조한다. 둘 이상의 후보가 가능하면 신원을 선택하지 않는다. 기존 KF·원시 차체 충돌·미확인 점유·공분산·신선도·추월 간격 기준은 그대로다. 후방 history의 서로 다른 callback group 접근도 lock으로 보호한다.
+
+실패 D51의 동일 원본128 source 오프라인 재생에서 최대 전체 ID2→1, 위치 p95 0.447→0.450m·속도 p95 0.943m/s(동일)였다. 근거 `d52-d51-fixed-origin-tracking-replay-r1.json`은 Actor를 사후 오류 측정에만 사용하며 실제 D 완료 증거가 아니다. 집중67검사와2패키지 빌드 통과. D52 지문 `0f4c3196607ff79cd66e3619698ad70cac4797286e700cc23ec9fa8254b753b0`, 고정 센서/변환 의존 SHA 불변을 확인했다. 같은 실제 MORAI 배치를 다시 준비하며 D/E/F는 계속 미완료다.
+
+
+D52 첫 실제 시도는 양의 출발 요청 RPC가3.8초 뒤 응답해 원래3초 출발 관측 범위를 넘었고, 아직 실속도0·목표0의 interlock을 관측기가 실패 처리했다. 주행 성공으로 세지 않고 원본 실패/복원을 보존했다. D52r2는 실행 노드를 그대로 사용하며 observer만 보완한다. 명시적3초 준비 분류는 출발 RPC 응답부터 계산하지만 원래 drive_started 시각·bag·전체 elapsed 시각은 유지한다. 대기 중 수신한 양의 목표/가속·실제 움직임은 sticky 기록하여 이후 정지 snapshot으로 사라질 수 없게 한다. 한 번이라도 관측되면 출발 전 예외는 더 이상 허용하지 않는다. 집중68검사 통과, 차량 실행 소스/지문은 D52와 동일하다.
+
+
+D52r2는 움직이는 lead ID1을 유지한 채 ENTRY/HOLD까지 진행했지만18.27초 `SENSOR_SOURCE_STALE`로 정지·복원했다. 실제 수신 bag의 원본 전방 source age 최대0.228초·roof0.347초와 별개로, 서로 독립적으로 프레임을 선택한 두 검출기의 공통 source 전달 공백이0.37~0.42초였다. 원래0.6초 검사에서 당시 마지막 결합 source age0.626초를 검출한 정상 안전 정지이며 성공으로 세지 않는다. `source-deadline-window-r1.json`과 `possible-source-pair-gap-diagnostic-r1.json`에 연결했다. 입력 짝 허용20→50ms의 오프라인 비교는 모두132쌍·최대 공백0.412초로 동일하여 허용 범위를 바꾸지 않았다. 전방 VLP16 원본20프레임의 exact forest 비교도 완전 동일했지만 p50 44.23→44.78ms로 유의한 이득이 없어 원래 전방 검출 계산을 유지한다.
+
+D53은 D Launch에서만 전방 VLP16과 기존 roof의 전방 해석을 같은 실제 원시 epoch로 조정한다. `cloud_coordinator.py`/`paired_clouds.py`가 원본 CDR bytes와 source stamp를 그대로 전달하고, 두 실제 detector READY가 해당 source에 도착하면 다음 최신 짝을 전달한다. 원래20ms pairing을 유지하고 dispatch source age를0.15초 이하로 제한한다. 검출이0.35초 지연되면 준비 작업을 새 실제 source로 재시도하되 READY나 센서 상태를 만들어내지 않는다. 원래0.6초 안전 감시는 그대로다.
+
+`main_perception.py`는 완료 Perception의 원래 검출·변환·필터·점 전체·진단·지면 검사를 호출하며 원시 입력 전달만 D source로 바꾼다. 기존 roof front는 같은 D callback과 exact forest를 유지하고 입력 참조 토픽만 D Launch에서 remap한다. 후방 해석과 rear ray worker는 원래 연속 HDL64 raw source를 계속 받는다. MORAI 센서의 물리 설치/모델/개수/토픽/주기는 바꾸지 않는다. 현재 Main/roof가 동시에 처리한 원본 CDR도 각각 별도 archive manifest에 보존하며 전체 메시지 필드/SHA를 감사한다.
+
+D53 집중71검사·2패키지 빌드 통과. 지문 `e8aa49907b027dd319a79861b85cbe891929a8e8a53ee3276b46aaab8aa02d1b`. 먼저 정지 상태30초 source/READY 연속 검사를 수행하며, 이 검사는 실제 추월 완료가 아니다. 결과가 통과한 뒤 기존 불변 좌표 증거와 새 원본 CDR 전달 증거를 연결한 D53 인증으로 실제 재시험한다. D 완료 반복 추월·정적 회귀·최종 선정 회귀·완료 커밋과 E/F는 모두 남아 있다.
+
+
+D53 정지 관측 r1은30초 동안 센서READY/실제 정지를 유지했지만 시작 전 timeout1건을 현재 오류로 집계했고 별도 희망 공백0.35초 기준에서0.411초로 실패했다. 원본 실패 summary를 그대로 둔다. r2는 새 오류 카운터의 증가 여부와 원래0.6초 신선도·수신 나이·실제 정지 계약을 검사했다. 실제30초·결합242source·최대 공백0.346초·새 source 오류/timeout0·HOLD/latch0·단일제어 발행자·주행 비활성/실제 정지를 통과했다. 원본 CDR40개 및 receipt/source 로그를 각 관측 폴더에 보존했다. 차량 안전 기준은 변경하지 않았다. [D53 좌표/전달 연결](../config/s4_d/fixed_sensor_alignment_evidence_d53.json)은 기존 D47 강체 변환과 이 원본 전달 검증을 연결하며 실제 추월 완료를 인증하지 않는다. 같은 실행 소스의 실제 동일 배치를 재시험한다.
+
+
+D53 실제 동일 배치는 약20km/h로 ENTRY/HOLD를 진행했지만19.52초 source stale로 정지·복원했다. `coordinated-delivery-latency-window-r1.json`에서 원본 source1795170222877000000을 전달했으나 roof만 `IMU_UNAVAILABLE`로 처리했고 다음 준비 timeout까지 지연됐음을 확인했다. 그 시각−1ms의 유효한 원본 IMU가 bag과 전방 main detector에 존재했다. roof의 독립 Best Effort reader에서 해당 시각 자세가 누락된 것과 실제 원시 센서 전체 단절을 구분한다. `roof-imu-gap-original-raw-window-r1.json`에 원본 수신 시각/공분산을 보존했다. cgroup CPU quota는 max, throttle0으로 quota 가설은 확인되지 않았다. 안전 기준을 늘리지 않았고 D53은 실패다.
+
+D54는 `imu_transport.py`의 작은 전용 수신자가 기존 `/Imu` 원본 CDR을 받고 그대로 내부 Reliable 토픽으로 전달한다. D의 main/roof-front/roof-rear 검출기와 rear ray worker만 이 메시지를 원래 IMU callback으로 처리한다. source stamp·orientation·covariance·gyro·acceleration·전체 bytes/SHA를 보존하며 자세 보간·가짜 sample·나이 갱신을 하지 않는다. 기존 Localization/Control과 완료 Perception 소스·기본 Launch·센서 설정은 바꾸지 않는다. 각 기존 변환 파일에 추가된 것은 import와 reader 연결뿐이며, 이 두 구문을 제외한 AST 전체가 D53 실행 source와 동일함을 `d54-imu-transport-only-ast-proof-r1.json`에 보존했다. 기존 IMU±50ms pairing·0.6초 source 계약·모든 차체/경계/제어 안전 기준은 그대로다.
+
+D54 집중72검사·2패키지 빌드 통과. 지문 `3478eea57c029f880d49d393d91462c68de8c1e30b43276b9cf53429732a94d6`. 원본 IMU byte/field 독립 감사 도구 `tools/s4_d_imu_transport_audit.py`와 원시 relay 토픽 기록을 추가했다. 현재 정지 source 검증을 수행하며 아직 실제 추월 완료가 아니다.
+
+
+D54 실제 동일 배치는 주행 중 센서HOLD와 ID 분리를 해소했고 약20km/h로 HOLD까지 진행했다.20.15초 원래 복귀 gate의 관측 중심 기반 전방 여유7.8629m<8m로 `D_RETURN_FRONT_GAP_UNPROVEN` 정지·복원했다. 안전 기준을 낮추지 않았다. 정지 source 검증은30초·결합243source·최대 공백0.343초·원본 IMU CDR847개·새 오류/timeout/HOLD0이었다. [D54 좌표/전달 연결](../config/s4_d/fixed_sensor_alignment_evidence_d54.json)에 기존 변환 AST 동일성과 실제 원본 전달을 연결했다. 관측 보고서의 이전 probe 경로 오기는 원본 summary를 고치지 않고 `d54-passive-reference-errata-r1.json`으로 바로잡았다.
+
+D55는 복귀 계획에 기존 최악 source age0.6초의 lead 전진 거리, 관측 위치2sigma, 원래0.5m 조기 복귀-stage trigger를 추가 여유로 예약한다. 실제 복귀 최소8m는 그대로이며, `return_safety.py`가 NPC 상태를 현재 source 시간까지 전진시키고 기존 공분산·1.5m/s² 운동 불확실성 envelope의 전방 끝을 사용해 보수적 여유를 판정한다. 오래된 NPC 중심과 현재 Ego를 바로 비교하던 낙관적 차이를 없앴다. 추가 공간이 실제143m native 경로 안에 없으면 후보를 거부한다. 기존 차체·경계·조향·횡가속도·source·제동 gate를 삭제하지 않는다.
+
+D55 집중74검사·2패키지 빌드 통과, 지문 `e310e2a49d6969f428c205fd5de74ce2f8caf226326fb5e3f4838b2edda5e58c`. 가속 지연 회귀의 기대값도 새 추가 예약 여유를 포함하도록 강화했다. 실제 D54 초반 관측26source의 비실행 재생에서 모두 실제143.0168m 안의 복귀/인계 길이를 예약할 수 있었다. 근거 `d55-d54-finite-return-reservation-replay-r1.json`은 실제 주행 성공을 대신하지 않는다. D54의 좌표/원본 전달 의존 파일 SHA는 그대로라 해당 인증을 재사용한다. 현재 source를 고정하고 같은 MORAI 배치를 준비하며, 이 시점의 저장은 **D 미완료 체크포인트**다. E/F는 미착수다.
+
+저장 공간은 원래 복원된 과거 S4 실험의 닫힌 bag도 명시적 허용 루트의 하위 시험 폴더에서 원본 전체 SHA·크기 왕복 일치를 검사해 확보한다. 원래 success/null/실패·복원 판정은 영수증에 그대로 남긴다. v61/A/B/C 완료 결과 루트는 계속 제외하며 성공/실패 메시지를 제거하지 않는다. 실제 압축 대상/복원 명령/byte proof는 `legacy-nested-closed-bag-preservation-batch-r1.json`과 각 원래 시험 폴더의 `lossless-bag-preservation.json`에 있다.

@@ -24,7 +24,7 @@ import yaml
 from pyproj import Proj,Transformer
 from edgenode_localization.map_heading import grid_convergence
 from s4_async_jsonl import JsonlWriter
-from s4_d_startup_validation import stationary_startup_validation
+from s4_d_startup_validation import stationary_startup_validation,DepartureObservation
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -98,6 +98,8 @@ class Recorder(Monitor):
   self.create_subscription(PoseArray,'/planning/obstacles',self.solid,qos_profile_sensor_data)
  def receive(self,topic,m):
   super().receive(topic,m)
+  departure=getattr(self,'_d_departure_observation',None)
+  if departure is not None:departure.observe(topic,self.values[topic])
   if topic=='/ego_vehicle_status':
    self.values[topic]['front_steer_deg']=m.front_steer_angle
    self.values[topic]['source_stamp_ns']=m.header.stamp.sec*1_000_000_000+m.header.stamp.nanosec
@@ -203,7 +205,7 @@ rclpy.init(signal_handler_options=SignalHandlerOptions.NO);n=Recorder();summary=
 def start_bag():
  global bag,bag_log,ray_archive,ray_archive_log
  if a.record_bag:
-  topics=['/dynamic_overtake/tracking_health','/dynamic_overtake/tracked_main_frame','/dynamic_overtake/rear_lidar_obstacle_node/detector_runtime','/dynamic_overtake/roof_front_lidar_obstacle_node/detector_runtime','/perception/rear_lidar_diagnostics','/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
+  topics=['/dynamic_overtake/imu_source_frame','/dynamic_overtake/imu_source_status','/dynamic_overtake/paired_main_raw_cloud','/dynamic_overtake/paired_roof_raw_cloud','/dynamic_overtake/coordinated_source_status','/dynamic_overtake/tracking_health','/dynamic_overtake/tracked_main_frame','/dynamic_overtake/rear_lidar_obstacle_node/detector_runtime','/dynamic_overtake/roof_front_lidar_obstacle_node/detector_runtime','/perception/rear_lidar_diagnostics','/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
    '/control/lookahead_distance','/collision_data','/lidar/points','/Imu','/gps',
    '/perception/lidar_obstacle_count','/perception/lidar_obstacle_centers',
    '/perception/lidar_diagnostics','/perception/lidar_status','/perception/lidar_frame','/planning/obstacles',
@@ -403,7 +405,10 @@ try:
   n.spin(.5)
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
  phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;goal_hold_since=None;safe_stop_since=None
+ n._d_departure_observation=DepartureObservation()
  n.set_parameters_remote({'enable_drive':bool(a.tracking_ego_drive)})
+ arming_ack=time.monotonic()
+ summary['arming_acknowledgement']=dict(ros_ns=n.get_clock().now().nanoseconds,elapsed_from_original_drive_start_s=arming_ack-started,original_drive_start_and_bag_times_unchanged=True)
  duration=a.tracking_only_seconds;departure_observed=False;moving_match_sources=set();occluder=None;occlusion_done=False;ego_driving_samples=0
  n._collision_seen=False
  while time.monotonic()-started<duration:
@@ -419,6 +424,9 @@ try:
    row['observer_inbox_refresh']=dict(before_ages_s=before,after_ages_s=dict(n.snapshot()['ages_s']))
    if not n.fresh():raise RuntimeError('live topic freshness failed after latest DDS admission')
    v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
+   # Retain the exact refreshed decision inputs too; the initial row above
+   # must not be mistaken for the later snapshot used to reject a trial.
+   row['observer_refreshed_decision_snapshot']=n.snapshot()
   if n.count_publishers('/ctrl_cmd')!=1:raise RuntimeError('duplicate/missing control publisher')
   if v['/collision_data']!=0 or n._collision_seen:raise RuntimeError('MORAI collision')
   sensor=v['/planning/s4_sensor_state']
@@ -463,9 +471,12 @@ try:
    if not a.tracking_ego_drive and (v['/ego_vehicle_status']['speed_kmh']>=.2 or v['/ctrl_cmd']['accel']!=0. or v['/ctrl_cmd']['brake']<.6):
     raise RuntimeError('tracking-only Ego must remain disarmed and physically stopped')
    if a.tracking_ego_drive:
-    departure_observed=departure_observed or v['/ego_vehicle_status']['speed_kmh']>.15 or v.get('/planning/target_speed',0.)>0. or v['/ctrl_cmd']['accel']>0.
+    departure_observed=departure_observed or n._d_departure_observation.departed or v['/ego_vehicle_status']['speed_kmh']>.15 or v.get('/planning/target_speed',0.)>0. or v['/ctrl_cmd']['accel']>0.
     if v.get('/planning/fsm_state')=='EMERGENCY_STOP':
-     if not stationary_startup_validation(v,row['t'],a.stationary_startup_validation_seconds,departure_observed):raise RuntimeError('D trial reached an emergency stop')
+     row['emergency_decision_snapshot']=n.snapshot()
+     startup_elapsed=time.monotonic()-arming_ack
+     row['startup_elapsed_after_arming_ack_s']=startup_elapsed
+     if not stationary_startup_validation(v,startup_elapsed,a.stationary_startup_validation_seconds,departure_observed):raise RuntimeError('D trial reached an emergency stop')
      row['stationary_startup_validation']=True
      summary.setdefault('stationary_startup_validation_samples',[]).append(dict(t_s=row['t'],ego_speed_kmh=v['/ego_vehicle_status']['speed_kmh'],target_speed_kmh=v['/planning/target_speed'],command=dict(v['/ctrl_cmd']),sensor=dict(sensor),fsm=v['/planning/fsm_state']))
     if v['/ego_vehicle_status']['speed_kmh']>=3.:ego_driving_samples+=1
