@@ -200,6 +200,13 @@ class DynamicPlanner(Static20Planner):
         return False
     def _clear_proposed_selection(self):
         self.selected=None;self.pair=None;self._road_area=None;self._boundary_check_mode='diagnostic'
+    def _optional_source_budget(self,value,reserve_s):
+        # Optional lateral work may yield, never publish a new command, when
+        # the ORIGINAL source cannot cover the next measured work segment.
+        # This preserves .5s admission and .6s safety; no clock is renewed.
+        if (time.time_ns()-value['source_stamp_ns'])/1e9+reserve_s>.5:
+            self._clear_proposed_selection()
+            raise PlanningTransactionDeferred('D_OPTIONAL_NEXT_STAGE_SOURCE_BUDGET')
     def _admit_proposal(self,proposal,reference,groups,pose,lead,value,kwargs):
         if proposal['generation']!=self._proposal_generation or proposal['current_link']!=kwargs.get('current_link_id') or proposal['tracker_session']!=value['tracker_session_id'] or proposal['lead_id']!=lead['track']['id']:return False
         d=proposal['dynamic']
@@ -215,6 +222,7 @@ class DynamicPlanner(Static20Planner):
         rear=self._rear_proof(pair,pose,value,kwargs['speed_kmh']);self.dynamic_debug['latest_rear']=rear
         timing['rear_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter();self.dynamic_debug['admission_timing_ms']=timing
         if not rear['proven']:return False
+        self._optional_source_budget(value,.16)
         self.selected=proposal['selected'];self.pair=pair;self._road_area=getattr(self.network,'road_corridor',None);self._boundary_check_mode='avoidance';self._observation_curvature_limit=None;self._min_clearance=math.inf
         if proposal['owner_map_context']!=self._map_identity() or proposal['config']!=self.config or proposal['body']!=self.body:
             self._clear_proposed_selection();return False
@@ -230,6 +238,7 @@ class DynamicPlanner(Static20Planner):
         timing['normal_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         if normal['blocked']:
             self._clear_proposed_selection();self.stop('D_ADMISSION_'+normal['reason']);return False
+        self._optional_source_budget(value,.12)
         all_raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in obstacle_polygons(groups))
         measured_reason=self._body_safety(pose,pose,all_raw)
         if measured_reason:
@@ -239,8 +248,10 @@ class DynamicPlanner(Static20Planner):
         speed=max(kwargs['speed_kmh'],self.config.avoid_speed_kmh)
         reason=self._path_safety(d['points'],raw+static,speed,native_reference=True)
         timing['path_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
+        self._optional_source_budget(value,.085)
         if not reason:reason=self._dynamic_rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
         timing['rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
+        self._optional_source_budget(value,.025)
         if reason:
             self.dynamic_debug['proposal_rejected']=reason;self._clear_proposed_selection();return False
         risk=assess(d['points'],pose,speed,[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],self._entry_speed()),horizon_s=2.3,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)
@@ -266,7 +277,7 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug['prepared_geometry_checks']=proposal['checks']
             if self._admit_proposal(proposal,reference,groups,pose,lead,value,kwargs):return True
             if self.state=='BLOCKED':return False
-            if self.dynamic_debug.get('proposal_rejected')=='D_ADMISSION_SOURCE_AGE_MARGIN':
+            if self.dynamic_debug.get('proposal_rejected')=='D_ADMISSION_SOURCE_AGE_MARGIN' or (value is not None and (time.time_ns()-value['source_stamp_ns'])/1e9>.5):
                 raise PlanningTransactionDeferred('D_ADMISSION_SOURCE_AGE_MARGIN_NO_SECOND_FOLLOW_COMPUTATION')
         if self._proposal_future is None and self._lane_snapshot is not None:
             records=tuple(dict(v) for v in self.normal_guard.occupancy.static.tracks)

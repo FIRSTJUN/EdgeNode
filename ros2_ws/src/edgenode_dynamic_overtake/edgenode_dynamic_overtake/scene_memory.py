@@ -9,7 +9,7 @@ import math
 from shapely.geometry import Polygon,Point,GeometryCollection
 from shapely.strtree import STRtree
 from shapely.ops import unary_union
-from edgenode_normal_experiment.observation_memory import NormalObservationMemory
+from .static_memory import DStaticObservationMemory
 from .geometry_ops import inflate
 from .traffic import projected_piece
 
@@ -27,7 +27,7 @@ def collision_parts(shape):
 
 class SceneMemory:
     def __init__(self,provider):
-        self.provider=provider;self.static=NormalObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={}
+        self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={}
     @property
     def tracks(self):return self.static.tracks
     @property

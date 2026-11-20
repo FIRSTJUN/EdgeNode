@@ -26,6 +26,8 @@ from edgenode_localization.map_heading import grid_convergence
 from s4_async_jsonl import JsonlWriter
 from s4_d_startup_validation import stationary_startup_validation,DepartureObservation
 from s4_d_actor_identity import resolve_spawned_actor
+from s4_d_departure_admission import await_departure_admission,DepartureAdmissionError
+from s4_d_samples import finalize_samples
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -416,6 +418,11 @@ try:
   summary['npc_inventory_before_arming']=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
   if not any(x['actor_info']['id']['value']==new_actor['id']['value'] for x in summary['npc_inventory_before_arming'].get('states',[])):
    raise RuntimeError('NPC disappeared after unpause before Ego arming')
+ if a.tracking_ego_drive:
+  try:summary['post_setup_departure_admission']=await_departure_admission(n)
+  except DepartureAdmissionError as error:
+   summary['post_setup_departure_admission']=dict(success=False,rows=error.rows)
+   raise
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
  phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;goal_hold_since=None;safe_stop_since=None
  n._d_departure_observation=DepartureObservation()
@@ -644,8 +651,8 @@ finally:
  try:writer.close()
  except Exception as error:summary['recorder_error']=str(error);summary['success']=False
  summary['observer_inbox_refresh_events']=[dict(t_s=row['t'],**row['observer_inbox_refresh']) for row in rows if 'observer_inbox_refresh' in row]
+ summary['sample_seal']=finalize_samples(a.output,rows)
  (a.output/'summary.json').write_text(json.dumps(summary,indent=2))
- (a.output/'samples-finalized.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
  print(json.dumps({k:v for k,v in summary.items() if k not in ('actors_before','actors_after','preflight','candidate_and_selected_paths','before_restore','final','ego_before','obstacle_state')}),flush=True)
  n.destroy_node();rclpy.shutdown()
 raise SystemExit(0 if summary.get('success') and summary.get('restored') else 1)

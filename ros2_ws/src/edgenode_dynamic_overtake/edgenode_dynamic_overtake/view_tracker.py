@@ -30,8 +30,20 @@ class ViewConsistentTracker(TrafficTracker):
         self.observations=observations_from_frame(envelope)
         roof=envelope.get('d_roof_source_frame')
         if roof is not None:
-            from .shared_view import join_shared_surfaces
+            from .surface_join import join_shared_surfaces
             self.observations=join_shared_surfaces(self.observations,observations_from_frame(roof),self.matcher,self.length_prior,self.width_prior)
+        rear=envelope.get('d_rear_source_frame')
+        if rear is not None:
+            from .surface_join import join_shared_surfaces
+            from .rear_tracking import complete_rear_surfaces
+            from .fixed_sensor_calibration import sensor_profiles
+            offset=getattr(self,'rear_sensor_offset_x_m',None)
+            if offset is None:offset=sensor_profiles()['roof']['offset_x_m']
+            accepted,clipped=complete_rear_surfaces(observations_from_frame(rear),ego,offset,
+                getattr(self,'rear_roi_max_x_m',-3.),getattr(self,'rear_edge_margin_m',.25))
+            self.rear_tracking_evidence=dict(accepted_components=len(accepted),roi_clipped_components=len(clipped),
+                clipped_raw_points_preserved_for_collision=True,source_ns=rear['status']['source_stamp_ns'])
+            self.observations=join_shared_surfaces(self.observations,accepted,self.matcher,self.length_prior,self.width_prior)
         observations=self.observations;self.observation_models=[];self.nontraffic=[]
         if ego is not None:
             stamp=envelope['status']['source_stamp_ns'];dt=0. if self.filter.source_ns is None else (stamp-self.filter.source_ns)/1e9

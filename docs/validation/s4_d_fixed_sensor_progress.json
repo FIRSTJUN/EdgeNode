@@ -1,6 +1,6 @@
 {
   "status": "D_INCOMPLETE_E_F_NOT_STARTED",
-  "checkpoint": "9b341a3",
+  "checkpoint": "9f3139112cf1a60bef36d1fa444e819d1fe65933",
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
@@ -10,14 +10,14 @@
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d66_fixed_start5_npc25_k5_pass20_r3",
+  "latest_actual_case": "d72_fixed_start5_npc25_k5_pass20_r1",
   "latest_actual_success": false,
-  "latest_actual_result": "ENTRY_HOLD_SENSOR_SOURCE0_610256_STOP_RAW_RECEIVER_SPECIFIC_LOSS_CONFIRMED_RESTORED",
+  "latest_actual_result": "ACTUAL_NORMAL19_986KMH_AT5_240S_SOURCE0_600118_STOP_ID1_PRESERVED_RESTORED",
   "latest_actual_restored": true,
   "latest_raw_cdr_audit": "d63_fixed_start3p634_npc27p242_k5_pass20_r3/raw-cdr-source-audit-d63-k5-failure-r1.json",
-  "current_source": "D66_ALGORITHM_D67_DDS_RECEIVE_COMPARISON_PENDING",
-  "implementation_sha256": "59cd08304f8626dc21ebb8498f2bacce1734e17e47a60ac59792b6c34317c380",
-  "focused_tests": 99,
+  "current_source": "D73_THREE_VIEWS_WITH_STAGE_SOURCE_BUDGET_AND_EXACT_NATIVE_STATIC_MEMORY",
+  "implementation_sha256": "925556870694cc37d584b0f39a0fa5e22dfe107eb86c538d8f3fde8a55021f87",
+  "focused_tests": 124,
   "build_packages": 2,
   "full_selected_regression": {
     "passed": 737,
@@ -42,8 +42,8 @@
   "dense_rear_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json",
   "latest_raw_cdr_audit_scope": "D63_FAILED_RETURN_EXACT_ORIGINAL_SOURCE_PRESERVATION",
   "exact_source_ownership_diagnostic": "/workspace/local_data/s4_d_fixed_sensor_20261120/d48-d45-exact-source-ownership-diagnostic-r1.json",
-  "focused_tests_xml": "local_data/s4_d_fixed_sensor_20261120/d66-clearance-candidate-tests-r1.xml",
-  "build_log": "local_data/s4_d_fixed_sensor_20261120/d61-build-r2.log",
+  "focused_tests_xml": "local_data/s4_d_fixed_sensor_20261120/d73-focused-regression-r1.xml",
+  "build_log": "local_data/s4_d_fixed_sensor_20261120/d73-build-r1.log",
   "pending_actual_case": "d61_seed2026112062_01",
   "stationary_delivery_evidence": "d57-coordinated-passive-r1/summary.json",
   "stationary_delivery_success": true,
@@ -59,7 +59,7 @@
     "NORMAL": 20
   },
   "safety_validation_upper_kmh": 20,
-  "startup_actuator_ack_required": "local_data/s4_d_fixed_sensor_20261120/d61-startup-actuator-ack-r1.json",
+  "startup_actuator_ack_required": "local_data/s4_d_fixed_sensor_20261120/d73-startup-actuator-ack-r1.json",
   "first_qualified_metrics": {
     "min_actual_body_gap_m": 2.175988023189021,
     "min_actual_return_gap_m": 12.18327505096579,
@@ -86,19 +86,18 @@
     "dominant_id_fraction": 1.0
   },
   "latest_all_six_zero": false,
-  "pending_actual_trial": "d68_fixed_start5_npc25_k5_pass20_r3",
+  "pending_actual_trial": "d73_fixed_start5_npc25_k5_pass20_r1",
   "transport_diagnostics": "docs/s4_d_transport_diagnostics.md",
-  "passive_buffered_test": {
-    "case": "d68-buffered-passive-r1.json",
-    "success": true,
-    "coherent_sources": 270,
-    "maximum_source_gap_s": 0.237,
-    "ready_fraction": 1.0
-  },
+  "passive_buffered_test": "local_data/s4_d_fixed_sensor_20261120/d73-buffered-passive-r1.json",
   "host_kernel_changed": false,
   "host_sudo_authentication_required": false,
-  "full_selected_current_pending": null,
+  "full_selected_current_pending": true,
   "pending_transport_comparison": null,
   "current_transport_profile": "config/s4_d/dds_udp_only_208k.xml",
-  "current_transport_profile_sha256": "a9bcea449ea50e6d3db464bcdf66638228b195c89f6b9f9dec62b84fc384ddaf"
+  "current_transport_profile_sha256": "a9bcea449ea50e6d3db464bcdf66638228b195c89f6b9f9dec62b84fc384ddaf",
+  "d69_terminal_audit_limit": "Original1row finalized preserved; originalmissionaudit failed missing samples.jsonl. No six-zero claim. Newobserver seals terminalrows.",
+  "D70_stationary_failed_no_drive": {
+    "maximum_coherent_gap_s": 0.741,
+    "source": "local_data/s4_d_fixed_sensor_20261120/d70-buffered-passive-r1.json"
+  }
 }

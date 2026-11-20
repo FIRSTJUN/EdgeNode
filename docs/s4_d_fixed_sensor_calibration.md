@@ -302,3 +302,38 @@ D66은 `planning_20.yaml`에0.6m 차선 내부 여유 후보를 추가했다. �
 ## D67 수신 공백 분리 및 정지 비교
 
 D66 초기 간격20m 실제 ENTRY/HOLD 중 sensor source0.610256초로 정지했다. 고정 센서/기본 제어 실패와 D 원본 수신기별 누락을 분리한 상세 기록은 [전송 진단](s4_d_transport_diagnostics.md)을 따른다. D67의 명시적425,984바이트 실제 소켓 용량을 확인했지만 정지30초 최대 완성 source 간격0.547초로 실주행을 보류했다. 추가8MiB 비교 프로필과 실제 용량 hard gate를 준비했으며, 호스트 sudo 인증이 필요해 상한은 아직 변경하지 않았다. 안전 기준이나 센서 설정은 바꾸지 않았다.
+
+
+## D69 — 기존 후방 ROI를 추적에도 사용 (실주행 판정 대기)
+
+D68 UDP 전용 수신 프로필의 정지 30초 검사는 270개 coherent source, 최대 간격0.237초로 통과했다. 그러나 `d68_fixed_start5_npc25_k5_pass20_r3` 실제 주행은 23.196초에 전방 차량이 Ego 뒤로 이동하며 ID1 missed와 새 ID2가 분리돼 `D_LEAD_TRACK_UNAVAILABLE`로 정지했다. 실제 무장 구간의 센서 HOLD는0이며 원본6종 감사는 모두0이다. 최고20.733km/h, 장면 복원 완료다. 전방 범위 C 추적 감사 통과를 후방 추적 성공으로 합산하지 않는다.
+
+기존 추적기는 VLP16과 HDL64 전방 ROI만 융합했고, 기존 HDL64 후방 ROI는 안전 검사에만 사용했다. D69는 동일한 원시 HDL64 CDR에서 얻은 전·후 ROI를 물리 source 시각이 정확히 일치할 때 함께 추적한다. VLP16과의 기존20ms 한도는 유지한다. 후방 검출기는 D launch에서 coordinator가 선택한 기존 원시 CDR 포인터를 받아 불필요한 중간 source 처리를 줄인다. 센서·좌표 변환·원시 메시지·기존 신선도0.6초는 변경하지 않는다.
+
+후방 ROI 상단−3m에서 잘린 조각을 완성 차량의 실제 면으로 간주하면 위치 추정이 틀어진다. 차량 위치 추정에서만 source Ego pose, 불변 센서 x0.431m, ROI 여유0.25m를 적용해 해당 조각을 제외한다. **모든 후방 원시 조각은 즉시 충돌·기억·경계 검사 입력에 남는다.** 관측하지 못한 공간을 자유 공간으로 처리하지 않는다.
+
+닫힌 bag 재생에서 기존 ID 분리를191/191프레임에 재현했다. 동일 source 후방 자료가 존재하는156프레임의 후보는 ID1 하나를 유지했다. 이 결과는 실주행 추월·복귀 완료 증명이 아니다. 관련 자료는 `d69-three-view-rear-crop-boundary-replay-r4.json`, 원문 입력 및 SHA 근거 `d69-original-input-extraction-proof-r2.json`이다. D69 집중111검사와2패키지 빌드가 통과했다. 실행 지문은 `2e0d03e6da54243e17688a3beca6911226f4d41652001d0abcc8056815534374`; `d69-full-source-profile-before-actual.tar.gz`에 소스·프로필·native binary를 보존했다. 실제 정지·actuator·수신 검증 후 실패 배치부터 재시험한다. D 미완료이며 E/F는 착수하지 않았다.
+
+
+## D70–D72 — 3관측 처리 예산과 무장 전 복구 확인
+
+D69 실제 시험은 출발 요청67ms 후 관측자가 정지시켰고 실제 최고 속도는0.000003km/h 미만이었다. 이전 비활성 HOLD는 무장1.235초 전에 발생했으며 `recovery_pending=true`였다. 후방 ID 수정의 실제 주행 검증으로 집계하지 않는다. 첫 표본의 예외가 streaming emit보다 먼저 발생해 기존 원본 mission 감사는 `samples.jsonl` 부재로 실패했다. 원본 `samples-finalized.jsonl` 1행 및 원시 bag을 보존했으며6종0건으로 주장하지 않는다. bag 원본 SHA `e1a24787a6711680f7c6d001f88943f28247eda765646eefd3327398f441dd96`, 원본304709632bytes, zstd 무손실 전체 복원 검증 완료다.
+
+D70은 겹침이 없는 표면 쌍의 map 조회를 생략하되 원본 half-minimum overlap·동일 차체·유일 매칭 조건과 모든 원시 조각을 보존한다. 실제 입력156개 시각의 상태·모델이 완전히 동일했고 처리 합계4.266→2.133초였다. 그러나 정지 검사에서coherent 최대 간격0.741초가 발생해 주행하지 않았다.
+
+D71은 원본 `CloudCoordinator`·`CloudPairSchedule`을 상속한 별도 D 모듈에서 main·roof-front·roof-rear의 실제 READY 완료를 모두 기다린다. rear는roof와 정확히 같은 source여야 하며350ms 처리기한·20ms sensor pairing·150ms 새 원본 dispatch 한도와 CDR 쓰기/해시/원시 clock은 그대로다. 좌표 변환 파일은 기존 D57 정합 근거의 모든 SHA와 동일하다 (`d71-original-calibrated-transform-files-unchanged-r1.json`). 집중120검사 및2패키지 빌드 통과, 실행 지문 `fd6e831dbd7e47024ea0d855eee3569f0e4f94464020504c6628f6eb8ba815d0`이다.
+
+D71 정지30초는276 source·최대0.223초·READY100%·새 HOLD0으로 통과했다. 배치 후 무장 전 관측자 검사가 입력 사이에 자연스럽게 증가하는 나이를 이유로 카운터를 계속 초기화해 실제 출발하지 않았다. 원본35개 시각 재생에서 추적 최적화 전후 결과는 같았고 처리 합계2.983→1.010초였다 (`d72-original-post-setup-join-equivalence-r1.json`). 동작 실패와 관측자 출발 차단을 구분한다.
+
+D72는 ROS 알고리즘·YAML·DDS 프로필·지문을 D71과 동일하게 유지한다. 관측자는 기존 admission0.5초 이내의 안전한 입력 사이에서 새 시각3개를 기억하며, 실제 무장 순간에는0.3초 이내 입력과 복구 완료·정지·READY·단일 controller를 요구한다. 복구/장애가 있으면 모두 다시 기다린다. 원본 sensor0.6초 및 STOP 판단은 변경하지 않는다. 관측자5검사가 통과했다. 실패한 무장 전 표본도 요약에 모두 보존한다. 종료 시 전체 terminal row를 canonical `samples.jsonl`/`samples-finalized.jsonl`에 봉인하고 기존 streaming 파일은 별도로 보존한다. D72 정지30초는274 source·최대0.222초·READY100%로 통과했다. 동일 실패 배치의 실제 추월·반복·정적 회귀·D 완료 커밋은 아직 대기다.
+
+
+## D73 — 선택적 추월 처리 예산을 단계별 확인 (미완료 체크포인트)
+
+D72는 실제 NORMAL 최고19.986km/h로 주행했으나5.240초에 source age0.600118초로 정지했다. ID1은 계속 MOVING·not missed였다. 충돌·불필요한 empty path·금지 경계·C3·도로 포함 실패는0이며 실제 무장 sensor HOLD1건이다. 장면 복원 및 원본 bag 무손실 압축 완료. 이 실패는 v61 기본 NORMAL 알고리즘이나 후방 ID 분리로 집계하지 않는다. D의 선택적 추월 판단에서 normal162ms·path37ms·rollout55ms·timed18ms를 사용한 뒤, timed traffic 불허에도 NORMAL follow를 두 번째 계산하면서 같은 source의 잔여 시간을 소진했다.
+
+D73은 기존 A 기억 알고리즘의 코드 본문·확인·보존·가림·후방 통과 판정을 유지하고, D 내부의 exact native inflation과 불변 Polygon 캐시를 해당 함수 namespace에 연결한다. 원시 조각과 기억을 제거하지 않는다. 실제30개 시각 재생에서 판정·기억 개수는 동일했고 프로파일 포함 합계2.090→1.802초였다. 무작위 이동·가림·재관측·후방 통과 입력에서 원본 기억 geometry와 내부 상태도 비교했다.
+
+선택적인 lateral admission의 각 단계 전에 기존 source가 다음 작업을 위한0.5초 admission 여유를 갖는지 확인한다. 예산이 없으면 새 경로나 양의 속도를 발행하지 않고 취소하며, 기존 sensor/distance/watchdog 검사와 다음 신선한 시각의 fully checked follow를 유지한다. timed traffic 불허로 끝나더라도 이미 source 예산을 소진했다면 즉시 양보한다. 실제 안전 검사 불허는 기존 STOP을 유지한다. 0.6초 source/Control 한도와 차체·경계·도로·복귀8m 조건을 완화하지 않았다.
+
+집중124검사·2패키지 빌드 통과. 실행 지문 `925556870694cc37d584b0f39a0fa5e22dfe107eb86c538d8f3fde8a55021f87`, `d73-full-source-profile-before-actual.tar.gz`, `d73-runtime-frozen-manifest-r1.json`, `d73-original-normal-decision-equivalence-r1.json`을 보존했다. D73 정지·실제 재시험은 진행 중이며 현재 지문의 완료 추월은0이다. D 미완료, E/F 미착수. 기존737 선정 검사는 이전 소스 결과이며 최종 D73 검사로 합산하지 않는다.

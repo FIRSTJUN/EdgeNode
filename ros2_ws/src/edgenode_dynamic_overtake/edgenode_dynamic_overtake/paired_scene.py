@@ -12,7 +12,7 @@ def pair_frame(frame,tracks):
         raise ValueError('D_FRAME_TRACK_SOURCE_MISMATCH')
     if tracks.get('implementation_sha256')!=implementation_sha256():
         raise ValueError('D_FRAME_TRACK_IMPLEMENTATION_MISMATCH')
-    original={k:v for k,v in frame.items() if k!='d_roof_source_frame'}
+    original={k:v for k,v in frame.items() if k not in ('d_roof_source_frame','d_rear_source_frame')}
     return dict(original,d_tracking_snapshot=tracks)
 
 def split_frame(envelope):
