@@ -1,6 +1,6 @@
 # D 현재 고정 센서 — 좌표 검증 및 실주행 재검증 진행
 
-현재 D78은 **미완료**다. 알고리즘 지문은 `505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839`다. D77 정지90초 수신 검사는 774 source·최대 간격0.338초·새 HOLD0으로 통과했지만, 실제 출발3.45초에 source 나이0.6176초로 SENSOR_SOURCE_STALE 정지했다. 충돌·금지 경계·물리 C3·도로 포함 등 나머지5종은0이며 전체6종 통과로 집계하지 않는다. 원본 bag에서 새832 epoch가 도착한 뒤에도 이전 rear ROI 완료 대기로 전달되지 않은 순서 문제를 확인해, D 전용 coordinator만 최대2개 원본 epoch를 겹쳐 처리한다. 20ms 정합·0.15초 전달 admission·0.35초 처리 timeout·최종0.5/0.6초 안전 한도·세 원본 관측 일치는 유지한다. 집중135검사와2패키지 빌드 통과 후 실제 브레이크 ACK·정지90초·동일 실패 배치를 순서대로 검증 중이다. 현재 최종 지문의 완료 추월은0이며 E/F는 미착수다. 선정770검사는 과거 D76 수정 전 결과로 최종 회귀 대기다.
+현재 D78은 **미완료·호스트 수신 상한 변경 확인 대기**다. 현재 설치 경로의 알고리즘 지문은 `505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839`다. 최대2개 원본 epoch 처리로 D77의 단일 처리 대기를 보완했다. 집중135검사와2패키지 빌드를 통과했으나, 정지90초 두 시험은 최대 source 간격0.446/0.425초로 사전0.35초 기준에 실패했다. READY100%·새HOLD0을 근거로 통과로 바꾸지 않았고 D78 실주행은 시작하지 않았다. 마지막 실제D77은3.45초에 원래0.6초 source 한도로 정지했으며 나머지5종 안전 감사는0이다. 현212992바이트 host 상한과 비대화식 sudo 불가를 확인하고 사용자에게 최대값만8MiB로 변경하는 명령을 요청했다. 기존 센서·안전 clock은 유지하며 E/F는 미착수다. 현재 지문의 최종 선정780검사도 통과했다.
 
 이 문서 아래의 D34/D29 및 각 버전 설명은 당시의 순차 기록이다. 최신 실행 상태는 위 요약과 `docs/validation/s4_d_fixed_sensor_progress.json`, 결과 루트의 `RESUME_STATE.json`을 함께 따른다. 끝의 기록에 모든 실패·수정·시험 근거를 보존한다.
 
@@ -382,3 +382,8 @@ D77 원본 실패 구간은 `d78-original-d77-pipeline-stop-window-r1.json`, 판
 D의 `rear_cloud_coordinator.py`에 최대2개 in-flight epoch를 추가했다. 각 검출기와 트래커의 기하·점·원본 source clock은 변경하지 않는다. tracker는 여전히 main과 정확한 roof front/rear source가 모두 일치하는 원본 묶음만 사용한다. 미래·과거·불일치 source, 잘못된 ACK, 두 작업자 정체와 timeout 복구 검사를 포함한 집중135검사와2패키지 빌드를 통과했다. 새 source/profile은 `d78-pipeline-source-profile-before-actual.tar.gz`, 시험 XML은 `d78-pipeline-focused-regression-r2.xml`, 빌드는 `d78-build-r2.log`다.
 
 D78 실행은 기존 D77과 동일한 SHM64MiB primary/UDP212992 요청 fallback 프로필을 명시한다. 실제 완결 추월·복귀·NORMAL3초, 반복·추종·정적 회귀 및 최종 선정검사가 모두 통과하기 전 완료로 변경하지 않는다. 이전 v61/A/B/C 소스·프로필 및 좌표 변환 인증 대상은 보존한다.
+
+
+D78 마감 체크포인트에서 선정780검사(오류·실패0,216.57초)와2패키지 빌드를 통과했다. 실제 D78 추월은0이며, 단위 회귀를 실제 MORAI 완료로 합산하지 않는다. 최종 비활성 실측은 READY/DISABLED/MATCHED·센서ready·source age0.138064초·가속0·실제 브레이크0.65·Ctrl 발행자1·실제 정지다. 연속 raw 고유source는 main39·roof26·IMU117·GPS20이고 각 발행자는1이다. 과거 DISARMED source timeout0.616302초의 last_hold_event는 삭제하지 않았다. 원래 Ego만 존재하며 기준 좌표 변환 파일·센서SHA·측량지도SHA가 일치한다.
+
+작은 Git 증거 인덱스는 `docs/validation/s4_d_d78_checkpoint_evidence.json`, 현재 실측은 결과 루트의 `d78-final-disabled-live-state-r1.json`이다.780검사의 실제 명령·XML·로그, 원본 실패 분석·보존 영수증·소스/프로필 묶음의 SHA를 연결한다. 호스트8MiB 변경은 아직 적용되지 않았으며 `d78-host-buffer-comparison-preparation-r1.json`은 제안된 비교 명령·실제 소켓 요구16MiB·안전한 정지/교체/검증 순서를 보존한다. 이는 D 완료 커밋이 아니다.
