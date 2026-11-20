@@ -25,6 +25,7 @@ from pyproj import Proj,Transformer
 from edgenode_localization.map_heading import grid_convergence
 from s4_async_jsonl import JsonlWriter
 from s4_d_startup_validation import stationary_startup_validation,DepartureObservation
+from s4_d_actor_identity import resolve_spawned_actor
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -38,6 +39,7 @@ p.add_argument('--minimum-progress-m',type=float,default=0.,help='Keep supervisi
 p.add_argument('--alternate-goal-node',help='Temporary directed MGeo route from the trial link to this goal; saved mission file is preserved')
 p.add_argument('--tracking-only-seconds',type=float,help='Keep Ego disarmed while measuring a moving temporary NPC')
 p.add_argument('--actor-motion-kmh',type=float,default=0.)
+p.add_argument('--npc-model',default='2014_Kia_K7',help='Actual MORAI NPC model; setup/audit only, never a Planning input')
 p.add_argument('--tracking-ego-drive',action='store_true')
 p.add_argument('--stationary-startup-validation-seconds',type=float,default=0.,help='At most3s of sensor-ready validation before any departure; all samples remain recorded')
 p.add_argument('--stationary-npc',action='store_true')
@@ -227,7 +229,7 @@ try:
  inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True));summary['actors_before_first_service']=inventory;initial_ids={x['actor_info']['id']['value'] for x in inventory.get('states',[])}
  n.wait(n.fresh);n.spin(1.);assert n.stop() and n.count_publishers('/ctrl_cmd')==1
  original=n.parameters();names=['route_node_ids','route_start_link_id'];mission=dict(zip(names,map(parameter_value_to_python,n.call(n.getter,GetParameters.Request(names=names)).values)))
- summary['trial_spec']=dict(link=a.link,start_m=a.start,obstacle_m=a.obstacle,
+ summary['trial_spec']=dict(link=a.link,start_m=a.start,obstacle_m=a.obstacle,npc_model=a.npc_model,
   obstacle_yaw_deg=a.obstacle_yaw_deg,approach_speed_kmh=a.approach_speed_kmh,seconds=a.seconds,
   follow_distance_m=a.follow_distance_m,obstacle_link=a.obstacle_link or a.link,
   obstacle_lateral_m=a.obstacle_lateral_m,obstacle_scale=a.obstacle_scale,
@@ -319,7 +321,7 @@ try:
  spawn=None
  if obstacle_transform is not None:
   summary['spawn_requested_ros_ns']=n.get_clock().now().nanoseconds
-  spawn=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=dict(id={'value':identifier},object_type='OBJECT_TYPE_VEHICLE'),transform=obstacle_transform,model_name='2014_Kia_K7',label='independent S4 validation'),velocity=0.,pause=True))
+  spawn=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=dict(id={'value':identifier},object_type='OBJECT_TYPE_VEHICLE'),transform=obstacle_transform,model_name=a.npc_model,label='independent S4 validation'),velocity=0.,pause=True))
   summary['spawn']=spawn
  # The service response contract is inspected before any cleanup ID is used.
  if spawn is None:pass
@@ -330,6 +332,10 @@ try:
  else:raise RuntimeError('spawn response did not identify new actor: '+str(spawn))
  if new_actor is not None:
   assert new_actor['id']['value'] not in initial_ids
+  requested_actor=new_actor
+  actual_inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
+  new_actor,identity=resolve_spawned_actor(requested_actor,actual_inventory,initial_ids,obstacle_transform)
+  summary['spawn_identity_verification']=identity
   spawned_actors.append(new_actor)
   height=a.obstacle_height_scale if a.obstacle_height_scale is not None else a.obstacle_scale
   unscaled,scaled,verification=resize_trial_actor(n,new_actor,a.obstacle_scale,height)
@@ -351,10 +357,13 @@ try:
   reply=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=actor,transform=target,
     model_name='2014_Kia_K7',label='independent next-lane obstacle'),velocity=0.,pause=True))
   if reply.get('status')!='STATUS_CODE_SUCCESS':raise RuntimeError('additional actor spawn failed: '+str(reply))
+  requested_actor=actor
+  actual_inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
+  actor,identity=resolve_spawned_actor(requested_actor,actual_inventory,initial_ids|{x['id']['value'] for x in spawned_actors},target)
   spawned_actors.append(actor)
   unscaled,actual,verification=resize_trial_actor(n,actor,scale,scale)
   summary['additional_obstacles'].append(dict(specification=specification,state=actual,
-   unscaled_state=unscaled,placement_scale_verification=verification))
+   unscaled_state=unscaled,placement_scale_verification=verification,spawn_identity_verification=identity))
  summary['ego_before']=ego;summary['target']=transform;summary['obstacle_target']=obstacle_transform
  (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actor=new_actor,new_actors=spawned_actors),indent=2))
  if not a.prepare_before_spawn:
@@ -404,6 +413,9 @@ try:
     summary['npc_motion_setup'].extend([reply,call('actor.Actor','SetPause',dict(actor_info=actor,enable=False))])
   reply=n.call(n.create_client(Trigger,'/dynamic_tracking/reset'),Trigger.Request());assert reply.success
   n.spin(.5)
+  summary['npc_inventory_before_arming']=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
+  if not any(x['actor_info']['id']['value']==new_actor['id']['value'] for x in summary['npc_inventory_before_arming'].get('states',[])):
+   raise RuntimeError('NPC disappeared after unpause before Ego arming')
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
  phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;goal_hold_since=None;safe_stop_since=None
  n._d_departure_observation=DepartureObservation()
@@ -484,7 +496,11 @@ try:
    clock_begin=n.get_clock().now().nanoseconds
    inventory_now=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
    clock_end=n.get_clock().now().nanoseconds
-   truth=next(t for t in inventory_now['states'] if t['actor_info']['id']['value']==new_actor['id']['value'])
+   matches=[t for t in inventory_now['states'] if t['actor_info']['id']['value']==new_actor['id']['value']]
+   if len(matches)!=1:
+    summary['npc_identity_failure_inventory']=inventory_now
+    raise RuntimeError('Actual admitted NPC missing from audit inventory')
+   truth=matches[0]
    row['actor_truth_audit_only']=truth;row['all_actor_truth_audit_only']=inventory_now;row['truth_rpc_interval_ns']=[clock_begin,clock_end]
    if a.occlusion_at_s is not None and not occlusion_done and row['t']>=a.occlusion_at_s:
     ego_now=next(t for t in inventory_now['states'] if t['actor_info']['id']['value']=='Ego');first=ego_now['transform']['location'];second=truth['transform']['location']
@@ -573,6 +589,10 @@ finally:
   if not summary.get('stop_confirmed'):raise RuntimeError('restoration requires confirmed stationary Ego')
   summary['trial_actors_cleanup']=[]
   for actor in spawned_actors:
+   current_inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
+   if not any(x['actor_info']['id']['value']==actor['id']['value'] for x in current_inventory.get('states',[])):
+    summary['trial_actors_cleanup'].append(dict(actor=actor,already_absent=True,inventory=current_inventory))
+    continue
    actual=call('actor.Actor','GetActorState',actor);reply=call('actor.Actor','DestroyActor',actor)
    summary['trial_actors_cleanup'].append(dict(state=actual,destroy=reply))
   if ego is not None:

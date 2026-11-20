@@ -23,7 +23,7 @@ def transition_length(pair,pose,speed_kmh):
     # its extra road length and rear exposure; no safety limit is increased.
     return max(26.,4.7*speed_kmh/3.6)*math.sqrt(max(1.,distance/max(.1,width)))
 
-def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None):
+def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None):
     v=speed_kmh/3.6;origin=pair.original_index.project(pose[:2]);lead_station=pair.original_index.project(lead['center_xy'])
     row=sample(pair.original,origin);lead_speed=sum(a*b for a,b in zip(lead['velocity_xy_mps'],row[1]))+min(.3,lead.get('motion_sigma_mps') or 0.)
     if lead_speed<.3 or v-lead_speed<1.:raise ValueError('D_NO_POSITIVE_PASSING_SPEED')
@@ -41,7 +41,10 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
     # early after a slow tracking warmup. This nominal .8 m/s² model grants no
     # motion permission; actual timed sweeps and the fresh >=8m gap still gate.
     acceleration_time_penalty_s=(v-initial)**2/(2*.8*v)
-    duration=(lead_station-origin+separation+lead_speed*acceleration_time_penalty_s)/(v-lead_speed)
+    entry_v=v if entry_speed_kmh is None else entry_speed_kmh/3.6
+    if not math.isfinite(entry_v) or not 0.<entry_v<=v:raise ValueError('D_INVALID_ENTRY_SPEED_RESERVATION')
+    entry_time_penalty_s=(APPROACH_M+length)*(1/entry_v-1/v)
+    duration=(lead_station-origin+separation+lead_speed*(acceleration_time_penalty_s+entry_time_penalty_s))/(v-lead_speed)
     return_station=max(origin+v*duration,entry_station+v*2.)
     end=return_station+length
     # Native tail covers the unchanged live timed/stopping horizon until the
@@ -53,6 +56,16 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
         raise ManeuverInfeasible('D_RETURN_SPACE_UNPROVEN',origin_s=origin,lead_s=lead_station,
             lead_upper_speed_mps=lead_speed,ego_speed_mps=v,required_finish_s=required,
             available_finish_s=pair.length,transition_m=length,return_start_s=return_station)
+    # A velocity forecast is not proof that the observed return gap will be
+    # ready at its nominal crossing. Reserve additional *mapped* HOLD travel
+    # before fixing the C2 return. The full native tail remains intact and the
+    # live current covariance-enclosed >=8m gate still grants permission.
+    if additional_hold_distance_m is not None and (not math.isfinite(additional_hold_distance_m) or additional_hold_distance_m<0.):
+        raise ValueError('D_INVALID_ADDITIONAL_HOLD_RESERVATION')
+    nominal_return_station=return_station
+    spare=max(0.,pair.length-required-.5)
+    extra_hold=spare if additional_hold_distance_m is None else min(additional_hold_distance_m,spare)
+    return_station+=extra_hold;end=return_station+length
     approach=matched_approach_prefix(pair.original,pose,curvature,origin,APPROACH_M)
     future,tangent=sample(pair.original,origin+APPROACH_M)
     entry=transition(future[:2],math.atan2(tangent[1],tangent[0]),curvature_at(pair.original,origin+APPROACH_M),pair.adjacent,adjacent,length)
@@ -60,4 +73,4 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
     p,t=sample(pair.adjacent,adjacent_return);back=transition(p[:2],math.atan2(t[1],t[0]),curvature_at(pair.adjacent,adjacent_return),pair.original,end,length)
     tail=center_suffix(pair.original,end,end+tail_m)
     fixed=approach+entry[1:]+hold[1:]+back[1:]+tail[1:]
-    return dict(points=fixed,approach=approach,native_handoff_tail_m=tail_m,approach_end_s=origin+APPROACH_M,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s,acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m,return_time_uncertainty_reserve_m=return_reserve)
+    return dict(points=fixed,approach=approach,native_handoff_tail_m=tail_m,approach_end_s=origin+APPROACH_M,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s+entry_time_penalty_s+extra_hold/v,entry_time_penalty_s=entry_time_penalty_s,nominal_entry_speed_kmh=entry_v*3.6,nominal_return_start_s=nominal_return_station,additional_mapped_hold_m=extra_hold,hold_reservation_policy='ALL_CERTIFIED_NATIVE_SPARE' if additional_hold_distance_m is None else 'EXPLICIT_CAPPED_NATIVE_SPARE',acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m,return_time_uncertainty_reserve_m=return_reserve)

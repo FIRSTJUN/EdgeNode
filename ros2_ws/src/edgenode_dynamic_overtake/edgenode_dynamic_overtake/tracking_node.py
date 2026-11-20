@@ -8,7 +8,10 @@ from .view_tracker import ViewConsistentTracker
 from .provenance import implementation_sha256,manifest
 from .shared_view import SourcePairs
 from .paired_scene import pair_frame,OrderedAtomicPublisher
-from .source_ego_speed import source_pose_velocity,apply_source_speed
+from .source_ego_speed import source_raw_position_velocity,apply_source_speed
+from edgenode_dynamic_tracking.ego_history import EgoHistory
+from morai_ros2_msgs.msg import EgoVehicleStatus
+from rcl_interfaces.msg import ParameterDescriptor
 from edgenode_planning.sensor_readiness import SensorReadiness,READY
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -47,9 +50,12 @@ class TaggedPublisher:
 
 class RoadTrackingNode(DynamicTrackingNode):
     def __init__(self):
-        self.source_main_frame=None
+        self.raw_ego_positions=EgoHistory();self.source_main_frame=None
         self.source_pairs=SourcePairs();self.main_pair_guard=SensorReadiness(allow_transient_history=True);self.roof_pair_guard=SensorReadiness(allow_transient_history=True);self.scene={};self.paired_sources=0
         super().__init__()
+        self.declare_parameter('d_relative_ego_velocity_basis','RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ParameterDescriptor(read_only=True))
+        if self.get_parameter('d_relative_ego_velocity_basis').value!='RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S':raise ValueError('Unsupported D relative Ego velocity source')
+        self.create_subscription(EgoVehicleStatus,'/ego_vehicle_status',self.raw_ego_position,10)
         self.tracker=ViewConsistentTracker.from_existing(self.tracker)
         def heading(center):
             row=nearest_native(self.tracker.matcher,center)
@@ -71,8 +77,12 @@ class RoadTrackingNode(DynamicTrackingNode):
             self.paired_sources+=1
             return result
         self.tracker.update=update
-        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,lambda stamp:source_pose_velocity(self.ego,stamp),self.atomic_pub,lambda:self.source_main_frame,self.health_pub)
+        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,lambda stamp:source_raw_position_velocity(self.raw_ego_positions,stamp),self.atomic_pub,lambda:self.source_main_frame,self.health_pub)
         self.create_subscription(String,'/perception/roof_front_lidar_frame',self.roof_frame,1)
+    def raw_ego_position(self,message):
+        source=message.header.stamp.sec*10**9+message.header.stamp.nanosec
+        if not -.05<=(self.get_clock().now().nanoseconds-source)/1e9<=.6:return
+        self.raw_ego_positions.add(source,(message.position.x,message.position.y,0.),0.)
     def reset(self,request,response):
         self.source_pairs=SourcePairs();self.scene={};self.source_main_frame=None
         return super().reset(request,response)

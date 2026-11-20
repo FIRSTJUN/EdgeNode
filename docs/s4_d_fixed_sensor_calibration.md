@@ -214,3 +214,55 @@ D58은 원래 source/producer/receipt/steady/pose/auxiliary deadline의 남은 �
 
 
 D58 첫 실제 시험은arming 응답5.05초 동안 실제 속도0인 상태에서5.512초 source/input timeout으로 중단·복원했다. D58의 fallback deferral 자체는 남은0.0487초<계산0.16초에서 발행 없이 대기한 사실을 확인했다. 이때 bag 원시IMU 및 원래Localization source가4.900→5.202초(0.302초), 전방 LiDAR4.912→5.279초(0.367초)로 끊겼고, source4.912 cloud는 기존 자세 최대 결합 공백0.25초를 넘겨 두 detector에서 LOCALIZATION_UNAVAILABLE이 됐다. 전체 센서의 원시 source 공백과 D 내부 relay 누락/계산 지연을 구분한다. `d58-arming-deadline-latency-window-r1.json`, `d58-detector-input-source-failure-window-r1.json`, `d58-raw-imu-localization-source-gap-r1.json`과 원시 bag을 보존했다. 동일 D58 지문/설정으로 r2를 진행하며 실제 정상 주행 성공으로 세지 않는다.
+
+
+D58r2 실제 시험은 센서HOLD0·나머지5종 안전지표0, 추적/광선/CDR/IMU 보존 감사를 통과했지만21.149초 복귀 gate의 보수적 여유4.9186m<8m로 중단·복원했다. 사후 SDK 실제 차체 front gap은 약8.5208m였으며 이 정답을 Planning에 넣지 않는다. 관측 공분산과 source 시각을 포함한 더 보수적인 값 때문에 거부한 것이고, 해당 배치를 물리적으로 불가능하다고 단정하지 않는다.
+
+D59는 D 전용 완결 궤적의 초기 예측 복귀 시점 뒤에 최대12m의 추가 HOLD를 실제 유한 지도 공간 안에서 예약한다. 기존 복귀 transition 길이·native 인계 tail을 그대로 남기고 끝점 전0.5m까지 사용 가능한 경우에만 추가한다. 이 공간은 새 관측을 얻을 기회이며 복귀 허가는 여전히 현재 공분산 envelope의8m 여유·동적/원시 충돌·도로/경계·PP/조향/횡가속도·센서 신선도를 모두 요구한다. 기본/static/A/B/C 노드는 수정하지 않는다. 집중91검사·2패키지 빌드 통과, 지문 `5ffdaf8c110799cf9ef6438e142912f936da398b85651e89598e345aa3664311`. 초기 지점1.5m/NPC25m에서 먼저 실주행하며, seed2026112059의 서로 다른 위치/거리 반복 계획을 별도 manifest로 남겼다. 아직 성공이나 완료 판정은 아니다.
+
+
+D59 실제1.5/25 배치는6.499초 AVOID_ENTRY에서 `D_LIVE_D_PREDICTED_TRAFFIC_CONFLICT`로 중단·복원했다. 현재 센서는READY였고,2초 앞 공분산 교통 envelope의 간격0.396968m가 기존0.4m 기준에 미달했다. 이 값을 반올림해 통과시키거나 여유를 낮추지 않는다.
+
+D60은 D 동적 에피소드에서만 진입18km/h·HOLD/RETURN20km/h의 명시적 속도 정책을 추가한다. NORMAL과 정적 회피는 원래 경로를 따르고, 원래 더 낮은 안전 cap이 있으면 우선한다. PP/교통 충돌 검증의 상한은 여전히20km/h이며 ENTRY 교통 envelope 하한은18km/h까지 넓힌다. 후방 노출 시간도 더 느린 진입 속도로 다시 계산하고, 복귀 예약에는 ENTRY 지연을 추가했다. 원래 차체/도로/경계/조향/횡가속도/source gate는 유지한다. 전용 planning_20.yaml에 `phase_d_entry_speed_kmh: 18.0`를 보존하고 기본/v61/A/B/C 프로필은 변경하지 않는다. 집중92검사·2패키지 빌드 통과. 현재 전체 선정 회귀를 수행하며, 완료 후 동일1.5/25 실제 배치를 재시험한다.
+
+
+D60 지문 `e9c57189a9aac81ec6735d859e974ded9b52c29ecc37f0c99a3ebacb9828c394`. 선정713검사 전부 통과(170.06초, skip/failure/error0), 집중92검사·2패키지 빌드 통과. `d60-selected-regression-command-r1.json`, XML/log 및 `d60-runtime-frozen-manifest-r1.json`에 연결한다. 종료된 과거 S4 성공 bag25개도 명시적 legacy/success 범위 안에서 전체 원본 SHA/크기 왕복 일치 후 압축 보존했다. 원래 success 판정과 복원 방법은 각 영수증 및 `d60-legacy-closed-bag-preservation-batch-r1.json`에 남았으며 v61/A/B/C 완료 결과 루트는 변경하지 않았다. 같은1.5/25 실제 MORAI 재시험을 시작하며 아직 D 완료로 세지 않는다.
+
+
+D60 첫 실제 시험은 /ctrl_cmd 가속0.6·제동0·목표20·NORMAL_DRIVE에도 Ego 실제 속도0, SDK 실제 제동0.65가 계속 유지돼35초 미완료였다. 이 실행에서는 속도 정책 성능을 평가할 수 없다. 종료 후 ROS 정지 명령이 실제 적용되지 않아 원래 장면 복원 도중 경사에 따라 차량이 굴렀고 기존 summary의 restored/final_stop는 기록되지 않았다. 이를 일반 성공/복원으로 바꾸지 않는다. 실제 제어 수신과 연결 Discovery의 불일치이며 내부 DDS 원인까지 확정한 것은 아니다.
+
+즉시 시험을 중단하고 SDK 직접 제동1·P기어·속도0으로 실제 정지를 확인했다(`d60-emergency-sdk-brake-r2.json`). 정지·drive비활성 상태에서 MORAI의 Ego Network 제어만 동일 MoraiCmdController/ROS2 `/ctrl_cmd` 설정으로 Disconnect→Connect했고 Sensor Setting/Load/Reset이나 센서 값은 건드리지 않았다. 정지 ACK에서 ROS제동0.8과 SDK 실제0.8 일치를 확인했다. 이후 **최초 사용자 원래 장면**의 위치/방향 및18경유지·파라미터를 복원하고 D기어·ROS0.65=실제0.65·실속도0·READY·단일제어·원래 D60지문을 검증했다. 별도 `d60-failed-trial-and-original-scene-recovery-r1.json`에 이 복원을 보존하며 원래 실패 summary는 수정하지 않는다. 같은 실행 스택·코드에서 r2 실제 배치를 수행한다.
+
+
+D60r2는 제어 연결 복구 후 실제 가속을 재개했지만4.057초 출발 직후 센서HOLD로 중단·복원했다. 진입 후보의 모든 안전 계산 후 source age0.51394초>0.5초로 거부한 다음 NORMAL을 중복 계산하여 원래 source0.6초 한도를 넘은 순서를 확인했다. 해당 후보의 rear/PP/map/traffic 계산216.28ms와 `D_ADMISSION_SOURCE_AGE_MARGIN`을 보존한다.
+
+**D61은 Phase D의 실험판 이름이며 완료된 정적 v61과 별개다.** 원래0.5초 진입 source gate에서 거부된 선택적 후보에 대해서만 해당 계산 회차를 취소해 중복 NORMAL 계산/추가 worker 제출을 하지 않는다. D owner만 전용 cancellation을 처리하며 새 motion Local Path/양의 목표 속도를 발행하지 않고 원래 sensor와 distance budget gate를 재평가한다. 일반 예외의 기존 INVALID_AVOIDANCE_RESULT 정지 처리, 실제 센서 fault, 기존 Control watchdog·source/거리/차체/경계/PP·교통 한도는 유지한다. cancellation은 주행 허가가 아니며 입력이 실제 만료되면 기존 정지를 그대로 적용한다.
+
+D61 집중95검사(r3)·2패키지 빌드(r2) 통과, 지문 `b8396760cd1e20140d1c28dfe61dfaadf43ee3c090c3395cbd5b44a5de8590e9`. r1 fixture의checks 누락 실패는 별도 로그로 남겼다. D60의 선정713개 결과는 D61 최종 선정 회귀를 대신하지 않는다. 새 기동에서는 제어 publisher를 추가하지 않는 read-only SDK/ROS observer로 실제 제동0.8→READY0.65의 적용을 확인한 영수증까지 요구한다. 이 검사가 실패하면 Discovery/READY만으로 출발하지 않는다. 같은1.5/25 실제 시험을 진행하며 D/E/F는 여전히 미완료다.
+
+
+D61 첫 고정 센서 실제 추월 `d61_fixed_start1p5_npc25_pass20`가 모든 독립 감사를 통과했다. NORMAL→ENTRY→HOLD→RETURN→NORMAL, 실제 차체 최소2.175988m·복귀 전방 최소12.183275m·NORMAL 실제/목표18이상3.007903초, 최대patherror0.079643m, 피크20.4125km/h였다. 원래6종 안전 지표는 모두0이며 추적·판단 광선·완전 원시CDR·IMU 검증도 통과했다(IMU1070원본source 모든 필드 일치). 각 감사 파일/원시 bag/runtime 지문은 해당 결과 폴더에 있다. 이는 새 고정 센서에서 첫 **검증 완료 개별 추월1회**이며 Phase D 완료는 아니다.
+
+기존 D59/D60 seed 배치 계획은 실행되지 않은 계획으로 보존했다. D61 seed2026112061의 첫 위치1.201m는 준비 단계에서 이전 연결A323으로 지도 매칭돼 `CURRENT_LINK_OUTSIDE_SAVED_ROUTE`로 출발하지 않았다. drive 시작/bag 시작이 없고 장면복원 성공이며 실제 추월 실패나 성공 횟수로 세지 않는다. 원래 지도/경로 guard를 유지하고, 새 seed2026112062의 초기 지점2~4m·간격23.5~24m를 별도 r2 manifest로 생성해 junction 초기 매칭을 제외했다. 실제 source와 프로필은 D61 그대로다. 두 반복 시험의 실제 결과와 감사가 남아 있다.
+
+
+## D62–D63 복구 및 재검증 중 — 완료 아님
+
+D61의 한 번의 완결 추월은 해당 지문 `b8396760…8590e9`의 역사적 성공으로 보존한다. 다음 배치(Ego3.634m/NPC27.242m)는 복귀 관측 여유5.249m가 원래8m 기준보다 작아 정지했고, 상대속도 p95 1.054815m/s도 기준1m/s를 넘었다. D62는 검증된 유한 native 구간의 남은 HOLD 길이를 모두 사용하도록 하고, 상대속도에만 원시 ROS Ego 위치의 source-time 0.3초 변위를 적용했다. 같은96source의 별도 replay p95는0.698628m/s다. 절대 NPC 속도 추정과 C 완료 소스, 안전 한도는 바꾸지 않았다. replay는 실제 최종 주행 자격을 대신하지 않는다.
+
+D62의 실제 시험은 Planning exit−11(SIGSEGV)로 실패했다. 전 센서 DDS 단절로 분류하지 않는다. 병렬 공유 지도/GEOS 접근을 위험 후보로 확인했으나 정확한 native 함수의 원인은 stack/core 부재로 확정하지 않았다. Control watchdog의 실제 브레이크0.8을 확인하고, 소유 launch group과 orphan worker만 모두 종료했다. `d62-stopped-owned-group-after-planning-segv-r1.json`, `d62-physical-original-parked-recovery-r2.json`에 Ctrl0 및 원래 사용자 장면 복원을 남겼다. SetTransform이 D gear를 복구하므로 마지막 teleport 후 P를 재적용했다. 실제 브레이크는0.8이며 요청1.0과 혼동하지 않는다.
+
+D63은 공유 geometry admission을 소유 thread 하나에서 원래 안전 검사 순서대로 실행한다. 별도 process의 지도 복사본은 유지한다. source 마감 취소 다음에는 선택적 재탐색보다 원래 native 추종의 완전 검증·발행을 먼저 수행한다. 취소가 source/receipt/producer 시각을 갱신하거나 신선도 한도를 늘리지는 않는다. SIGSEGV 조사용 faulthandler도 켰다. 현재 지문은 `11906a9f7a1d784a70e5865b9a971c1fcef4613d037052c95ec9127c25eaafcb`, 집중99검사와2패키지 빌드 통과다. 선정713개는 D60 증거이며 D63 최종 회귀가 아니다.
+
+D63 첫 시도는 실제 출발 전 속도 약0에서 시험 observer의 StopIteration으로 실패했다. MORAI Spawn 응답은 새 ID를 성공으로 반환했지만 GetActorState/GetAllActorsState는 D62 pooled vehicle의 이전 ID를 반환했다. 정지 재현5회에서 확인했다(`d63-stationary-sdk-actor-identity-probe-r1.json`). D 전용 시험 도구는 원래 inventory와의 차집합이 정확히 차량1대이고 실제 배치 오차0.5m 이내·정지 상태인지 확인하여 실제 ID를 감사·정리에 쓴다. SDK 데이터는 Planning 입력으로 사용하지 않는다. 원래 실패 summary를 고치지 않고 별도 복원 영수증과 probe cleanup을 보존했다. 같은 D63 실행 스택을 재기동하지 않고 r2 실제 시험을 수행 중이다.
+
+현재 D 미완료, E/F 미착수. 새로운 지문의 반복3배치, 기대 추종, 정적 Lane/Offset/자연 복귀 실제 회귀, 최종 선정 회귀와 보존·완료 커밋이 남아 있다. 센서 물리 설정과 완료 v61/A/B/C 소스·프로필은 보존한다.
+
+
+D63 r2는 canonical ID가 일치했지만 K7가 unpause 직후 소멸해 Ego가 출발하기 전에 실패했다. 원래 장면 복원은 이번에는 성공했다. 별도 정지 Ego 시험에서 route 재지정·AI off/on·처음부터 unpaused 생성 모두 같은 소멸을 보였다. 풀링 ID 이상과 소멸의 내부 MORAI 원인은 확정하지 않는다. Scenario Edit의 실제 모델 목록에서 K5 옵션을 읽고 종료했으며 센서 설정·Load·Reset은 사용하지 않았다. K5는 정지 Ego probe에서 정상적으로 이동했고 종료 시 시험 객체만 제거했다. D 도구의 `--npc-model`은 배치·사후 감사 전용이며 Planning에 전달하지 않는다. 생성 직후와 unpause 후 출발 전 실제 inventory를 각각 확인한다.
+
+D63 `d63_fixed_start3p634_npc27p242_k5_pass20_r3`는 실제 NORMAL→ENTRY→HOLD를 수행하고 최고20.440km/h에 도달했다. 복귀 전 보수적 간격5.1377m<원래8m로 `D_RETURN_FRONT_GAP_UNPROVEN` 정지했다. 최종 추월 성공으로 계산하지 않는다. 원래 장면 복원 성공, 독립6종 안전 감사 전부0, 추적/ray/원본CDR/IMU 감사 통과다. 상대속도 p95 0.470131m/s, 위치 p95 0.411540m, 절대 속도 p95 0.433421m/s, ID와READY100%다. tag=`d63-k5-failure-r1`. 유한 지도 내 복귀 예측 여유가 실제로 충분하지 않았던 실패로 보존하며 물리적으로 절대 불가능하다고 단정하지 않는다.
+
+혼합 이동/정지 NPC의 사후 분류는 별도 `tools/s4_d_tracking_analysis.py`에서 각 actor의 실제 시험 motion 설정으로 평가한다. 공통 C scorer는 보존한다. 이동 lead의 전역 기대분류를 정지 blocker까지 적용하던 observer 오류를 분리했으며 모든 숫자 기준을 그대로 유지한다. 단일 이동 시험에서는 C/D 관측기 전체 점수와 source별 row가 정확히 일치하는지도 별도 확인한다. D 전용 actor identity observer는 원래 객체·둘 이상의 새 객체·잘못된 배치·이동 중 생성·차량 외 객체를 승인하지 않는다.
+
+D63 최종 후보의 선정 회귀 **728개 통과**(232.07초, `d63-selected-regression-r1.xml/.log`), 현재 집중99검사·2패키지 빌드와 연결한다. C/D 단일 이동 observer는 전체 점수·source별 row가 정확히 일치했다(`d63-homogeneous-c-d-observer-equivalence-r1.json`). 별도의 과거 종료 bag25개를 원본14.81GiB→5.15GiB로 무손실 보존했고, 매 파일 전체 복원 SHA/크기 일치 후 중복 plaintext 표현만 해제했다. 원래 성공·실패 판정과 로그는 바꾸지 않았다. 완료된 v61/A/B/C 결과 루트에는 이 압축을 적용하지 않았다.

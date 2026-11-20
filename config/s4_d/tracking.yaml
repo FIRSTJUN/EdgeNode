@@ -1,5 +1,6 @@
 /dynamic_tracking_node:
   ros__parameters:
+    d_relative_ego_velocity_basis: RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S
     mgeo_dir: /workspace/local_data/kcity_mgeo
     hdmap_dir: /workspace/local_data/kcity_hdmap
     measurement_std_m: 0.3

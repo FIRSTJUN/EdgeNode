@@ -39,3 +39,13 @@ def should_defer(node,now_ns,budget_s):
     if node.sensor_reason(now_ns) or node._sensor_pause is not None:return False,None
     remaining=remaining_seconds(node,now_ns)
     return remaining is not None and 0.<remaining<budget_s,remaining
+
+
+class PlanningTransactionDeferred(BaseException):
+    """Internal cancellation, not a failed safety check or motion permission.
+
+    Like asyncio cancellation it must cross the preserved generic Exception
+    rejection handler. Only the D owner catches this exact type, grants no new
+    motion path/positive speed, and rechecks the ORIGINAL sensor/distance/watchdog contracts.
+    All ordinary faults retain the original rejection/STOP behavior.
+    """

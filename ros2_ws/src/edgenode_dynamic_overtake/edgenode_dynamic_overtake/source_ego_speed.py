@@ -48,3 +48,10 @@ def source_pose_velocity(history,stamp,interval_s=.3):
     return dict(speed_mps=math.hypot(*velocity),velocity_xy_mps=velocity,
         source_bracket_ns=[stamp-round(interval_s*1e9),stamp],
         basis='SOURCE_LOCALIZATION_DISPLACEMENT_SAME_CLOCK_AS_OBJECT_TRACK_NO_EXTRAPOLATION')
+
+
+def source_raw_position_velocity(history,stamp,interval_s=.3):
+    """Measured ROS world positions, not EKF or simulator-reported speed units."""
+    value=source_pose_velocity(history,stamp,interval_s)
+    if value is not None:value['basis']='SOURCE_RAW_EGO_POSITION_DISPLACEMENT_SAME_CLOCK_AS_TRACKS_NO_EXTRAPOLATION'
+    return value

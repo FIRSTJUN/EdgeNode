@@ -12,7 +12,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 from edgenode_static20_experiment.static20_node import Static20PlanningNode
 from edgenode_static20_experiment.fair_schedule import run_with_gap
 from edgenode_planning.planning_node import PlanningNode
-from .deadline import should_defer,ValidationBudget
+from .deadline import should_defer,ValidationBudget,PlanningTransactionDeferred
 from .planner import DynamicPlanner
 from .paired_scene import split_frame,health_matches_snapshot
 from .rear_sensing import decode_scene
@@ -22,11 +22,13 @@ from .provenance import implementation_sha256,manifest
 class DynamicPlanningNode(Static20PlanningNode):
     def __init__(self):
         self._d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
+        self._d_follow_before_optional=False;self._d_cancel_events=deque(maxlen=16)
         self._coherent_snapshot={};self._d_health_ns=0
         self.traffic={};self.rear={};self.rear_history=RearHistory();self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
         super().__init__();old=self.avoidance_planner;old.close()
         self.declare_parameter('phase_d_lane_clearance_offsets_m',[0.,.2,.35,.5],ParameterDescriptor(read_only=True))
-        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value)
+        self.declare_parameter('phase_d_entry_speed_kmh',min(18.,old.config.avoid_speed_kmh),ParameterDescriptor(read_only=True))
+        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value)
         self.d_input_group=MutuallyExclusiveCallbackGroup()
         self.destroy_subscription(self.sensor_status_sub)
         self.sensor_status_sub=self.create_subscription(String,'/dynamic_overtake/tracked_main_frame',self.sensor_frame_callback,1)
@@ -39,13 +41,19 @@ class DynamicPlanningNode(Static20PlanningNode):
         PlanningNode.drain_atomic_vehicle_state(self);PlanningNode.drain_atomic_sensor(self);self.drain_d_inputs()
         now=self.get_clock().now().nanoseconds;planner=self.avoidance_planner
         phase='active' if getattr(planner,'dynamic',None) is not None else 'normal';costs=self._d_plan_costs[phase]
-        dynamic=(getattr(planner,'dynamic',None) is not None or any(t.get('motion') in ('MOVING','UNKNOWN') for t in self.traffic.get('tracks',[])));follow_fallback=False
+        dynamic=(getattr(planner,'dynamic',None) is not None or any(t.get('motion') in ('MOVING','UNKNOWN') for t in self.traffic.get('tracks',[])));follow_fallback=False;completed=False
+        forced_follow=phase=='normal' and getattr(self,'_d_follow_before_optional',False)
         if dynamic and planner.state!='BLOCKED' and self.get_parameter('enable_drive').value:
-            budget=costs.estimate(time.monotonic());defer,remaining=should_defer(self,now,budget)
+            budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic());defer,remaining=should_defer(self,now,budget)
             self._d_deadline_state=dict(remaining_source_deadline_s=remaining,required_validation_budget_s=budget,deferred=defer,now_ns=now)
             matched=self.sensor_guard.matched
             self._d_deadline_state['input_sources_ns']=dict(main=matched[0]['source_stamp_ns'] if matched else None,pose=self.latest_pose_stamp_ns,traffic=self.traffic.get('source_stamp_ns'),auxiliary=self.rear.get('auxiliary_source_ns'),rays=[(r['name'],r['ray'].source_ns) for r in self.rear.get('rear_sensors',[])])
-            if defer:
+            if forced_follow:
+                self._d_deadline_state['safe_follow_after_admission_cancel']=True
+                if defer:
+                    self._d_deadline_deferrals+=1;return
+                follow_fallback=True;planner.lateral_admission_allowed=False
+            elif defer:
                 self._d_deadline_deferrals+=1
                 if phase=='active':return
                 # A costly optional lateral admission must not starve the
@@ -57,8 +65,21 @@ class DynamicPlanningNode(Static20PlanningNode):
                 follow_fallback=True;planner.lateral_admission_allowed=False
                 self._d_deadline_state['safe_follow_fallback']=True
         began=time.perf_counter()
-        try:return PlanningNode.plan(self)
+        try:
+            result=PlanningNode.plan(self);completed=True;return result
+        except PlanningTransactionDeferred as deferred:
+            self._d_deadline_deferrals+=1;self._d_follow_before_optional=True
+            if not hasattr(self,'_d_cancel_events'):self._d_cancel_events=deque(maxlen=16)
+            self._d_cancel_events.append(dict(ros_ns=self.get_clock().now().nanoseconds,source_ns=self.traffic.get('source_stamp_ns'),elapsed_ms=(time.perf_counter()-began)*1000,reason=str(deferred)))
+            self._d_deadline_state.update(cancelled_after_admission=str(deferred),no_new_motion_path_or_positive_speed=True)
+            # Original clocks are retained; faults/expired data and elapsed
+            # distance budgets still stop immediately, even on cancellation.
+            PlanningNode.refresh_sensor(self,self.get_clock().now().nanoseconds)
+            stopped=self.refresh_distance(began,self._route_result.get('link_ids',()) if self._route_result else ())
+            if stopped:self.publish_avoidance(stopped)
+            return
         finally:
+            if follow_fallback and completed:self._d_follow_before_optional=False
             planner.lateral_admission_allowed=True
             (self._d_plan_costs['follow'] if follow_fallback else costs).record(time.monotonic(),time.perf_counter()-began)
     def drain_d_inputs(self):
@@ -113,10 +134,11 @@ class DynamicPlanningNode(Static20PlanningNode):
     def runtime(self):
         coverage=self.coverage();rear={k:v for k,v in coverage.items() if k not in ('rear_sensors','auxiliary_groups')}
         rear['sensors']=[{k:v for k,v in row.items() if k!='ray'}|dict(source_ns=row['ray'].source_ns) for row in coverage['rear_sensors']];rear['current_rear_footprints']=len(coverage['auxiliary_groups'])
-        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,deadline_state=self._d_deadline_state,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,actor_api_used=False))))
+        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,actor_api_used=False))))
 
 def main(args=None):
     import faulthandler,signal
+    faulthandler.enable(all_threads=True)
     faulthandler.register(signal.SIGUSR2,all_threads=True)
     rclpy.init(args=args);node=DynamicPlanningNode();executor=MultiThreadedExecutor(num_threads=2);executor.add_node(node)
     try:executor.spin()

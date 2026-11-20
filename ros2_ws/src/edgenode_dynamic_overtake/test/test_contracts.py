@@ -288,7 +288,6 @@ def test_prepared_geometry_is_not_permission_and_current_rear_or_new_raw_hazard_
     assert not planner._admit_proposal(proposal,path,[new_wall],(0.,0.,0.),lead_row,value,kwargs)
     assert seen and planner.dynamic is None and planner.state=='NORMAL' and planner.selected is None
     assert planner.dynamic_debug['proposal_rejected']=='BODY_COLLISION'
-    planner._admission_normal_executor.shutdown(wait=True)
 
 
 def test_late_lane_position_is_safe_infeasibility_and_native_tail_covers_timed_handoff():
@@ -538,10 +537,10 @@ def test_return_space_reservation_includes_measured_acceleration_delay():
     body=sonata_geometry();target=lead()
     constant=maneuver(pair,(5.,0.,0.),0.,20.,target,body)
     accelerating=maneuver(pair,(5.,0.,0.),0.,20.,target,body,initial_speed_kmh=10.)
-    assert accelerating['return_start_s']>constant['return_start_s']+3.
+    assert accelerating['nominal_return_start_s']>constant['nominal_return_start_s']+3.
     def gap(plan,penalty):
-        elapsed=(plan['return_start_s']-5.)/(20/3.6)+penalty
-        return plan['return_start_s']-body.rear_overhang_m-35.-10/3.6*elapsed-4.93/2
+        elapsed=(plan['nominal_return_start_s']-5.)/(20/3.6)+penalty
+        return plan['nominal_return_start_s']-body.rear_overhang_m-35.-10/3.6*elapsed-4.93/2
     reserve=accelerating['return_time_uncertainty_reserve_m']
     assert gap(constant,accelerating['acceleration_time_penalty_s'])<8.+reserve
     assert gap(accelerating,accelerating['acceleration_time_penalty_s'])>=9.+reserve-1e-6
@@ -994,7 +993,7 @@ def test_nominal_return_reserve_is_bounded_by_real_source_age_and_covariance_wit
 
 
 @pytest.mark.parametrize('failure',['normal','body','path','rollout','normal_exception',None])
-def test_parallel_admission_still_joins_and_requires_every_unchanged_safety_gate(monkeypatch,failure):
+def test_serial_admission_requires_every_unchanged_safety_gate_in_one_geometry_thread(monkeypatch,failure):
     import threading,time
     from copy import deepcopy
     import edgenode_dynamic_overtake.planner as module
@@ -1006,10 +1005,11 @@ def test_parallel_admission_still_joins_and_requires_every_unchanged_safety_gate
     pair=LanePair([(0.,0.,0.),(140.,0.,0.)],[(0.,3.5,0.),(140.,3.5,0.)],[('native','adjacent')],'left',[140.])
     points=[(0.,0.,0.),(140.,0.,0.)];node.body=body;node.config=config
     node._proposal_generation=1;node.network=SimpleNamespace(road_corridor=None);node.dynamic_debug={};node.dynamic=None;node.state='NORMAL';node.entry_commits=0
-    node._map_sweep_cache={};node._fixed_sweep_cache={};node._admission_normal_executor=None
+    node._map_sweep_cache={};node._fixed_sweep_cache={};owner=threading.get_ident()
     node._map_identity=lambda:'map';node._geometry_context=lambda:'geometry';node._rear_proof=lambda *args:dict(proven=True)
     def normal(*args,**kwargs):
         assert kwargs['observation_stamp_ns']==now-100_000_000
+        assert threading.get_ident()==owner
         time.sleep(.01)
         finished.set()
         if failure=='normal_exception':raise ValueError('NORMAL validation failed')
@@ -1018,7 +1018,7 @@ def test_parallel_admission_still_joins_and_requires_every_unchanged_safety_gate
     node._body_safety=lambda *args:'BODY_COLLISION' if failure=='body' else ''
     node._dynamic_rollout=lambda *args:'TRACKING_ERROR' if failure=='rollout' else ''
     def path(*args,**kwargs):
-        assert finished.is_set() # Fresh retained static history is ready first.
+        assert finished.is_set() and threading.get_ident()==owner # Original retained history first, same GEOS owner.
         calls.append('path');return 'PHYSICAL_BOUNDARY_COLLISION' if failure=='path' else ''
     node._path_safety=path
     def stop(reason):node.state='BLOCKED';node.reason=reason
@@ -1026,17 +1026,14 @@ def test_parallel_admission_still_joins_and_requires_every_unchanged_safety_gate
     value=dict(source_stamp_ns=now-100_000_000,tracker_session_id='session',ready=True,tracks=[]);saved=deepcopy(value)
     proposal=dict(generation=1,current_link='native',tracker_session='session',lead_id=1,accepted_geometry=True,dynamic=dict(points=points,approach_end_s=30.,original_ids=['native']),pair=pair,selected=SimpleNamespace(complete_return=False),owner_map_context='map',config=config,body=body,map_proofs=[],fixed_sweeps=[])
     kwargs=dict(current_link_id='native',speed_kmh=20.,actual_curvature=0.,observation_stamp_ns=now-100_000_000)
-    try:
-        if failure=='normal_exception':
-            with pytest.raises(ValueError,match='NORMAL validation failed'):node._admit_proposal(proposal,points,(),(5.,0.,0.),dict(track=dict(id=1)),value,kwargs)
-        else:
-            admitted=node._admit_proposal(proposal,points,(),(5.,0.,0.),dict(track=dict(id=1)),value,kwargs)
-            assert admitted is (failure is None)
-        assert finished.is_set() and value==saved
-        assert (node.dynamic is not None) is (failure is None)
-        assert node.entry_commits==(1 if failure is None else 0)
-    finally:
-        if node._admission_normal_executor is not None:node._admission_normal_executor.shutdown(wait=True)
+    if failure=='normal_exception':
+        with pytest.raises(ValueError,match='NORMAL validation failed'):node._admit_proposal(proposal,points,(),(5.,0.,0.),dict(track=dict(id=1)),value,kwargs)
+    else:
+        admitted=node._admit_proposal(proposal,points,(),(5.,0.,0.),dict(track=dict(id=1)),value,kwargs)
+        assert admitted is (failure is None)
+    assert finished.is_set() and value==saved
+    assert (node.dynamic is not None) is (failure is None)
+    assert node.entry_commits==(1 if failure is None else 0)
 
 
 @pytest.mark.parametrize('age,reason,expected',[(.5,'','DEFER'),(.39,'','FOLLOW'),(.2,'','NORMAL'),(.61,'SENSOR_SOURCE_STALE','NORMAL'),(.5,'SENSOR_FAULT','NORMAL')])
@@ -1058,3 +1055,132 @@ def test_follow_fallback_also_needs_compute_slack_and_never_defers_real_fault(mo
         assert node._d_deadline_state['follow_deferred']
         assert not node._d_plan_costs['follow'].costs
     elif expected=='FOLLOW':assert node._d_plan_costs['follow'].costs
+
+
+def test_extra_hold_opportunity_preserves_finite_native_tail_and_live_gap_requirement():
+    body=sonata_geometry()
+    for length in (143.,160.,200.):
+        pair=LanePair([(0.,0.,0.),(length,0.,0.)],[(0.,3.5,0.),(length,3.5,0.)],[('native','adjacent')],'left',[length])
+        original=maneuver(pair,(5.,0.,0.),0.,20.,lead(),body,additional_hold_distance_m=0.)
+        delayed=maneuver(pair,(5.,0.,0.),0.,20.,lead(),body)
+        assert delayed['additional_mapped_hold_m']>0.
+        assert delayed['hold_reservation_policy']=='ALL_CERTIFIED_NATIVE_SPARE'
+        assert delayed['return_start_s']>=original['return_start_s']
+        assert delayed['native_handoff_tail_m']==original['native_handoff_tail_m']
+        assert delayed['return_end_s']+delayed['native_handoff_tail_m']<=length-.5+1e-9
+        assert delayed['required_return_gap_m']==8. and delayed['transition_m']==original['transition_m']
+        assert delayed['expected_passing_time_s']>original['expected_passing_time_s']
+        assert delayed['approach']==original['approach'] and delayed['entry']==original['entry']
+    with pytest.raises(ValueError,match='INVALID_ADDITIONAL'):maneuver(pair,(5.,0.,0.),0.,20.,lead(),body,additional_hold_distance_m=float('nan'))
+
+
+def test_entry_stage_speed_is_scoped_and_retained_safety_cap_and_time_space_reservations_survive():
+    from edgenode_dynamic_overtake.speed_policy import stage_speed_cap,entry_speed
+    assert stage_speed_cap('AVOID_ENTRY',20.,18.)==18.
+    for phase in ('AVOID_HOLD','RETURN'):assert stage_speed_cap(phase,20.,18.)==20.
+    for phase in ('AVOID_ENTRY','AVOID_HOLD','RETURN'):assert stage_speed_cap(phase,20.,18.,9.)==9.
+    for phase in ('NORMAL','DETECT','BLOCKED'):
+        with pytest.raises(ValueError,match='outside'):stage_speed_cap(phase,20.,18.)
+    for requested in (0.,21.,float('nan')):
+        with pytest.raises(ValueError,match='entry speed'):entry_speed(20.,requested)
+    pair=LanePair([(0.,0.,0.),(200.,0.,0.)],[(0.,3.5,0.),(200.,3.5,0.)],[('native','adjacent')],'left',[200.])
+    fast=maneuver(pair,(5.,0.,0.),0.,20.,lead(),sonata_geometry(),entry_speed_kmh=20.)
+    smooth=maneuver(pair,(5.,0.,0.),0.,20.,lead(),sonata_geometry(),entry_speed_kmh=18.)
+    assert smooth['entry_time_penalty_s']>0. and smooth['nominal_return_start_s']>fast['nominal_return_start_s']
+    assert smooth['required_return_gap_m']==8. and smooth['native_handoff_tail_m']==fast['native_handoff_tail_m']
+    assert smooth['transition_m']==fast['transition_m'] and smooth['expected_passing_time_s']>fast['expected_passing_time_s']
+
+
+def test_expired_optional_admission_cancels_before_second_follow_or_worker_submission():
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    from edgenode_dynamic_overtake.deadline import PlanningTransactionDeferred
+    planner=DynamicPlanner.__new__(DynamicPlanner);planner.lateral_admission_allowed=True;planner.dynamic=None;planner.state='NORMAL';planner.dynamic_debug={};planner._proposal_map_context='same map';planner._refresh_normal_bank=lambda kwargs:None
+    planner._proposal_future=SimpleNamespace(done=lambda:True,result=lambda:{'checks':[]})
+    def reject(*args):planner.dynamic_debug['proposal_rejected']='D_ADMISSION_SOURCE_AGE_MARGIN';return False
+    planner._admit_proposal=reject
+    planner._proposal_executor=SimpleNamespace(submit=lambda *args:pytest.fail('must yield instead of submitting another stale job'))
+    with pytest.raises(PlanningTransactionDeferred):planner._try_entry(None,None,None,None,None,{})
+    assert planner.dynamic is None and planner.state=='NORMAL' and planner._proposal_future is None
+    assert not issubclass(PlanningTransactionDeferred,Exception) # preserved generic failures still latch STOP
+
+
+@pytest.mark.parametrize('cancel', [True,False])
+def test_d_owner_cancellation_keeps_original_sensor_and_distance_gates_and_does_not_swallow_faults(monkeypatch,cancel):
+    import edgenode_dynamic_overtake.node as module
+    from edgenode_dynamic_overtake.deadline import PlanningTransactionDeferred,ValidationBudget
+    source=9_800_000_000;calls=[];planner=SimpleNamespace(dynamic=None,state='NORMAL',lateral_admission_allowed=True)
+    node=SimpleNamespace(avoidance_planner=planner,traffic={'tracks':[],'source_stamp_ns':source},get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=10_000_000_000)),_d_plan_costs={'normal':ValidationBudget(.27,.25)},_d_deadline_deferrals=0,_d_deadline_state={},drain_d_inputs=lambda:None,_route_result={'link_ids':['native']},refresh_distance=lambda started,links:calls.append(('distance',links)) or None,publish_avoidance=lambda result:pytest.fail('no stopped result means no publication'))
+    monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',lambda self:None)
+    monkeypatch.setattr(module.PlanningNode,'drain_atomic_sensor',lambda self:None)
+    def plan(self):raise PlanningTransactionDeferred('original source too old') if cancel else ValueError('real fault')
+    monkeypatch.setattr(module.PlanningNode,'plan',plan)
+    monkeypatch.setattr(module.PlanningNode,'refresh_sensor',lambda self,now:calls.append(('sensor',now)))
+    if cancel:
+        module.DynamicPlanningNode.plan_with_deadline(node)
+        assert calls==[('sensor',10_000_000_000),('distance',['native'])]
+        assert node._d_deadline_state['no_new_motion_path_or_positive_speed'] and node._d_deadline_deferrals==1
+    else:
+        with pytest.raises(ValueError,match='real fault'):module.DynamicPlanningNode.plan_with_deadline(node)
+        assert not calls and node._d_deadline_deferrals==0
+    assert node.traffic['source_stamp_ns']==source and planner.lateral_admission_allowed
+
+
+def test_full_mapped_hold_is_not_fixed_by_an_optimistic_earlier_lead_speed_forecast():
+    body=sonata_geometry();pair=LanePair([(0.,0.,0.),(180.,0.,0.)],[(0.,3.5,0.),(180.,3.5,0.)],[('native','adjacent')],'left',[180.])
+    early=dict(lead(),velocity_xy_mps=(7.5/3.6,0.));later=dict(lead(),velocity_xy_mps=(10./3.6,0.))
+    old=maneuver(pair,(5.,0.,0.),0.,20.,early,body,entry_speed_kmh=18.)
+    current=maneuver(pair,(5.,0.,0.),0.,20.,later,body,entry_speed_kmh=18.)
+    assert old['nominal_return_start_s']<current['nominal_return_start_s']
+    assert old['return_start_s']==pytest.approx(current['return_start_s'])
+    for value in (old,current):
+        assert value['return_end_s']+value['native_handoff_tail_m']==pytest.approx(pair.length-.5)
+        assert value['required_return_gap_m']==8.
+    capped=maneuver(pair,(5.,0.,0.),0.,20.,early,body,additional_hold_distance_m=12.,entry_speed_kmh=18.)
+    assert capped['return_start_s']<old['return_start_s'] and capped['additional_mapped_hold_m']==12.
+
+
+def test_raw_ego_position_velocity_uses_source_displacement_and_preserves_object_estimates():
+    from edgenode_dynamic_tracking.ego_history import EgoHistory
+    from edgenode_dynamic_overtake.source_ego_speed import source_raw_position_velocity,apply_source_speed
+    from copy import deepcopy
+    h=EgoHistory()
+    for i in range(11):h.add(1_000_000_000+i*50_000_000,(.1*i,0.,0.),100.) # reported simulator units intentionally differ
+    sample=source_raw_position_velocity(h,1_400_000_000)
+    assert sample['speed_mps']==pytest.approx(2.) and sample['velocity_xy_mps']==pytest.approx([2.,0.])
+    assert sample['source_bracket_ns']==[1_100_000_000,1_400_000_000] and 'RAW_EGO_POSITION' in sample['basis']
+    track=dict(velocity_xy_mps=[3.,0.],covariance=np.eye(4).tolist(),observed_ns=1_400_000_000)
+    value=dict(ready=True,source_stamp_ns=1_400_000_000,ego_source_pose=[(0.,0.,0.),100.],tracks=[track]);saved=deepcopy(track)
+    apply_source_speed(value,sample);assert track['relative_velocity_xy_mps']==pytest.approx([1.,0.])
+    assert all(track[k]==v for k,v in saved.items()) and value['source_stamp_ns']==1_400_000_000
+    assert source_raw_position_velocity(h,1_600_000_000) is None
+    assert h.add(1_600_000_000,(300.,0.,0.),0.)
+    assert source_raw_position_velocity(h,1_600_000_000) is None # relocation erases the old velocity baseline
+
+
+def test_d_raw_ego_position_callback_keeps_original_epoch_and_does_not_read_sdk_or_reported_speed():
+    from edgenode_dynamic_overtake.tracking_node import RoadTrackingNode
+    from edgenode_dynamic_tracking.ego_history import EgoHistory
+    from morai_ros2_msgs.msg import EgoVehicleStatus
+    node=SimpleNamespace(raw_ego_positions=EgoHistory(),get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=3_010_000_123)));m=EgoVehicleStatus();m.header.stamp.sec=3;m.header.stamp.nanosec=123;m.position.x=10.;m.position.y=20.;m.velocity.x=99.
+    RoadTrackingNode.raw_ego_position(node,m)
+    assert list(node.raw_ego_positions.rows)==[(3_000_000_123,(10.,20.,0.),0.)]
+    m.header.stamp.sec=2;m.position.x=500.;RoadTrackingNode.raw_ego_position(node,m)
+    assert len(node.raw_ego_positions.rows)==1 # reordered delivery cannot replace its source
+
+
+def test_after_cancel_normal_follow_gets_a_fresh_transaction_before_optional_admission(monkeypatch):
+    import edgenode_dynamic_overtake.node as module
+    from edgenode_dynamic_overtake.deadline import ValidationBudget
+    source=9_800_000_000;now=10_000_000_000;calls=[];planner=SimpleNamespace(dynamic=None,state='NORMAL',lateral_admission_allowed=True)
+    status={'source_stamp_ns':source};node=SimpleNamespace(_d_follow_before_optional=True,rear={},sensor_guard=SimpleNamespace(matched=(status,[],source,source)),latest_pose_stamp_ns=source,traffic={'tracks':[{'motion':'MOVING'}],'source_stamp_ns':source},get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now)),get_parameter=lambda name:SimpleNamespace(value=True),avoidance_planner=planner,drain_d_inputs=lambda:None,_d_plan_costs={'normal':ValidationBudget(.27,.25),'follow':ValidationBudget(.14,.12)},_d_deadline_deferrals=0,_d_deadline_state={})
+    monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',lambda self:None);monkeypatch.setattr(module.PlanningNode,'drain_atomic_sensor',lambda self:None)
+    monkeypatch.setattr(module.PlanningNode,'plan',lambda self:calls.append('FOLLOW' if not planner.lateral_admission_allowed else 'OPTIONAL'))
+    monkeypatch.setattr(module,'should_defer',lambda self,ns,budget:(False,.4))
+    module.DynamicPlanningNode.plan_with_deadline(node)
+    assert calls==['FOLLOW'] and not node._d_follow_before_optional and planner.lateral_admission_allowed
+    module.DynamicPlanningNode.plan_with_deadline(node)
+    assert calls==['FOLLOW','OPTIONAL'] and node.traffic['source_stamp_ns']==source
+    node._d_follow_before_optional=True
+    monkeypatch.setattr(module,'should_defer',lambda self,ns,budget:(True,.05))
+    module.DynamicPlanningNode.plan_with_deadline(node)
+    assert calls==['FOLLOW','OPTIONAL'] and node._d_follow_before_optional # no freshness slack grants no command

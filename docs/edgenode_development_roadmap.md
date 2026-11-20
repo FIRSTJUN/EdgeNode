@@ -1,6 +1,6 @@
 # 2026-11-20 단계별 현재 진행
 
-D는 사용자 고정 센서 배치에서 재검증 중이며 **미완료**, E/F 미착수다. D56 실제 ENTRY→HOLD 이후 원본 수신 공백으로 신선도 정지, D57 실제 NORMAL에서는 오래된 source로 fallback 계산이 시작돼 새 입력 callback이 지연됐다. D58은 원래 source deadline 안에 계산할 수 없을 때 발행 없이 새 입력을 기다린다. 집중90검사·2패키지 빌드와 D57의 정지30초 원본 전달 검증을 연결해 동일 MORAI 배치를 재시험한다. [원인·수정·검증 기록](s4_d_fixed_sensor_calibration.md)과 결과 루트 `local_data/s4_d_fixed_sensor_20261120/`에 실패/복원·지문·무손실 bag SHA를 보존한다. 새 센서 배치의 검증 완료 추월은 아직0회이며 D40 선정667검사는 현재 최종 회귀를 대신하지 않는다. HEAD `ed563518`은 미완료 보존 체크포인트다.
+D는 **미완료**, E/F는 미착수다. 고정 센서에서 D61의 완결 추월·복귀·NORMAL3.008초 1회를 보존한다. 이후 반복의 복귀 여유/상대속도 실패, D62 Planning SIGSEGV, D63 MORAI pooled actor ID 불일치를 각각 분리했다. 현재 D63 지문 `11906a9f7a1d784a70e5865b9a971c1fcef4613d037052c95ec9127c25eaafcb`은 공유 geometry 직렬 검사와 취소 후 native 추종 우선 발행을 사용하며 집중99검사·2패키지 빌드를 통과했다. 현재 지문의 실제 반복 및 정적 회귀·최종 선정 검사·완료 커밋은 남아 있다. [상세 기록](s4_d_fixed_sensor_calibration.md), [기계 판독 근거](validation/s4_d_fixed_sensor_progress.json), `local_data/s4_d_fixed_sensor_20261120/`를 따른다. HEAD `1abb135`는 미완료 보존 체크포인트다.
 
 v61 `29eef7e`, A `fc81ffb`, B `000045f`를 보존했다. C도 정의한 실제 MORAI 추적7시험·621개 회귀·2패키지 빌드를 통과했다. C 지문은 `6aa36ba2836584ea398c7fa056bca06c8785d94c9d179af6ea35be654957718d`이며 완료 SHA는 C 보존 묶음 `commit-receipt.json`에 기록한다. C 완료 커밋은 `0d5437697b1e906b840ce4b3ec54e34816b270fd`이다. 현재 D 직선도로 동적 추월을 별도 모듈·설정으로 개발하고 있으며 E/F는 아직 시작하지 않았다. 아직 검증하지 않은 동적 추월·혼합 교통을 완료로 표시하지 않는다.
 
