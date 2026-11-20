@@ -1095,12 +1095,12 @@ def test_expired_optional_admission_cancels_before_second_follow_or_worker_submi
     from edgenode_dynamic_overtake.planner import DynamicPlanner
     from edgenode_dynamic_overtake.deadline import PlanningTransactionDeferred
     planner=DynamicPlanner.__new__(DynamicPlanner);planner.lateral_admission_allowed=True;planner.dynamic=None;planner.state='NORMAL';planner.dynamic_debug={};planner._proposal_map_context='same map';planner._refresh_normal_bank=lambda kwargs:None
-    planner._proposal_future=SimpleNamespace(done=lambda:True,result=lambda:{'checks':[]})
+    pending=SimpleNamespace(done=lambda:True,result=lambda:{'checks':[]});planner._proposal_future=pending
     def reject(*args):planner.dynamic_debug['proposal_rejected']='D_ADMISSION_SOURCE_AGE_MARGIN';return False
     planner._admit_proposal=reject
     planner._proposal_executor=SimpleNamespace(submit=lambda *args:pytest.fail('must yield instead of submitting another stale job'))
     with pytest.raises(PlanningTransactionDeferred):planner._try_entry(None,None,None,None,None,{})
-    assert planner.dynamic is None and planner.state=='NORMAL' and planner._proposal_future is None
+    assert planner.dynamic is None and planner.state=='NORMAL' and planner._proposal_future is pending
     assert not issubclass(PlanningTransactionDeferred,Exception) # preserved generic failures still latch STOP
 
 

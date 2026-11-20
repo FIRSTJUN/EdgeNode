@@ -12,7 +12,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 from edgenode_static20_experiment.static20_node import Static20PlanningNode
 from edgenode_static20_experiment.fair_schedule import run_with_gap
 from edgenode_planning.planning_node import PlanningNode
-from .deadline import should_defer,ValidationBudget,PlanningTransactionDeferred
+from .deadline import should_defer,ValidationBudget,PlanningTransactionDeferred,validation_phase
 from .planner import DynamicPlanner
 from .paired_scene import split_frame,health_matches_snapshot
 from .rear_sensing import decode_scene
@@ -21,7 +21,7 @@ from .provenance import implementation_sha256,manifest
 
 class DynamicPlanningNode(Static20PlanningNode):
     def __init__(self):
-        self._d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
+        self._d_plan_costs={'normal':ValidationBudget(.27,.25),'admission':ValidationBudget(.18,.14),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
         self._d_follow_before_optional=False;self._d_cancel_events=deque(maxlen=16)
         self._coherent_snapshot={};self._d_health_ns=0
         self.traffic={};self.rear={};self.rear_history=RearHistory();self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
@@ -40,9 +40,9 @@ class DynamicPlanningNode(Static20PlanningNode):
     def plan_with_deadline(self):
         PlanningNode.drain_atomic_vehicle_state(self);PlanningNode.drain_atomic_sensor(self);self.drain_d_inputs()
         now=self.get_clock().now().nanoseconds;planner=self.avoidance_planner
-        phase='active' if getattr(planner,'dynamic',None) is not None else 'normal';costs=self._d_plan_costs[phase]
+        phase=validation_phase(planner);costs=self._d_plan_costs[phase]
         dynamic=(getattr(planner,'dynamic',None) is not None or any(t.get('motion') in ('MOVING','UNKNOWN') for t in self.traffic.get('tracks',[])));follow_fallback=False;completed=False
-        forced_follow=phase=='normal' and getattr(self,'_d_follow_before_optional',False)
+        forced_follow=phase!='active' and getattr(self,'_d_follow_before_optional',False)
         if dynamic and planner.state!='BLOCKED' and self.get_parameter('enable_drive').value:
             budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic());defer,remaining=should_defer(self,now,budget)
             self._d_deadline_state=dict(remaining_source_deadline_s=remaining,required_validation_budget_s=budget,deferred=defer,now_ns=now)

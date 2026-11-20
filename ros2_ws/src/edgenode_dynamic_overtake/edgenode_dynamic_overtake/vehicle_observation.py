@@ -66,5 +66,5 @@ def vehicle_observation(observation,ego,matcher,**kwargs):
     if fitted_native is None or fitted_native[0]>2.2:
         model.update(reason='D_INFERRED_VEHICLE_CENTER_HAS_NO_NATIVE_TRAFFIC_SUPPORT',fitted_center_xy=corrected.center_xy,raw_collision_solids_unchanged=True)
         return None,model
-    model.update(base_reason=model['reason'],reason='D_EGO_VIEW_CONSISTENT_PASSENGER_FACE_PRIOR',view_constraints=constraints,view_correction_m=float(np.linalg.norm(center-np.asarray(fitted.center_xy))),fitted_center_xy=corrected.center_xy,raw_collision_solids_unchanged=True,observed_position_axes=len(points),unobserved_position_intervals=len(intervals))
+    model.update(base_reason=model['reason'],reason='D_EGO_VIEW_CONSISTENT_PASSENGER_FACE_PRIOR',view_constraints=constraints,view_correction_m=float(np.linalg.norm(center-np.asarray(fitted.center_xy))),fitted_center_xy=corrected.center_xy,raw_collision_solids_unchanged=True,observed_position_axes=len(points),unobserved_position_intervals=len(intervals),native_heading_rad=yaw)
     return corrected,model

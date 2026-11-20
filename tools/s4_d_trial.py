@@ -14,7 +14,10 @@ def runtime():
         data['modules'][name]=dict(module_path=str(module.__file__),files={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.glob('*.py'))})
     import os
     from s4_d_socket_audit import udp_memory,process_sockets
-    requested=os.environ.get('FASTRTPS_DEFAULT_PROFILES_FILE');profile=pathlib.Path(requested)if requested else None
+    from s4_d_transport_profiles import expected_profile
+    requested=os.environ.get('FASTRTPS_DEFAULT_PROFILES_FILE')or None;profile=pathlib.Path(requested)if requested else None
+    fallback_requested=os.environ.get('EDGENODE_D_FALLBACK_DDS_PROFILE')or None
+    fallback_profile=pathlib.Path(fallback_requested)if fallback_requested else None
     required_receive_bytes=None
     if profile is not None:
         from xml.etree import ElementTree
@@ -25,12 +28,18 @@ def runtime():
     for process in data['processes']:
         if not any('/install/edgenode_dynamic_overtake/' in arg for arg in process['argv']):continue
         environment=dict(item.split('=',1)for item in pathlib.Path('/proc',str(process['pid']),'environ').read_bytes().decode().split('\0')if '='in item)
-        actual=environment.get('FASTRTPS_DEFAULT_PROFILES_FILE')
-        if actual!=requested:raise RuntimeError('D process DDS profile differs from observer profile')
+        actual=environment.get('FASTRTPS_DEFAULT_PROFILES_FILE')or None
+        expected=expected_profile(process['argv'],requested,fallback_requested)
+        if actual!=expected:raise RuntimeError('D process DDS profile differs from explicit role profile')
+        required_for_process=required_receive_bytes
+        if expected and expected!=requested:
+            size=ElementTree.parse(expected).find('.//{*}listenSocketBufferSize')
+            if size is None:raise RuntimeError('D fallback DDS profile has no explicit receive capacity')
+            required_for_process=2*int(size.text)
         sockets=process_sockets(process['pid'],memory)
-        if profile is not None and not any(row['receive_bytes']>=required_receive_bytes for row in sockets):raise RuntimeError('D process has no verified requested DDS receive socket capacity')
-        processes.append(dict(pid=process['pid'],profile=actual,sockets=sockets))
-    data['d_transport']=dict(profile=requested,profile_sha256=hashlib.sha256(profile.read_bytes()).hexdigest()if profile else None,processes=processes,kernel_rmem_max=int(pathlib.Path('/proc/sys/net/core/rmem_max').read_text()),kernel_rmem_default=int(pathlib.Path('/proc/sys/net/core/rmem_default').read_text()))
+        if required_for_process is not None and not any(row['receive_bytes']>=required_for_process for row in sockets):raise RuntimeError('D process has no verified requested DDS receive socket capacity')
+        processes.append(dict(pid=process['pid'],profile=actual,expected_role_profile=expected,sockets=sockets))
+    data['d_transport']=dict(profile=requested,profile_sha256=hashlib.sha256(profile.read_bytes()).hexdigest()if profile else None,fallback_profile=fallback_requested,fallback_profile_sha256=hashlib.sha256(fallback_profile.read_bytes()).hexdigest()if fallback_profile else None,processes=processes,kernel_rmem_max=int(pathlib.Path('/proc/sys/net/core/rmem_max').read_text()),kernel_rmem_default=int(pathlib.Path('/proc/sys/net/core/rmem_default').read_text()))
     return data
 
 def main():
@@ -71,7 +80,7 @@ def main():
     try:runpy.run_path(str(pathlib.Path(__file__).with_name('s4_d_morai_overtake_trial.py')),run_name='__main__')
     except SystemExit as error:code=int(error.code or 0)
     finally:
-        after=runtime();same=before['modules']==after['modules'] and before['d_transport']['profile_sha256']==after['d_transport']['profile_sha256']
+        after=runtime();same=before['modules']==after['modules'] and before['d_transport']['profile_sha256']==after['d_transport']['profile_sha256'] and before['d_transport']['fallback_profile_sha256']==after['d_transport']['fallback_profile_sha256']
         if output.exists():
             (output/'runtime-stage-manifest.json').write_text(json.dumps(dict(stage='D',before=before,after=after,runtime_files_unchanged=same),indent=2))
             with tarfile.open(output/'runtime-d-source.tar.gz','x:gz') as archive:

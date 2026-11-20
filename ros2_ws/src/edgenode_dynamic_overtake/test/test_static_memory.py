@@ -1,4 +1,5 @@
 import numpy as np
+import pickle
 from edgenode_normal_experiment.observation_memory import NormalObservationMemory
 from edgenode_dynamic_overtake.static_memory import DStaticObservationMemory
 from edgenode_planning.lane_geometry import PolylineIndex
@@ -22,3 +23,13 @@ def test_same_observation_memory_confirms_and_retains_every_solid_across_occlusi
         for a,b in zip(reference.tracks,candidate.tracks):
             assert {k:v for k,v in a.items()if k!='shape'}=={k:v for k,v in b.items()if k!='shape'}
             assert a['shape'].symmetric_difference(b['shape']).area<1e-12
+
+
+def test_static_shape_records_cross_the_spawn_worker_pickle_boundary():
+    memory=DStaticObservationMemory();index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    memory.update([[(20.,1.),(22.,1.),(22.,2.),(20.,2.)]],index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=1_000_000_000,now=1.)
+    restored=pickle.loads(pickle.dumps(tuple(dict(row)for row in memory.tracks)))
+    assert len(restored)==len(memory.tracks)
+    for actual,original in zip(restored,memory.tracks):
+        assert actual['shape'].wkb==original['shape'].wkb

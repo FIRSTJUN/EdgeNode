@@ -23,6 +23,12 @@ class ValidationBudget:
         return max(self.minimum,(median([cost for _,cost in self.costs]) if self.costs else self.initial)+.02)
     def record(self,now,cost):self.costs.append((now,cost))
 
+
+def validation_phase(planner):
+    if getattr(planner,'dynamic',None) is not None:return 'active'
+    pending=getattr(planner,'_proposal_future',None)
+    return 'admission' if pending is not None and pending.done() else 'normal'
+
 def remaining_seconds(node,now_ns):
     guard=node.sensor_guard;status,_,receipt,steady=guard.matched
     deadlines=[status['source_stamp_ns']+guard.max_age_ns,status['frame_received_ns']+guard.timeout_ns,receipt+guard.timeout_ns,guard.status['published_ns']+guard.timeout_ns,node.latest_pose_stamp_ns+guard.max_age_ns]

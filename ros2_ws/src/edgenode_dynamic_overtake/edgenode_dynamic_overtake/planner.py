@@ -81,6 +81,8 @@ class DynamicPlanner(Static20Planner):
         finally:self.pp=original;self._d_command_limit=previous
     def _follow(self,reference,groups,pose,kwargs,lead=None,reason='D_TRACK_WARMUP',native_clear=False):
         normal=self.normal_guard.plan(reference,groups,pose,**kwargs)
+        self.dynamic_debug['normal_follow_safety']=normal.get('phase_a_normal_safety',{})
+        self.dynamic_debug['normal_follow_distance_context']=dict(getattr(self.normal_guard,'_distance_context',{}))
         if normal['blocked']:return self.stop('D_FOLLOW_'+normal['reason'])
         cap=(self.config.avoid_speed_kmh if native_clear else 5.) if lead is None else following_speed_kmh(lead['gap_m'],lead['forward_speed_mps']*3.6,self.config.avoid_speed_kmh)
         current=normal.get('speed_cap_kmh');cap=cap if current is None else min(cap,current)
@@ -269,16 +271,33 @@ class DynamicPlanner(Static20Planner):
     def _try_entry(self,reference,groups,pose,lead,value,kwargs):
         if not self.lateral_admission_allowed:
             self.dynamic_debug['lateral_admission_deferred_for_safe_follow']=True
+            if value is not None and lead is not None:
+                self._refresh_normal_bank(kwargs)
+                self._prepare_proposal_if_idle(reference,groups,pose,lead,value,kwargs)
             return False
         self._refresh_normal_bank(kwargs)
         pending=self._proposal_future
         if pending is not None and pending.done():
             proposal=pending.result();proposal['owner_map_context']=self._proposal_map_context;self._proposal_future=None
             self.dynamic_debug['prepared_geometry_checks']=proposal['checks']
-            if self._admit_proposal(proposal,reference,groups,pose,lead,value,kwargs):return True
+            try:
+                if self._admit_proposal(proposal,reference,groups,pose,lead,value,kwargs):return True
+            except PlanningTransactionDeferred:
+                # Immutable geometry grants no permission. Reuse it only by
+                # re-running ALL owner admission gates on a new source/pose.
+                self._proposal_future=pending
+                self.dynamic_debug['prepared_geometry_retained_for_fresh_revalidation']=True
+                raise
             if self.state=='BLOCKED':return False
             if self.dynamic_debug.get('proposal_rejected')=='D_ADMISSION_SOURCE_AGE_MARGIN' or (value is not None and (time.time_ns()-value['source_stamp_ns'])/1e9>.5):
+                self._proposal_future=pending
+                self.dynamic_debug['prepared_geometry_retained_for_fresh_revalidation']=True
                 raise PlanningTransactionDeferred('D_ADMISSION_SOURCE_AGE_MARGIN_NO_SECOND_FOLLOW_COMPUTATION')
+        self._prepare_proposal_if_idle(reference,groups,pose,lead,value,kwargs)
+        return False
+    def _prepare_proposal_if_idle(self,reference,groups,pose,lead,value,kwargs):
+        # Preparation owns process-local geometry and grants no permission.
+        # Safe following must not prevent future geometry from being ready.
         if self._proposal_future is None and self._lane_snapshot is not None:
             records=tuple(dict(v) for v in self.normal_guard.occupancy.static.tracks)
             self._proposal_map_context=self._map_identity()
@@ -286,7 +305,6 @@ class DynamicPlanner(Static20Planner):
             arguments={k:v for k,v in kwargs.items() if k not in ('entry_search','return_search')}
             self._proposal_future=self._proposal_executor.submit(prepare_current,self._lane_snapshot,self.config,records,reference,groups,pose,lead,value,arguments,self._proposal_generation)
         self.dynamic_debug['geometry_preparation_pending']=self._proposal_future is not None
-        return False
     def plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
         try:return self._plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
         except Exception:

@@ -10,6 +10,7 @@ from edgenode_dynamic_tracking.kinematics import Observation,observations_from_f
 from edgenode_dynamic_tracking.stationary_hypothesis import StationaryHypothesis
 from .vehicle_observation import vehicle_observation
 from edgenode_dynamic_tracking.vehicle_observation import nearest_native
+from .surface_owner import bounded_surface_owner
 
 def joint_surface_support(first,second,matcher,length,width):
     # Association to the SAME prior ID is checked by the caller. Raw support
@@ -57,9 +58,10 @@ class ViewConsistentTracker(TrafficTracker):
                 fitted,model=vehicle_observation(raw,ego,self.matcher,length_m=self.length_prior,width_m=self.width_prior,predicted_centers=predicted)
                 if fitted is None:self.nontraffic.append(model)
                 else:
-                    nearest=min(self.filter.tracks.values(),key=lambda t:float(np.linalg.norm(t.state[:2]+dt*t.state[2:]-np.asarray(fitted.center_xy))),default=None)
+                    nearest=bounded_surface_owner(raw,self.filter.tracks.values(),dt,stamp,model['native_heading_rad'],self.length_prior,self.width_prior)
                     owner=None
-                    if nearest is not None and np.linalg.norm(nearest.state[:2]+dt*nearest.state[2:]-np.asarray(fitted.center_xy))<3.:
+                    model['raw_support_owner']=nearest.identifier if nearest is not None else None
+                    if nearest is not None:
                         owner=nearest.identifier;hypothesis=self.stationary.get(owner)
                         if hypothesis is not None:
                             if hypothesis.consistent(raw,ego):

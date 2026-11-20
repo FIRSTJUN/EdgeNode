@@ -1,5 +1,10 @@
 # D 현재 고정 센서 — 좌표 검증 및 실주행 재검증 진행
 
+현재 D77은 **미완료**다. 알고리즘 지문은 `02ea7e567a093d6756a61152550fc59d72e2a561a05c86c8151c9ee109a5da57`이며 D76의 원시 표면 기반 유일 대응·추종 중 기하 준비·신선한 입력에서의 준비 경로 재검증을 유지한다. 현재 집중134검사와 전송 역할2검사, 2패키지 빌드를 통과했다. 선정770검사는 준비 경로 보존의 마지막 수정 전 결과이며 최종 선정 회귀는 대기다. D77은 기존 예비 수신자만 UDP로 분리한 정지90초 비교를 진행 중이다. 동일 최종 소스·전송 프로필로 완료한 추월은0이다. 센서·source clock·안전 한도는 유지하며 E/F는 착수하지 않았다.
+
+이 문서 아래의 D34/D29 및 각 버전 설명은 당시의 순차 기록이다. 최신 실행 상태는 위 요약과 `docs/validation/s4_d_fixed_sensor_progress.json`, 결과 루트의 `RESUME_STATE.json`을 함께 따른다. 끝의 기록에 모든 실패·수정·시험 근거를 보존한다.
+
+
 사용자가 고정한 센서의 위치·회전·종류·개수·토픽·주기·연결을 변경하지 않는다. D29의 이전2.20m 장착 성공은 이전 배치의 기록이다. 현재 배치의 D/E/F 실주행 완료로 합산하지 않는다.
 
 현재 보존 커밋은 미완료 D34 체크포인트 `72b93e059841c3b9d4d59fe9bac673f92919457a`이며 이전 `355b9323bfff3fb060863c5f27df8a14d9189f32`도 보존한다. 초기 좌표 검증에 사용한 D30 지문은 `279e7fcffb5e3e12ab7d8fd7236c45f3aac83db1a4f406ce036fd012450529d7`다. v61/A/B/C 소스·프로필·완료 증거는 유지했다. 새 결과는 `/workspace/local_data/s4_d_fixed_sensor_20261120/`에 저장한다.
@@ -337,3 +342,34 @@ D73은 기존 A 기억 알고리즘의 코드 본문·확인·보존·가림·�
 선택적인 lateral admission의 각 단계 전에 기존 source가 다음 작업을 위한0.5초 admission 여유를 갖는지 확인한다. 예산이 없으면 새 경로나 양의 속도를 발행하지 않고 취소하며, 기존 sensor/distance/watchdog 검사와 다음 신선한 시각의 fully checked follow를 유지한다. timed traffic 불허로 끝나더라도 이미 source 예산을 소진했다면 즉시 양보한다. 실제 안전 검사 불허는 기존 STOP을 유지한다. 0.6초 source/Control 한도와 차체·경계·도로·복귀8m 조건을 완화하지 않았다.
 
 집중124검사·2패키지 빌드 통과. 실행 지문 `925556870694cc37d584b0f39a0fa5e22dfe107eb86c538d8f3fde8a55021f87`, `d73-full-source-profile-before-actual.tar.gz`, `d73-runtime-frozen-manifest-r1.json`, `d73-original-normal-decision-equivalence-r1.json`을 보존했다. D73 정지·실제 재시험은 진행 중이며 현재 지문의 완료 추월은0이다. D 미완료, E/F 미착수. 기존737 선정 검사는 이전 소스 결과이며 최종 D73 검사로 합산하지 않는다.
+
+
+## D74–D77 — 전송 손실과 중복 차량 기억을 분리
+
+D74는 표준 Polygon 직렬화 수정으로 집중127·선정765검사와2패키지 빌드를 통과했다. UDP 전용 정지 수신에서 실제 source HOLD 및 raw receiver socket drop을 확인했고 주행하지 않았다. 작은 수신 상한212992bytes의 자동 확대 시도는 실제 값이 바뀌지 않았다. 추가 AppArmor 해제 재시도는 자동 승인 검토가 거부해 실행되지 않았다. 호스트 사용자 직접 sysctl 요청은 이후 안전한 대체 전송 시험 성공으로 보류했다. 호스트 기본 수신 크기·MORAI 센서 구성은 변경하지 않았다.
+
+D75는 [전용 SHM64MiB+UDP208KiB](../config/s4_d/dds_shm64m_udp208k.xml)로 정지90초 동안809 source·최대0.326초·READY100%·새 HOLD0·UDP drop 증가0을 확인했다. Fast DDS의 [공유 메모리 설명](https://fast-dds.docs.eprosima.com/en/2.6.x/fastdds/transport/shared_memory/shared_memory.html)과 [XML 전송 설정](https://fast-dds.docs.eprosima.com/en/2.6.x/fastdds/xml_configuration/transports.html)에 따라 명시적 segment 크기를 사용했다. 이것만으로 모든 source 손실 원인이 해소됐다고 단정하지 않는다. 실제 `d75_fixed_start5_npc25_k5_pass20_r2`는 NORMAL 최고20.065km/h,35초 동안 원본6종 안전 감사0·추적/원시CDR/IMU 감사 통과·장면 복원 완료였지만 추월하지 못했고 목표0으로 감속해 실패했다.
+
+D75의16.477초에 같은 실제 NPC에서ID2가 생겼다. 옆면의 작은 조각을 뒤쪽 면으로 해석한 가상 차량 중심이 기존 예측 중심에서3m를 넘어서 별도 ID가 됐다. 이후 ID2가 누락·만료돼도 불확실한 차체 기억은 정상 보존되어 감속을 유발했다. 기억 삭제로 성공을 만들지 않았다. 수정 전 원본을 보존 묶음에서 분리해222개 source의 기존 ID를222/222 재현했다. D76은 모든 원시 꼭짓점이 기존 유일한 신선한 차량의 제한된 차체 지지 범위에 들어가는지로 대응한다. 모호한 두 prior·이웃 차선·앞뒤 다른 차량은 별개로 유지하고, 기존 공분산 gate와 한 차량 raw union 범위는 유지한다. 재생222개는ID1만 유지했으며, 기존 D68의156개 시각에서도ID1을 유지했다. prototype과 실제 구현의 추적 행은 두 입력 모두 정확히 같다. `d76-original-input-proof-r1.json`, `d76-frozen-before-tracking-package-proof-r1.json`, `d76-prototype-runtime-equivalence-proof-r1.json`을 따른다. SDK 정답은 재생 입력에 포함하지 않았다.
+
+기하 준비도 판단 허가와 분리했다. source 예산 때문에 현재 차선 추종만 허용될 때도 별도 작업자가 준비를 할 수 있다. 준비된 결과를 위한 측정 비용 추정은 일반 준비 비용과 구분하며, source 예산 취소 시 불변 기하만 유지하고 다음 실제 입력에서 모든 허가 검사를 다시 한다. 기하 캐시로 주행 허가·시각·속도를 갱신하지 않는다. 실제 오류는 기존 STOP으로 전달된다. NORMAL 감속 원인과 기억 상태는 `normal_follow_safety`/`normal_follow_distance_context`에 보존한다. 집중134·2패키지 빌드 통과. 선정770검사는 마지막 기하 보존 수정 전 결과이며 최종 선정 회귀를 대기한다.
+
+D76 첫 정지 확인은 관측자가 Ego/충돌 토픽을 아직 수신하지 못한 초기 discovery 상태여서 시작되지 않았다. 준비 후 측정하도록 보완했다. 두 번째는264 source·READY100%였지만 최대0.427초로 사전0.35초 작업 여유 목표에 미달하여 주행하지 않았다. 기준을 낮추지 않았다. 원본 UDP main/roof와 현재 canonical roof를40초 동시 관측했다. main372개/최대0.221초, UDP roof298개/최대0.519초, canonical 관측334개/최대0.427초였다. 공통273개의 원본 CDR SHA는 모두 같았고 UDP에서만 보인25개·canonical에서만 보인61개가 있었다. UDP 고유25개는 다음 canonical 관측보다 먼저 도착했다. 합집합 최대0.329초다. 참조 관측자도 메시지를 놓칠 수 있으므로 이 숫자를 publisher가 완벽했다는 주장으로 사용하지 않는다. 근거는 `d76-simultaneous-transport-comparison-analysis-r1.json`, `d76-distinct-original-udp-arrival-slack-r1.json`이다.
+
+D77은 **기존** `rear_original_fallback_node` 하나만 명시적 UDP 프로필로 실행한다. 다른 노드는 SHM64MiB+UDP208KiB를 유지한다. 센서 추가·MORAI 연결 설정·발행 주기·XYZ/RPY 변경은 없다. 기존 `OriginalSourceLedger`가 완전한 원본 CDR의 source/길이/SHA를 검증하고, 중복·역순 source로 신선도를 갱신하지 않는다. 전용 환경 설정이 없으면 예비 수신자는 기존 주 프로필을 따른다. 관측 도구는 역할별 실제 프로필·실제 socket 용량과 두 XML의 SHA를 시험 전후에 검증한다. 역할검사2개와 관련 D검사127개를 통과했고2패키지 빌드 후 정지90초 비교 중이다. 실제 추월 완료로 집계하지 않는다.
+
+현재 개발용 명시적 기동은 아래와 같다. 중복 스택 없이 주행 비활성으로 시작하며, 이 문구가 D 완료 승인을 뜻하지 않는다.
+
+```bash
+cd /workspace
+source /opt/ros/humble/setup.bash
+source /workspace/ros2_ws/install/setup.bash
+FASTRTPS_DEFAULT_PROFILES_FILE=/workspace/config/s4_d/dds_shm64m_udp208k.xml \
+EDGENODE_D_FALLBACK_DDS_PROFILE=/workspace/config/s4_d/dds_udp_only_208k.xml \
+ros2 launch edgenode_bringup s4_d_overtake.launch.py \
+  enable_drive:=false \
+  planning_profile_file:=/workspace/config/s4_d/planning_20.yaml \
+  fallback_transport_profile_file:=/workspace/config/s4_d/dds_udp_only_208k.xml
+```
+
+종료된 실패 D의 광선·CDR9개 원본14.376GiB는 파일별 전체 복원 검증 후9.042GiB로 보존했다. 추가4개 종료 실패 자료도 같은 검증을 수행했다. 각 trial의 `lossless-ray-source-preservation.json`에 모든 원본 파일 SHA와 복원 명령이 있다. 원본 ledger·bag·요약·실패 판정은 유지했다. CDR 감사 재실행 시 새 view의 `ray-source-archive`로 먼저 복원한다. 관련 도구는 `tools/s4_d_closed_ray_preservation.py`, 집계는 `d74-closed-ray-cdr-lossless-index-r1.json`, `d76-closed-failed-ray-batch-r1.json`이다. 도구가 만든1.730GB forensic 복원 중복만 원본 SHA 일치를 확인하고 해제했으며 `d76-released-forensic-duplicate-receipts-r1.json`에 근거가 있다. 기존 v61/A/B/C 보존 묶음과 유일한 D61 성공의 원시 광선은 변경하지 않았다.
