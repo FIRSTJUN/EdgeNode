@@ -22,6 +22,7 @@ from .motion_occupancy import future_fixed_pieces
 from .geometry_ops import inflate as exact_inflate
 from .prepared_pp import PreparedPurePursuit
 from .command_envelope import command_limit,BoundedPurePursuit
+from .dynamic_rollout import dynamic_rollout
 
 class DynamicPlanner(Static20Planner):
     def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,lane_clearance_offsets_m=(0.,.2,.35,.5),**kwargs):
@@ -68,8 +69,9 @@ class DynamicPlanner(Static20Planner):
     def _dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles):
         previous=getattr(self,'_d_command_limit',None)
         self._d_command_limit=command_limit(speed,self.config.avoid_speed_kmh,self.pp.wheelbase_m,self.pp.max_wheel_angle_rad,self.config.max_front_steer_normalized)
-        try:return self._rollout(points,pose,speed,actual_curvature,obstacles)
-        finally:self._d_command_limit=previous
+        original=self.pp;self.pp=PreparedPurePursuit(original)
+        try:return dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles)
+        finally:self.pp=original;self._d_command_limit=previous
     def _follow(self,reference,groups,pose,kwargs,lead=None,reason='D_TRACK_WARMUP',native_clear=False):
         normal=self.normal_guard.plan(reference,groups,pose,**kwargs)
         if normal['blocked']:return self.stop('D_FOLLOW_'+normal['reason'])
@@ -194,6 +196,9 @@ class DynamicPlanner(Static20Planner):
         d=proposal['dynamic']
         if not proposal['accepted_geometry'] or d is None:return False
         index=PolylineIndex(d['points']);station=index.project(pose[:2]);nearest=sample(d['points'],max(0.,min(index.lengths[-1],station)),index.lengths)
+        native_station=proposal['pair'].original_index.project(pose[:2])
+        if d['approach_end_s']-native_station<2.5:
+            self.dynamic_debug['proposal_rejected']='D_PREPARED_APPROACH_CONSUMED';return False
         if math.dist(pose[:2],nearest[0][:2])>self.config.tracking_limit_m:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_GEOMETRY_TRACKING_UNPROVEN';return False
         pair=proposal['pair']

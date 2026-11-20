@@ -89,3 +89,39 @@ D39는 D 전용 `guarded_control.py`와 `command_envelope.py`를 추가했다. �
 D39 동일 배치 실제 재시험은 ENTRY 후 약5.48초에 감시기가 계획 토픽0.64초 미수신으로 중단했다. 원본 bag의 `d39-stop-timeline-r1.json`에서 실제 활성 callback 한 차례274ms(노드 측 기록 비용 약320ms) 후 예산0.3401초를2초간 유지해, 남은 입력 시간0.24~0.33초에서 연속 보류됨을 확인했다. 이후 정지 중 `D_LIVE_TRACKING_ERROR`도 기록됐다. 이를 성공 또는 센서 물리 단절로 분류하지 않는다. D40은 같은 최근2초/8회 비용의 최대값 대신 중앙값+20ms로 실행 순서를 추정한다. 반복 지연은 여전히 예산을 증가시키고 최종 source-time·물리·제어 watchdog 검사를 그대로 통과해야 발행된다. 특정 시점의 비용 이상치가 다음 신선한 입력의 실행을 막지 않도록 한 변경이다. 집중검사46개·2패키지 빌드 통과 후 실제 재시험한다.
 
 D40 선정 회귀검사667개(기존621+D46)와2패키지 빌드를 통과했다. `d40-selected-regression-r1.xml`·실제 argv JSON·로그를 보존했다. D39 원본6종 안전 감사는 모두0건이고 원본 CDR134개·판단 가능 source52개 무결성 검사를 통과했지만, 계획 발행 공백으로 중단된 실패는 그대로 유지한다. 현재 D40 실제 동일 배치 재시험을 진행하며 이 상태는 완료가 아닌 중간 보존 대상이다.
+
+
+D40 실제 재시험은 약5.13초에 `D_LIVE_TRACKING_ERROR` 정지했다. 기록된 실제 최대 오차0.11554m와2초 미래0.15m 초과 판단을 구분한다. 원본6종 감사0건, CDR135개·판단 가능52source 보존 통과, 장면 복원 완료. D41은 비동기 계산 중 소비되는 접근 거리와 측정 조향 응답 지연을 반영했다. 직진 접근4→8m, 진입 시 남은 접근2.5m 이상, D 프로필 actuator delay0.1→0.3초로 보수화했다. 같은 구간에서 약4.14초 ENTRY 후11.18초까지 진행했지만 다시 예측 추종오차로 정지했다. 실제 최대 오차0.12706m, 장면 복원 완료이며 성공으로 집계하지 않는다.
+
+D42는 D 동적 추월만 측정 곡률로0.3초 뒤 응답 자세를 예측해 PP 목표를 계산한다. 완료된 Control의 기존 `compute_compensated` 계산을 재사용하며 원래 Control 소스는 수정하지 않는다. D의 동적 예측 모델도 같은 보상을 사용하고, 원본2초 rollout의 명령 부호·slew·지연·실제 곡률·1.5m/s²·0.15m·전 차체/경계 검사를 유지한다. 모델의 추종오차 실패 문맥도 기록한다. 정적 및 NORMAL은 보존한 원래 계산을 사용한다. 지연 보상과 명령 제한 상수는 읽기 전용 파라미터로 검증한다. 집중49검사·2패키지 빌드 통과. D42 지문 `8ef8d5318839b8989e3cc8f794e94c83e2f132316e19639aef69ca02afdb8f95`; 실제 같은 구간 재시험 중이다.667개 선정 회귀는 D40 지문의 통과 기록이며 D42 최종 회귀로 대신하지 않는다.
+
+
+D42는 실제45초 NORMAL 추종만 진행하고 시간 종료됐으며 추월 성공은 아니다. 원본6종 감사0건, CDR453개·판단 가능347source 보존 통과. 발행 추적의 위치 p95 0.202m·절대 속도 p95 0.333m/s·ID/차선/이동 분류100%였지만 상대속도 p95 1.0967m/s로1.0m/s 기준을 초과했다. D43의 원시 Ego 물리 속도 source 보간만으로는 같은 기록의 상대속도 실패가 해결되지 않았다. 실패·오프라인 재생을 숨기거나 감사 기준을 낮추지 않았다.
+
+D43은 실제 약20km/h로 ENTRY 약5.07초→HOLD 약11.81초까지 진행했다. 약16초에 고정 HDL64 결합 source가0.6초를 넘어 목표0과 안전 제동을 발행했고, 정지 중 추적ID가 만료된 뒤21.20초에 `D_LEAD_TRACK_UNAVAILABLE`로 끝났다. 뒤쪽 시야 단절이라는 초기 가설은 확정하지 않았다. 기존 전방 ROI도−60m이며, 첫 사건은 결합 source 신선도 실패였다. `d43-source-pair-stall-diagnostics-r1.json`에 HDL64 처리 최대427ms·주 전방125ms·원본 raw 수신 연속을 연결했다. CDR245개·판단 가능176source 보존 감사 통과, 실제 장면 복원 완료.
+
+D44는 D roof 프로세스에서만 완성 Perception 검출 함수의 반경 그래프 표현을 바꾼다. 모든3D 원시 점·거리·필터·지면·군집·좌표 변환·타일 경계를 유지한다. 반경/2 격자의 각 셀 내부는 실제 반경 안에서 연결되며, 이웃 셀을 잇는 실제 거리 간선을 하나씩 보존해 동일 연결 성분의 spanning forest를 만든다. 전체 조밀 그래프의 수백만 간선을 저장할 필요가 없다. 별도 D CPython 확장 `_radius_native.cpp`에 있고 원래 Perception 소스와 native 확장은 변경하지 않는다. D의 격리된 함수 namespace에서만 사용하며 일반 Launch는 이 함수를 불러오지 않는다.
+
+실제 실패 구간 HDL64 원본20프레임의 완전 검출 dataclass(모든 점 수·중심·클리핑/타일 경계)가 기존과 정확히 같았다. 오프라인 원본 p50/p95 180.8/333.6ms→새35.3/42.6ms였으며 실주행 성능으로 대신하지 않는다. `d44-dense-raw-detector-equivalence-r1.json`에 CDR·IMU source와 바이너리 지문을 보존했다. [D44 좌표 검증 연결](../config/s4_d/fixed_sensor_alignment_evidence_d44.json)은 변경 없는 D37 강체 변환과 이 실제 원시 프레임 동등성만 인증한다. 앞20/28m 점별 실패는 그대로 남는다.
+
+상대속도는 D44에서 NPC 위치 상태와 같은 source 시간 기준으로 Ego의 최근0.3초 Localization 위치 변위를 계산해 뺀다. 물리 속도 보고값과 source 좌표 미분을 섞지 않는다. 원래 Ego 자세·NPC 절대 상태·공분산·source stamp/age는 유지하고 보간·과거 관측이 부족하면 READY를 주지 않는다. Actor 정답은 계속 사후 감사에만 쓴다. D44 지문 `fe5a1b87b60c6cfb55ae346669219577386b58352bc1f8f203be4b3360132dbf`, 집중검사54개·2패키지 빌드 통과, 실제 동일 구간 재시험 중이며 D 완료는 아니다.
+
+D의 C++ 확장은 다음 빌드로 생성한다. native `.so`는 Git에 넣지 않고 실제 시험의 소스/바이너리 보존 tar 및 D 지문으로 묶는다. Python·CPP 소스와 바이너리 각각을 지문에 포함한다.
+
+```bash
+cd /workspace/ros2_ws
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install --packages-select edgenode_dynamic_overtake edgenode_bringup
+source /workspace/ros2_ws/install/setup.bash
+```
+
+D35의 원본 summary는 복원 항목이 누락된 실패로 유지한다. 별도 복원 영수증의 실제 정지·제어 발행자·원래 Ego 자세/차량 목록을 검사하고 그 영수증 SHA를 연결한 뒤 폐쇄 bag을 완전 SHA 왕복 검증해 압축했다. 원본 실패 summary를 성공/복원으로 바꾸지 않았다. 복원 근거와 압축 영수증은 각각 별도 파일이다.
+
+
+D44는 같은 배치에서 ENTRY4.08초→HOLD11.35초→RETURN19.78초까지 실제 진행했으나21.87초 계획 발행 신선도 감시로 중단됐다. 후속 기록의 `D_AUXILIARY_REAR_SENSOR_STALE`와 `d44-return-auxiliary-source-stall-r1.json`을 연결했다. 전방 roof 최적화와 별개로 원래 후방 Perception 프로세스의 처리/수신 지연이 남았다. 원본 CDR245개·판단 가능165source 보존 감사는 통과했고 장면을 복원했다. 복귀 완료·NORMAL 지속 성공으로 세지 않는다.
+
+D45는 명시적 D Launch의 후방 Perception도 같은 D 고정 roof 어댑터로 기동한다. 앞/뒤의 기존 YAML ROI·물리 센서·좌표·높이·모든 입력 점은 유지하며, 경량 원본 CDR 전달과 동일 반경 forest를 두 역할에 사용한다. 각 실제 노드의 읽기 전용 `d_radius_component_backend=EXACT_RADIUS_FOREST_V1`를 검증하고 역할별 detector_runtime에 코드·native 바이너리 지문을 발행한다. 후방 진단 토픽도 bag에 추가했다. 원래 Perception/Control 소스나 기본 Launch를 수정하지 않는다.
+
+실제 D44 복귀 구간의 후방 원본20프레임도 모든 군집 dataclass가 기존과 정확히 같았다. 오프라인 p50/p95 112.2/146.1ms→80.3/100.2ms, 근거 `d45-dense-rear-raw-detector-equivalence-r3.json`. 초기 r1/r2는 오프라인 PoseHistory가 장면 복원으로 지워져 충분한 주행 프레임을 평가하지 못해 실패했으며 기록을 남겼다. r3는 감독 정지까지의 실제 주행 구간만 읽고 원시 Ego/IMU와 짝지었다. [D45 좌표/검출 연결](../config/s4_d/fixed_sensor_alignment_evidence_d45.json)은 앞20·뒤20 원시 동등성과 변경 없는 강체 변환을 연결하며 실주행 완료 인증은 아니다.
+
+현재 D45 지문 `98b47ed73ecced972f4e3cf7a7b0a13044baa4a872c11c23f061959f98eced5d`, 집중검사54개·2패키지 빌드 통과. 동일 실제 배치를 준비 중이며 D 반복 추월·정적 실주행 회귀·최종 선정 회귀·완료 커밋이 남았다. 이 시점은 **미완료 체크포인트**, E/F 미착수다.

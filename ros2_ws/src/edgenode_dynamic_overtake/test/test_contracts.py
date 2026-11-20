@@ -269,7 +269,7 @@ def test_prepared_geometry_is_not_permission_and_current_rear_or_new_raw_hazard_
     planner._map_sweep_cache=OrderedDict();planner._fixed_sweep_cache=OrderedDict();planner._inflate=lambda p,m:p
     planner.normal_guard=SimpleNamespace(plan=lambda *args,**kwargs:dict(blocked=False),occupancy=SimpleNamespace(static=SimpleNamespace(tracks=[])))
     path=[(float(i),0.,0.) for i in range(61)]
-    probe=SimpleNamespace(dynamic=dict(points=path),pair=SimpleNamespace(side='left'),selected=object(),_road_area=object(),_map_sweep_cache={},_fixed_sweep_cache={})
+    probe=SimpleNamespace(dynamic=dict(points=path,approach_end_s=8.),pair=SimpleNamespace(side='left',original_index=__import__('edgenode_planning.lane_geometry',fromlist=['PolylineIndex']).PolylineIndex(path)),selected=object(),_road_area=object(),_map_sweep_cache={},_fixed_sweep_cache={})
     planner.network=SimpleNamespace(boundaries=object(),road_corridor=object());planner._geometry_context=lambda:('stable_map',)
     proposal=dict(executable=False,accepted_geometry=True,generation=1,current_link='native',tracker_session='s',lead_id=1,dynamic=probe.dynamic,pair=probe.pair,selected=probe.selected,owner_map_context=planner._map_identity(),config=planner.config,body=planner.body,map_proofs=[],fixed_sweeps=[])
     value=dict(source_stamp_ns=time.time_ns(),tracker_session_id='s',tracks=[]);lead_row=dict(track=dict(id=1));kwargs=dict(current_link_id='native',speed_kmh=18.,actual_curvature=0.)
@@ -634,3 +634,116 @@ def test_budget_recovers_from_isolated_slow_callback_without_renewing_input_cloc
     for t in (1.8,1.9,2.):budget.record(t,.4)
     assert budget.estimate(2.1)>.3
     assert budget.estimate(5.)==.22
+
+
+def test_async_proposal_cannot_admit_after_its_actuator_preparation_distance_is_consumed():
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    from edgenode_planning.lane_geometry import PolylineIndex
+    planner=object.__new__(DynamicPlanner);planner._proposal_generation=4;planner.dynamic_debug={}
+    path=[(float(i),0.,0.) for i in range(50)]
+    pair=SimpleNamespace(original_index=PolylineIndex(path))
+    proposal=dict(generation=4,current_link='native',tracker_session='session',lead_id=1,
+        accepted_geometry=True,dynamic=dict(points=path,approach_end_s=8.),pair=pair)
+    assert not planner._admit_proposal(proposal,path,[],(6.,0.,0.),dict(track=dict(id=1)),dict(tracker_session_id='session'),dict(current_link_id='native'))
+    assert planner.dynamic_debug['proposal_rejected']=='D_PREPARED_APPROACH_CONSUMED'
+
+
+def test_dynamic_actual_prediction_and_prepared_model_match_for_measured_curves():
+    from edgenode_control.pure_pursuit import PurePursuit
+    from edgenode_dynamic_overtake.command_envelope import PredictiveControlPurePursuit,D_PREDICTION_TIME_SEC
+    from edgenode_dynamic_overtake.prepared_pp import PreparedPurePursuit
+    path=[(i*.3,.2*math.sin(i*.03),0.) for i in range(220)]
+    pp=PurePursuit();prepared=PreparedPurePursuit(pp)
+    rng=np.random.default_rng(61042)
+    for _ in range(100):
+        pose=(float(rng.uniform(0.,55.)),float(rng.uniform(-.15,.15)),float(rng.uniform(-.1,.1)))
+        speed=float(rng.uniform(15.,22.));curvature=float(rng.uniform(-.04,.04))
+        actual=PredictiveControlPurePursuit(pp,speed,curvature).compute(path,*pose,lookahead_distance_m=4.4)
+        model=PurePursuit.compute_compensated(prepared,path,*pose,speed_kmh=speed,measured_curvature=curvature,prediction_time_sec=D_PREDICTION_TIME_SEC,lookahead_distance_m=4.4)
+        assert model==actual
+
+
+def test_dynamic_prediction_retains_measured_tracking_lateral_and_swept_body_gates():
+    from edgenode_dynamic_overtake.dynamic_rollout import dynamic_rollout
+    from edgenode_dynamic_overtake.prepared_pp import PreparedPurePursuit
+    from edgenode_control.pure_pursuit import PurePursuit
+    from edgenode_planning.static_obstacle_planner import AvoidanceConfig
+    from edgenode_dynamic_overtake.command_envelope import command_limit
+    cfg=AvoidanceConfig(avoid_speed_kmh=20.,command_delay_s=.3,steering_slew_limit_radps=.6,tracking_limit_m=.15)
+    checks=[]
+    obj=SimpleNamespace(config=cfg,pp=PreparedPurePursuit(PurePursuit()),_control_horizon_m=60.,_rollout_distance=lambda speed:20.,
+        _d_command_limit=command_limit(20.,20.,2.84,.610865,.7),_body_safety=lambda a,b,obstacles:checks.append((a,b)) or '')
+    path=[(float(i),0.,0.) for i in range(81)]
+    assert dynamic_rollout(obj,path,(0.,0.,0.),20.,0.,())=='' and len(checks)==60
+    assert dynamic_rollout(obj,path,(0.,.3,0.),20.,0.,())=='TRACKING_ERROR'
+    assert obj._collision_context['tracking_error_m']>.15
+    assert dynamic_rollout(obj,path,(0.,0.,0.),20.,.05,())=='LATERAL_ACCELERATION'
+    assert obj._collision_context['lateral_acceleration_mps2']>1.5
+    obj._body_safety=lambda *args:'BODY_COLLISION'
+    assert dynamic_rollout(obj,path,(0.,0.,0.),20.,0.,())=='BODY_COLLISION'
+
+
+def test_raw_ego_speed_pairing_interpolates_source_time_and_never_extrapolates_or_freshens():
+    from edgenode_dynamic_overtake.source_ego_speed import SourceSpeedHistory
+    history=SourceSpeedHistory()
+    assert history.add(1_000_000_000,2.) and history.add(1_100_000_000,4.)
+    assert not history.add(1_050_000_000,100.)
+    assert not history.add(1_200_000_000,float('nan'))
+    assert history.sample(1_050_000_000)==dict(speed_mps=3.,source_bracket_ns=[1_000_000_000,1_100_000_000])
+    assert history.sample(999_999_999) is None and history.sample(1_100_000_001) is None
+    assert history.add(1_500_000_000,5.) and history.sample(1_300_000_000) is None
+
+
+def test_relative_speed_source_correction_preserves_absolute_track_and_covariance_and_missing_pair_holds():
+    from copy import deepcopy
+    from edgenode_dynamic_overtake.source_ego_speed import apply_source_speed
+    value=dict(ready=True,reason='',source_stamp_ns=123,source_age_s=.2,ego_source_pose=[(0.,0.,math.pi/2),1.],
+        tracks=[dict(usable=True,center_xy=[0.,10.],velocity_xy_mps=[0.,2.],covariance=np.eye(4).tolist(),observed_ns=123)])
+    original=deepcopy(value)
+    apply_source_speed(value,dict(speed_mps=5.,source_bracket_ns=[120,130]))
+    assert value['tracks'][0]['relative_velocity_xy_mps']==pytest.approx([0.,-3.])
+    assert value['tracks'][0]['relative_forward_mps']==pytest.approx(-3.)
+    for key in original['tracks'][0]:assert value['tracks'][0][key]==original['tracks'][0][key]
+    assert value['source_stamp_ns']==123 and value['source_age_s']==.2 and value['ready']
+    apply_source_speed(value,None)
+    assert not value['ready'] and not value['tracks'][0]['usable']
+
+
+def test_exact_radius_forest_preserves_dense_sparse_bridge_and_boundary_components():
+    from scipy.spatial import cKDTree
+    from edgenode_perception import _geometry_native
+    from edgenode_dynamic_overtake.radius_components import ForestKDTree
+    rng=np.random.default_rng(61044)
+    clouds=[rng.normal(size=(400,3)),rng.normal(scale=.02,size=(1200,3)),
+        np.array([(x,0.,0.) for x in (0.,.8,.8+1e-12,1.6+1e-12,3.)]),
+        np.r_[rng.normal(scale=.05,size=(200,3)),rng.normal(scale=.05,size=(200,3))+[3.,0.,0.],np.c_[np.arange(.3,2.9,.3),np.zeros((9,2))]]]
+    for xyz in clouds:
+        xyz=np.ascontiguousarray(xyz)
+        full=cKDTree(xyz).query_pairs(.8,output_type='ndarray')
+        forest=ForestKDTree(xyz).query_pairs(.8,output_type='ndarray')
+        assert len(forest)<len(xyz)
+        assert _geometry_native.component_labels(len(xyz),full)==_geometry_native.component_labels(len(xyz),forest)
+        assert np.all(np.sum((xyz[forest[:,0]]-xyz[forest[:,1]])**2,axis=1)<=.8**2+1e-14)
+
+
+def test_exact_forest_keeps_all_observed_points_counts_and_clipped_tiled_bounds():
+    from edgenode_perception.lidar_obstacles import LidarObstacleConfig,detect_clusters as original
+    from edgenode_dynamic_overtake.radius_components import detect_clusters as fast
+    rng=np.random.default_rng(61045)
+    xyz=np.r_[rng.uniform([-1.,-1.,-.8],[1.,1.,.2],(2000,3))+[15.,0.,0.],rng.uniform([-1.,-1.,-.8],[1.,1.,.2],(800,3))+[25.,3.8,0.]]
+    cfg=LidarObstacleConfig(roi_max_x=50.,roi_min_y=-8.,roi_max_y=8.,ground_z_threshold=-1.,native_geometry=True,oriented_footprints=True,clipped_footprints=True,tiled_minimum_area_bounds=True,footprint_tile_size_m=1.4)
+    assert fast(xyz,cfg,footprint_tile_pose=(202.,1450.,-1.56))==original(xyz,cfg,footprint_tile_pose=(202.,1450.,-1.56))
+
+
+def test_relative_motion_uses_the_source_position_clock_without_mixing_physical_speed():
+    from edgenode_dynamic_tracking.ego_history import EgoHistory
+    from edgenode_dynamic_overtake.source_ego_speed import source_pose_velocity,apply_source_speed
+    history=EgoHistory()
+    for i in range(10):history.add(1_000_000_000+i*100_000_000,(0.,-.4*i,-math.pi/2),5.)
+    sample=source_pose_velocity(history,1_700_000_000)
+    assert sample['velocity_xy_mps']==pytest.approx([0.,-4.])
+    assert sample['source_bracket_ns']==[1_400_000_000,1_700_000_000]
+    value=dict(ready=True,source_stamp_ns=1_700_000_000,ego_source_pose=[(0.,-2.8,-math.pi/2),5.],tracks=[dict(velocity_xy_mps=[0.,-2.],usable=True)])
+    apply_source_speed(value,sample)
+    assert value['tracks'][0]['relative_velocity_xy_mps']==pytest.approx([0.,2.])
+    assert source_pose_velocity(history,2_100_000_000) is None

@@ -4,7 +4,7 @@ from edgenode_planning.lane_geometry import PolylineIndex,sample,arc,curvature_a
 from edgenode_planning.lattice_path import transition,center_suffix
 from edgenode_static20_experiment.entry_search import matched_approach_prefix
 
-APPROACH_M=4.0
+APPROACH_M=8.0
 
 class ManeuverInfeasible(ValueError):
     def __init__(self,reason,**context):

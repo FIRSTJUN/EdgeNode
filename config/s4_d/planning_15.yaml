@@ -11,7 +11,7 @@
     avoidance_acquisition_lateral_m: 0.15
     avoidance_avoid_speed_kmh: 15.0
     avoidance_boundary_dir: /workspace/local_data/kcity_hdmap
-    avoidance_command_delay_s: 0.1
+    avoidance_command_delay_s: 0.3
     avoidance_continuous_lane_follow: true
     avoidance_control_rate_hz: 30.0
     avoidance_cost_adjacent: 1.5

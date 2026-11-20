@@ -7,13 +7,14 @@ from .road_kinematics import RoadObstacleTracking
 from .view_tracker import ViewConsistentTracker
 from .provenance import implementation_sha256,manifest
 from .shared_view import SourcePairs
+from .source_ego_speed import source_pose_velocity,apply_source_speed
 from edgenode_planning.sensor_readiness import SensorReadiness,READY
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 import rclpy
 
 class TaggedPublisher:
-    def __init__(self,publisher,filter_provider,scene_provider,fusion_provider=None):self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider;self.fusion_provider=fusion_provider
+    def __init__(self,publisher,filter_provider,scene_provider,fusion_provider=None,ego_speed_provider=None):self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider;self.fusion_provider=fusion_provider;self.ego_speed_provider=ego_speed_provider
     def publish(self,message):
         value=json.loads(message.data);value['base_tracking_files']=value.get('files',{});value['files']=manifest();value.update(base_tracking_implementation_sha256=c_sha(),implementation_sha256=implementation_sha256(),mode='D_ANISOTROPIC_LANE_FOLLOWING_TRACKING',process_assumption=dict(longitudinal_acceleration_std_mps2=1.5,lateral_acceleration_std_mps2=.15,isotropic_when_unaligned=True,visible_face_hypothesis='EGO_VIEW_CONSISTENT_D_PRIOR'))
         for track in value['tracks']:
@@ -21,6 +22,7 @@ class TaggedPublisher:
             original=self.filter_provider().tracks.get(track['id'])
             track['source_footprints_raw']=original.observation.footprints if original is not None else []
             track['observed_axis_motion_evidence']=getattr(original,'axis_motion_evidence',None)
+        if self.ego_speed_provider is not None:apply_source_speed(value,self.ego_speed_provider(value.get('source_stamp_ns')))
         value['observation_scene']=self.scene_provider()
         if self.fusion_provider is not None:
             value['fixed_sensor_fusion']=self.fusion_provider()
@@ -51,7 +53,7 @@ class RoadTrackingNode(DynamicTrackingNode):
             self.paired_sources+=1
             return result
         self.tracker.update=update
-        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status)
+        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,lambda stamp:source_pose_velocity(self.ego,stamp))
         self.create_subscription(String,'/perception/roof_front_lidar_frame',self.roof_frame,1)
     def reset(self,request,response):
         self.source_pairs=SourcePairs();self.scene={}

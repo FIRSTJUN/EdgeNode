@@ -1,5 +1,6 @@
 /control_node:
   ros__parameters:
+    d_prediction_time_sec: 0.3
     d_lateral_command_mps2: 1.35
     d_speed_reserve_kmh: 1.0
     d_nominal_speed_kmh: 20.0

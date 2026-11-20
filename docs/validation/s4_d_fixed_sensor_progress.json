@@ -4,25 +4,26 @@
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
-  "current_rigid_transform_certificate": "config/s4_d/fixed_sensor_alignment_evidence_d37.json",
+  "current_rigid_transform_certificate": "config/s4_d/fixed_sensor_alignment_evidence_d45.json",
   "current_rigid_transform_scope": "UNCHANGED_REAR15_REAR28_PLUS_FRONT15_ONLY_NOT_ALL_RANGES_OR_DRIVING",
   "failed_point_metrics_preserved": {
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d39_fixed_start5_npc30_pass20",
+  "latest_actual_case": "d44_fixed_start5_npc30_pass20",
   "latest_actual_success": false,
-  "latest_actual_result": "ENTRY_THEN_PLANNING_PUBLICATION_GAP_SUPERVISOR_STOP_LATER_TRACKING_ERROR",
+  "latest_actual_result": "ENTRY_HOLD_RETURN_THEN_PLANNING_FRESHNESS_AND_REAR_AUXILIARY_STALE",
   "latest_actual_restored": true,
-  "latest_raw_cdr_audit": "d39_fixed_start5_npc30_pass20/raw-cdr-source-audit-d39-failure-r1.json",
-  "current_source": "D40",
-  "implementation_sha256": "b87ac8a5056fd0a712fc54c81bede660db0dd8ade4e5e4e64fe6ec7924193318",
-  "focused_tests": 46,
+  "latest_raw_cdr_audit": "d44_fixed_start5_npc30_pass20/raw-cdr-source-audit-d44-return-stall-r1.json",
+  "current_source": "D45",
+  "implementation_sha256": "98b47ed73ecced972f4e3cf7a7b0a13044baa4a872c11c23f061959f98eced5d",
+  "focused_tests": 54,
   "build_packages": 2,
   "full_selected_regression": {
     "passed": 667,
     "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d40-selected-regression-r1.xml",
-    "log": "/workspace/local_data/s4_d_fixed_sensor_20261120/d40-selected-regression-r1.log"
+    "log": "/workspace/local_data/s4_d_fixed_sensor_20261120/d40-selected-regression-r1.log",
+    "source": "D40_ONLY_NOT_D42"
   },
   "current_layout_qualified_overtakes": 0,
   "E_started": false,
@@ -33,5 +34,9 @@
     "D final independent audits and preservation completion commit",
     "E actual bus-stop-equivalent proof and completion commit",
     "F actual mixed-traffic full mission and completion commit"
-  ]
+  ],
+  "dense_actual_raw_equivalence_frames": 20,
+  "dense_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d44-dense-raw-detector-equivalence-r1.json",
+  "dense_rear_actual_raw_equivalence_frames": 20,
+  "dense_rear_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json"
 }

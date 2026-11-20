@@ -1,4 +1,9 @@
-import hashlib,json
+import hashlib,json,importlib.util
 from pathlib import Path
-def manifest():return {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(__file__).parent.glob('*.py'))}
+def manifest():
+    files={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(__file__).parent.glob('*.py'))}
+    source=Path(__file__).resolve().with_name('_radius_native.cpp');spec=importlib.util.find_spec('edgenode_dynamic_overtake._radius_native')
+    if source.exists():files['native_radius_source']=hashlib.sha256(source.read_bytes()).hexdigest()
+    if spec is not None and spec.origin:files['native_radius_binary']=hashlib.sha256(Path(spec.origin).read_bytes()).hexdigest()
+    return files
 def implementation_sha256():return hashlib.sha256(json.dumps(manifest(),sort_keys=True).encode()).hexdigest()

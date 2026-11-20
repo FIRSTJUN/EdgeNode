@@ -17,7 +17,7 @@ def runtime():
 def main():
     output=pathlib.Path(sys.argv[sys.argv.index('--output')+1]);assert not output.exists()
     from edgenode_dynamic_overtake.fixed_sensor_calibration import SNAPSHOT_SHA256
-    proof=json.loads(pathlib.Path('/workspace/config/s4_d/fixed_sensor_alignment_evidence_d37.json').read_text())
+    proof=json.loads(pathlib.Path('/workspace/config/s4_d/fixed_sensor_alignment_evidence_d45.json').read_text())
     assert proof['qualified'] and proof['sensor_snapshot_sha256']==SNAPSHOT_SHA256,'User-fixed sensor coordinate verification is required before any D driving'
     for filename,expected in proof['transform_files_sha256'].items():
         assert hashlib.sha256((pathlib.Path('/workspace')/filename).read_bytes()).hexdigest()==expected,'Fixed sensor transform changed since actual stationary calibration'
