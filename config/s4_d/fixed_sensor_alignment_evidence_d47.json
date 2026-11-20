@@ -1,0 +1,116 @@
+{
+  "scope": "UNCHANGED_D37_RIGID_EXTRINSICS_WITH_EXACT_D44_FRONT_AND_D45_REAR_RAW_DETECTOR_EQUIVALENCE_NOT_DRIVING_COMPLETION",
+  "qualified": true,
+  "sensor_snapshot_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+  "calibration_implementation_sha256": "5e0d8856ac293ace7d0f7fb1ac43cf058e8fd30fd634460f90780d7f55da4a76",
+  "transform_files_sha256": {
+    "config/s4_d/user_fixed_sensors_20261120.json": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+    "config/s4_d/perception_rear.yaml": "5b98f070cd8eb6d5cef18727cf3c5ea34614b8c9522c67b9b7c7b12707b1e4e7",
+    "config/s4_d/rear_sensing.yaml": "2beb409e3f65c65616b0759ecb5302ec2f0030d65a070ceb356331761d7e0b3b",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/fixed_sensor_calibration.py": "bef240c01487a5dd54b91ee342e17466b8ac2c52830609177a54e073c2dac947",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/rear_sensing.py": "179728c6a453d8209a6b3a78c6932785d48580dfafaac267b7d8e6f0301e8e0c",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/raw_cloud_transport.py": "d9c6bae62518ccb82fb06648968858379129c0adfcacc98b3d628dbbde5a595d",
+    "config/s4_d/perception_roof_front.yaml": "8f958025a384c22c0bdb7c73b3d144d9fcd78309e26dd4cb8aabe1ee34d433b2",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/roof_front_perception.py": "1e0b25de2148a10c764165c972273855c6af7263588537b775c4552a13c6163e",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/shared_view.py": "05ca504a4c9e35773d668005fe65ea96cca931d5ac22b43d371f39248f6c7798",
+    "ros2_ws/src/edgenode_perception/edgenode_perception/lidar_obstacle_node.py": "aab3fcb100791ff0fc12387dcffdc9ee8f2a312abd80b14302dd20cea7b003ba",
+    "ros2_ws/src/edgenode_perception/edgenode_perception/lidar_obstacles.py": "b9c7a4959396d6bb0ed097b9265ab0a669441c81098ff4cbff214a0c3a3a7d28",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/radius_components.py": "f1cfb10fe593f23894bbcc04555c71d4fcb071a10b61c92054fa1de7c47c73e2",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/_radius_native.cpp": "f1edadee8248bad1b05c492ac1a0f47c7f12440987b5e7dca6b8301a5d360e59",
+    "ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/_radius_native.cpython-310-x86_64-linux-gnu.so": "551b9e158908874c9451f64c26154abd5bcc87ad7df2a1c0bfd024f8fcbb2f24"
+  },
+  "evidence": [
+    {
+      "trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear15",
+      "summary_sha256": "6ee7569102fc47f812394b4da5df016bed7c1897312e6961dbce47169016d51c",
+      "audit_sha256": "5705f9597c4dc3044d7a2e7c72f3ba39f7fbcda831ca14c7286241fb4cd00e7f",
+      "continuity_sha256": "beb45762aa2f9b0b22a0ca36e6177632f8822101ff5b56c095ea1ba87bcdf85b",
+      "bag_files": [
+        {
+          "file": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear15/bag/bag_0.db3",
+          "sha256": "6fd86295225cb6a0767a5c49507c2d24690e2e7d49ffbeaed9e0d1c924cf00d9",
+          "bytes": 523767808
+        }
+      ],
+      "raw_main_sources": 101,
+      "raw_rear_sources": 96,
+      "shared_surface_p95_m": 0.0499021059981041,
+      "ego_relocation": false,
+      "sensor_mutation": false
+    },
+    {
+      "trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear28",
+      "summary_sha256": "5623308d34d893c88654530c62367b202aeeb1e4fa1de2455b4823711c71d911",
+      "audit_sha256": "9be40ba3edf797d42dc0896fca62d25661b7438a9f6f2081d38e93aea1a68ad5",
+      "continuity_sha256": "3653c44770582149691f39c9922c40f835a9675e27240c0e97548d623f997c0d",
+      "bag_files": [
+        {
+          "file": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d35_shared_npc_rear28/bag/bag_0.db3",
+          "sha256": "e72820c5de55d18427d0f1b5d5d2d67d0db0c6493c135a2e641449af87f330cf",
+          "bytes": 551960576
+        }
+      ],
+      "raw_main_sources": 102,
+      "raw_rear_sources": 89,
+      "shared_surface_p95_m": 0.14039083739186684,
+      "ego_relocation": false,
+      "sensor_mutation": false
+    },
+    {
+      "trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d37_shared_npc_front15",
+      "summary_sha256": "e59775b2791e0b121f300aa0d62779e84b7bb988bf9dc012e96a0f764518f4c4",
+      "audit_sha256": "1877edbf1807b2f308437a4b9c98126f201742bf31fecdf79faaf9049a53a06c",
+      "continuity_sha256": "51df4936446a20a1e317fabfc9e1fb01196f269785d3974b729589d762555a0c",
+      "bag_files": [
+        {
+          "file": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d37_shared_npc_front15/bag/bag_0.db3",
+          "sha256": "bcc07e5957ad6fa754021ba194d5f75500b4ad39b112ba3922ce2c226188e053",
+          "bytes": 503910400
+        }
+      ],
+      "raw_main_sources": 98,
+      "raw_rear_sources": 78,
+      "shared_surface_p95_m": 0.06499501984613291,
+      "ego_relocation": false,
+      "sensor_mutation": false
+    }
+  ],
+  "invalid_initial_metric_retained": "calibration_shared_npc_rear15/sensor-alignment-audit-fixed-r2.json compares different visible frontmost surfaces; shared raw3D surface is the actual registration observable",
+  "previous_certificate_preserved": "/workspace/config/s4_d/fixed_sensor_alignment_evidence_d45.json",
+  "previous_certificate_sha256": "a4322f08e7a617c01feff5cb91b8151f1b75b16140d158c2b85b17c27aeb63a5",
+  "transport_scope": "Exact original rear PointCloud2 CDR ingress split into D-only local reliable file references; physical sensor and transform unchanged",
+  "transform_reuse_basis": "All D35 transform dependencies are byte-identical; new frontend calls the unchanged completed Perception decoder/gravity/pose/XY transform with identical physical sensor offsets. Current FRONT15 adds independent common-surface evidence. No old proof was re-labelled as a new test.",
+  "failed_observation_metrics_preserved": [
+    {
+      "trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d37_shared_npc_front20",
+      "audit_sha256": "9d3622f8a160146463f60b95384e48666063fcc7f9db407f30d39a3e6ea5680b",
+      "qualified": false,
+      "all_main_point_to_point_p95_m": 0.21191210528750895,
+      "threshold_m": 0.15,
+      "note": "This view did not meet the all-main-point nearest-return metric. Preserve failure; do not claim all points or all ranges agree within0.15m. Sampling/visibility vs transform residual requires separate interpretation; actual body/tracking audits remain mandatory."
+    },
+    {
+      "trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/calibration_d37_shared_npc_front28",
+      "audit_sha256": "aec0d52ec50e16be4f4598362e312100ff7404dabde6ee9453667fdd4b739f89",
+      "qualified": false,
+      "all_main_point_to_point_p95_m": 0.26925514475681983,
+      "threshold_m": 0.15,
+      "note": "This view did not meet the all-main-point nearest-return metric. Preserve failure; do not claim all points or all ranges agree within0.15m. Sampling/visibility vs transform residual requires separate interpretation; actual body/tracking audits remain mandatory."
+    }
+  ],
+  "detector_equivalence": {
+    "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d44-dense-raw-detector-equivalence-r1.json",
+    "sha256": "904a1a1e03d288dce43f68540f8975119c01b814c231524afd13c36659877570",
+    "actual_original_cdr_frames": 20,
+    "all_original_points_counts_centres_tiled_bounds_exactly_equal": true,
+    "extrinsic_transforms_height_filters_and_source_clocks_unchanged": true
+  },
+  "rear_detector_equivalence": {
+    "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json",
+    "sha256": "929c8b6d9a526c39efee47dcef73240f3e28f05bfbedd0352b365be885ac424f",
+    "actual_original_cdr_frames": 20,
+    "all_original_points_counts_centres_tiled_bounds_exactly_equal": true,
+    "unchanged_rear_profile": true
+  },
+  "transport_queue_reuse_basis": "D_ONLY_INTERNAL_REFERENCE_KEEP_LAST1_INSTEAD_OF5_NO_POINT_FILTER_TRANSFORM_CLOCK_OR_DETECTOR_CHANGE"
+}

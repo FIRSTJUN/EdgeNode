@@ -25,7 +25,7 @@ class RoofFrontPerceptionNode(LidarObstacleNode):
         self.detector_runtime=self.create_publisher(String,'/dynamic_overtake/'+self.get_name()+'/detector_runtime',1)
         self.create_timer(1.,self.publish_detector_runtime)
         self.destroy_subscription(self.lidar_sub)
-        self.lidar_sub=self.create_subscription(String,'/dynamic_overtake/rear_raw_cloud',self.raw_reference,5)
+        self.lidar_sub=self.create_subscription(String,'/dynamic_overtake/rear_raw_cloud',self.raw_reference,1)
     def publish_detector_runtime(self):
         self.detector_runtime.publish(String(data=json.dumps(dict(node=self.get_name(),implementation_sha256=implementation_sha256(),
             backend=self.get_parameter('d_radius_component_backend').value,native_binary_sha256=manifest().get('native_radius_binary'),

@@ -14,18 +14,22 @@ from edgenode_static20_experiment.fair_schedule import run_with_gap
 from edgenode_planning.planning_node import PlanningNode
 from .deadline import should_defer,ValidationBudget
 from .planner import DynamicPlanner
+from .paired_scene import split_frame,health_matches_snapshot
 from .rear_sensing import decode_scene
 from .provenance import implementation_sha256,manifest
 
 class DynamicPlanningNode(Static20PlanningNode):
     def __init__(self):
         self._d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22)};self._d_deadline_deferrals=0;self._d_deadline_state={}
+        self._coherent_snapshot={};self._d_health_ns=0
         self.traffic={};self.rear={};self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
         super().__init__();old=self.avoidance_planner;old.close()
         self.declare_parameter('phase_d_lane_clearance_offsets_m',[0.,.2,.35,.5],ParameterDescriptor(read_only=True))
         self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value)
         self.d_input_group=MutuallyExclusiveCallbackGroup()
-        self.d_tracks_sub=self.create_subscription(String,'/dynamic_tracking/tracks',self.tracks,1)
+        self.destroy_subscription(self.sensor_status_sub)
+        self.sensor_status_sub=self.create_subscription(String,'/dynamic_overtake/tracked_main_frame',self.sensor_frame_callback,1)
+        self.d_tracks_sub=self.create_subscription(String,'/dynamic_overtake/tracking_health',self.tracks,1)
         self.d_rear_sub=self.create_subscription(String,'/dynamic_overtake/rear_scene',self.rear_scene,QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
         self.runtime_pub=self.create_publisher(String,'/planning/phase_d_runtime',1);self.create_timer(1.,self.runtime,callback_group=self.d_input_group)
     def plan(self):
@@ -59,11 +63,26 @@ class DynamicPlanningNode(Static20PlanningNode):
                 if sub is None:continue
                 with sub.handle:taken=sub.handle.take_message(sub.msg_type,sub.raw)
                 if taken is not None:self._d_drained+=1;callback(taken[0])
+    def sensor_frame_callback(self,msg):
+        try:
+            envelope=json.loads(msg.data);original,tracks=split_frame(envelope)
+        except (ValueError,TypeError,KeyError):
+            self.traffic={};self.stop_for_sensor('D_FRAME_TRACK_SNAPSHOT_INVALID');return
+        self._coherent_snapshot=tracks or {};self.traffic=self._coherent_snapshot
+        PlanningNode.sensor_frame_callback(self,String(data=json.dumps(original,separators=(',',':'))))
+        guard=getattr(self,'sensor_guard',None)
+        if tracks is None and original.get('status',{}).get('state','').startswith('READY') and (guard is None or not guard.reason(self.get_clock().now().nanoseconds)):
+            self.stop_for_sensor('D_FRAME_TRACK_SNAPSHOT_MISSING')
     def tracks(self,msg):
         with self._d_input_lock:
             try:
                 value=json.loads(msg.data)
-                if value.get('published_ns',0)>self.traffic.get('published_ns',0):self.traffic=value
+                if value.get('implementation_sha256')!=implementation_sha256():raise ValueError('D tracking implementation mismatch')
+                if value.get('published_ns',0)<=self._d_health_ns:return
+                self._d_health_ns=value['published_ns'];matched=self.sensor_guard.matched
+                if matched is not None and health_matches_snapshot(matched[0],self._coherent_snapshot,value):self.traffic=self._coherent_snapshot
+                elif not value.get('ready'):
+                    self.traffic=dict(self.traffic,ready=False,reason=value.get('reason','D_TRACKING_HEALTH_UNAVAILABLE'))
             except (ValueError,TypeError):self.traffic={}
     def rear_scene(self,msg):
         with self._d_input_lock:
@@ -87,7 +106,7 @@ class DynamicPlanningNode(Static20PlanningNode):
     def runtime(self):
         coverage=self.coverage();rear={k:v for k,v in coverage.items() if k not in ('rear_sensors','auxiliary_groups')}
         rear['sensors']=[{k:v for k,v in row.items() if k!='ray'}|dict(source_ns=row['ray'].source_ns) for row in coverage['rear_sensors']];rear['current_rear_footprints']=len(coverage['auxiliary_groups'])
-        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,deadline_state=self._d_deadline_state,tracking_source_ns=self.traffic.get('source_stamp_ns'),dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,actor_api_used=False))))
+        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,deadline_state=self._d_deadline_state,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,actor_api_used=False))))
 
 def main(args=None):
     import faulthandler,signal

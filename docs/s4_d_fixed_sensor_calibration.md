@@ -125,3 +125,14 @@ D45는 명시적 D Launch의 후방 Perception도 같은 D 고정 roof 어댑터
 실제 D44 복귀 구간의 후방 원본20프레임도 모든 군집 dataclass가 기존과 정확히 같았다. 오프라인 p50/p95 112.2/146.1ms→80.3/100.2ms, 근거 `d45-dense-rear-raw-detector-equivalence-r3.json`. 초기 r1/r2는 오프라인 PoseHistory가 장면 복원으로 지워져 충분한 주행 프레임을 평가하지 못해 실패했으며 기록을 남겼다. r3는 감독 정지까지의 실제 주행 구간만 읽고 원시 Ego/IMU와 짝지었다. [D45 좌표/검출 연결](../config/s4_d/fixed_sensor_alignment_evidence_d45.json)은 앞20·뒤20 원시 동등성과 변경 없는 강체 변환을 연결하며 실주행 완료 인증은 아니다.
 
 현재 D45 지문 `98b47ed73ecced972f4e3cf7a7b0a13044baa4a872c11c23f061959f98eced5d`, 집중검사54개·2패키지 빌드 통과. 동일 실제 배치를 준비 중이며 D 반복 추월·정적 실주행 회귀·최종 선정 회귀·완료 커밋이 남았다. 이 시점은 **미완료 체크포인트**, E/F 미착수다.
+
+
+D45 실제 시험은 NORMAL 추종 후 미완료였다. 진입 구간 후방 미증명과 이후 `BODY_COLLISION` 후보 탈락을 보존했다. D48 오프라인 source 대조35개 중 기존 서로 다른 시각의 입력19개에서 이동 조각 귀속이 없었고, 같은 source의 원시/추적을 사용하면35개 전부 귀속됐다. 이것은 원인 진단이며 새 주행 성공 증거가 아니다.
+
+D46부터 D의 `paired_scene.py`가 원래 전방 atomic 프레임과 해당 source 추적을 묶는다. Planning이 원래 status·points·digest·시각을 그대로 C guard로 검증한 뒤 같은 source의 추적을 사용한다. 다른 source/코드 지문은 거부하고 unknown 원시 조각은 계속 고정 충돌 점유다. 같은 데이터를 재전달해도 원래 receipt/source/producer 신선도는 갱신되지 않는다. D46 첫 시험은 실제 출발 전 속도0·목표0·제동0.8·센서READY의 `WAIT_FRESH_VALIDATION`으로 중단됐다. D47부터 명시적 시험 인수 `--stationary-startup-validation-seconds 3`에서만 최대3초의 이 정지 검증을 별도 표기하고 모든 원본 샘플·시각·감사 구간을 유지한다. 최초 움직임/양의 명령 이후, 센서 fault·latched reason·BLOCKED·충돌·BRAKING_DISTANCE·실제 주행 정지는 예외 없이 실패다. 일반 기본값은0이다. 실제 source 큐도 D 내부 원본 참조 KEEP_LAST5→1로 줄였고 물리 센서 주기/연결은 변경하지 않았다.
+
+D47의 전달 계층은 최신 원래 오류 상태 뒤에 과거 추적 묶음의 원래 상태 번호를 재발행해 `SENSOR_STATUS_REPLAY`를 발생시켰다. 출발 예외에서 이 오류를 허용하지 않았고 실패/복원했다. D48은 원래 producer 번호를 고쳐 쓰지 않고 오래되거나 중복된 atomic 상태만 보류한다. 최신 번호에 잘못된 source 시각이 오면 기존 C 검사로 그대로 전달해 검출한다. 출발 전 latched fault/blocked도 명시적으로 검사한다. D48은 주행 전 `/planning_node/get_parameters` 응답15초 초과로 실패·복원됐다. 당시 Planning CPU 약100%, source 수신과 센서READY는 유지됐다. 원시 후방 장면 반복 디코딩 측정은 약9~12ms였다.
+
+D49는 큰 전체 추적의 중복 구독을 없애고 `/dynamic_overtake/tracking_health`의 작은 상태로 오류/신선도를 전달한다. 전체 관측/추적은 같은 source atomic 묶음으로 유지한다. 상태 메시지로 이전 묶음을 복원할 때 source·tracker session·원래 장애물 digest가 모두 일치해야 하며 원래 시각은 변경하지 않는다. 모든 source/충돌/차체/경계/조향/횡가속도/제어 watchdog 제한을 유지한다. 지문 `3243bdbd5da48847b73d23623aac821deaac65554d4ce7404ee50b5314bd73d9`, 집중검사61개(D59+출발 분류2)·2패키지 빌드 통과. 새 배치의 완결 추월은 아직0개이며 동일 실제 배치를 준비한다. D/E/F는 완료가 아니다.
+
+종료된 D 프로토타입 성공 bag도 `--include-closed-d-success`를 명시하면 전체 원본 SHA 왕복 일치 후 압축 보존할 수 있다. 이때 원래 summary success/verification을 영수증에 유지하고 원래 판정·코드·해석을 변경하지 않는다. v61/A/B/C 완료 결과 루트는 이 도구의 허용 범위 밖이다. 기존 D27·D28 low15의 종료 bag을 이 방식으로 보존했고 이전 장착/기준의 성공으로만 취급한다. 원본 SQLite가 필요한 감사는 영수증 명령으로 새 디렉터리에 완전 복원해야 한다.

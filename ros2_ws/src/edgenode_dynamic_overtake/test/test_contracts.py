@@ -747,3 +747,82 @@ def test_relative_motion_uses_the_source_position_clock_without_mixing_physical_
     apply_source_speed(value,sample)
     assert value['tracks'][0]['relative_velocity_xy_mps']==pytest.approx([0.,2.])
     assert source_pose_velocity(history,2_100_000_000) is None
+
+
+def test_coherent_frame_preserves_every_original_point_digest_and_clock_and_rejects_other_source():
+    import json
+    from copy import deepcopy
+    from edgenode_dynamic_overtake.paired_scene import pair_frame,split_frame
+    from edgenode_dynamic_overtake.provenance import implementation_sha256
+    from edgenode_planning.sensor_readiness import SensorReadiness,footprint_digest
+    ns=1_000_000_000;points=[[float(i),float(i%2)] for i in range(8)]
+    status=dict(schema_version=1,clock='ros',session_id='a'*32,status_seq=1,frame_seq=1,fault_seq=0,state='READY_OBSTACLES',source_stamp_ns=ns,frame_received_ns=ns,published_ns=ns,cluster_count=1,obstacle_digest=footprint_digest('map',ns,points),fault_history=[])
+    original=dict(schema_version=1,frame_id='map',status=status,points=points,objects=[dict(footprint_indices=[0])])
+    saved=deepcopy(original);tracks=dict(implementation_sha256=implementation_sha256(),source_stamp_ns=ns,published_ns=ns+50_000_000,ready=True,tracks=[])
+    paired=pair_frame(original,tracks);frame,selected=split_frame(json.loads(json.dumps(paired)))
+    assert original==saved and frame==original and selected==tracks
+    guard=SensorReadiness(steady_time_ns=lambda:ns)
+    assert not guard.frame(json.dumps(frame),ns)
+    before=guard.matched[2:]
+    tracks['published_ns']=ns+700_000_000
+    repeated,_=split_frame(pair_frame(original,tracks));guard.frame(json.dumps(repeated),ns+700_000_000)
+    assert guard.matched[2:]==before and guard.reason(ns+700_000_000)
+    with pytest.raises(ValueError,match='SOURCE_MISMATCH'):pair_frame(original,dict(tracks,source_stamp_ns=ns+1))
+    with pytest.raises(ValueError,match='IMPLEMENTATION_MISMATCH'):split_frame(dict(original,d_tracking_snapshot=dict(tracks,implementation_sha256='bad')))
+
+
+def test_coherent_planning_callback_cannot_use_ready_footprints_without_the_tracking_transaction(monkeypatch):
+    import json
+    from std_msgs.msg import String
+    from edgenode_planning.planning_node import PlanningNode
+    from edgenode_dynamic_overtake.node import DynamicPlanningNode
+    from edgenode_dynamic_overtake.paired_scene import pair_frame
+    from edgenode_dynamic_overtake.provenance import implementation_sha256
+    forwarded=[];stops=[];node=SimpleNamespace(traffic={})
+    node.stop_for_sensor=stops.append
+    monkeypatch.setattr(PlanningNode,'sensor_frame_callback',lambda self,msg:forwarded.append(json.loads(msg.data)))
+    original=dict(status=dict(source_stamp_ns=123,state='READY_EMPTY'),points=[],frame_id='map')
+    DynamicPlanningNode.sensor_frame_callback(node,String(data=json.dumps(original)))
+    assert stops==['D_FRAME_TRACK_SNAPSHOT_MISSING'] and node.traffic=={}
+    tracks=dict(source_stamp_ns=123,implementation_sha256=implementation_sha256(),ready=True,tracks=[])
+    DynamicPlanningNode.sensor_frame_callback(node,String(data=json.dumps(pair_frame(original,tracks))))
+    assert node.traffic==tracks and forwarded[-1]==original
+
+
+def test_atomic_producer_withholds_old_and_duplicate_status_without_rewriting_source_or_hiding_new_source_fault():
+    import json
+    from std_msgs.msg import String
+    from edgenode_dynamic_overtake.paired_scene import OrderedAtomicPublisher
+    emitted=[];publisher=OrderedAtomicPublisher(SimpleNamespace(publish=lambda m:emitted.append(json.loads(m.data))))
+    def message(sequence,source):return String(data=json.dumps(dict(status=dict(session_id='a'*32,status_seq=sequence,source_stamp_ns=source))))
+    assert publisher.publish(message(10,1000))
+    assert not publisher.publish(message(9,900)) and not publisher.publish(message(10,1000))
+    assert publisher.publish(message(11,1100))
+    # An actually newer producer status with a bad source clock must reach
+    # the unchanged C guard, which owns source replay detection.
+    assert publisher.publish(message(12,800))
+    assert [x['status']['status_seq'] for x in emitted]==[10,11,12]
+    assert emitted[-1]['status']['source_stamp_ns']==800 and publisher.withheld==2
+
+
+def test_tracking_metadata_can_update_only_the_exact_current_raw_footprint_source():
+    from edgenode_dynamic_overtake.paired_scene import tracks_match_original_status
+    from edgenode_dynamic_overtake.provenance import implementation_sha256
+    from edgenode_planning.sensor_readiness import footprint_digest
+    points=[[1.,2.],[3.,4.]];status=dict(source_stamp_ns=123,obstacle_digest=footprint_digest('map',123,points))
+    tracks=dict(source_stamp_ns=123,implementation_sha256=implementation_sha256(),observation_scene=dict(source_ns=123,points=points+[[5.,6.]],supplemental_start_index=2))
+    assert tracks_match_original_status(status,tracks)
+    assert not tracks_match_original_status(dict(status,source_stamp_ns=124),tracks)
+    tracks['observation_scene']['points'][0]=[1.01,2.]
+    assert not tracks_match_original_status(status,tracks)
+
+
+def test_light_health_cannot_replace_geometry_source_or_tracker_session_or_renew_raw_clock():
+    from edgenode_dynamic_overtake.paired_scene import health_matches_snapshot
+    status=dict(source_stamp_ns=123,obstacle_digest='abc')
+    snapshot=dict(source_stamp_ns=123,tracker_session_id='session',ready=True,published_ns=150)
+    health=dict(source_stamp_ns=123,tracker_session_id='session',ready=True,published_ns=999,main_observation_digest='abc')
+    assert health_matches_snapshot(status,snapshot,health)
+    assert snapshot['source_stamp_ns']==123 and snapshot['published_ns']==150
+    for changes in (dict(source_stamp_ns=124),dict(tracker_session_id='new'),dict(main_observation_digest='wrong'),dict(ready=False)):
+        assert not health_matches_snapshot(status,snapshot,dict(health,**changes))

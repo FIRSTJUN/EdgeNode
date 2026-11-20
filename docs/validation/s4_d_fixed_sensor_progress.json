@@ -4,20 +4,20 @@
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
-  "current_rigid_transform_certificate": "config/s4_d/fixed_sensor_alignment_evidence_d45.json",
+  "current_rigid_transform_certificate": "config/s4_d/fixed_sensor_alignment_evidence_d47.json",
   "current_rigid_transform_scope": "UNCHANGED_REAR15_REAR28_PLUS_FRONT15_ONLY_NOT_ALL_RANGES_OR_DRIVING",
   "failed_point_metrics_preserved": {
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d44_fixed_start5_npc30_pass20",
+  "latest_actual_case": "d48_fixed_start5_npc30_pass20",
   "latest_actual_success": false,
-  "latest_actual_result": "ENTRY_HOLD_RETURN_THEN_PLANNING_FRESHNESS_AND_REAR_AUXILIARY_STALE",
+  "latest_actual_result": "PREFLIGHT_GET_PARAMETERS_SERVICE_ACK_TIMEOUT_NO_DRIVING",
   "latest_actual_restored": true,
   "latest_raw_cdr_audit": "d44_fixed_start5_npc30_pass20/raw-cdr-source-audit-d44-return-stall-r1.json",
-  "current_source": "D45",
-  "implementation_sha256": "98b47ed73ecced972f4e3cf7a7b0a13044baa4a872c11c23f061959f98eced5d",
-  "focused_tests": 54,
+  "current_source": "D49",
+  "implementation_sha256": "3243bdbd5da48847b73d23623aac821deaac65554d4ce7404ee50b5314bd73d9",
+  "focused_tests": 61,
   "build_packages": 2,
   "full_selected_regression": {
     "passed": 667,
@@ -38,5 +38,7 @@
   "dense_actual_raw_equivalence_frames": 20,
   "dense_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d44-dense-raw-detector-equivalence-r1.json",
   "dense_rear_actual_raw_equivalence_frames": 20,
-  "dense_rear_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json"
+  "dense_rear_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json",
+  "latest_raw_cdr_audit_scope": "LAST_DRIVING_D44_ONLY_D48_DID_NOT_RECORD_A_DRIVE",
+  "exact_source_ownership_diagnostic": "/workspace/local_data/s4_d_fixed_sensor_20261120/d48-d45-exact-source-ownership-diagnostic-r1.json"
 }

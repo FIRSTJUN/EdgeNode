@@ -24,6 +24,7 @@ import yaml
 from pyproj import Proj,Transformer
 from edgenode_localization.map_heading import grid_convergence
 from s4_async_jsonl import JsonlWriter
+from s4_d_startup_validation import stationary_startup_validation
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -38,6 +39,7 @@ p.add_argument('--alternate-goal-node',help='Temporary directed MGeo route from 
 p.add_argument('--tracking-only-seconds',type=float,help='Keep Ego disarmed while measuring a moving temporary NPC')
 p.add_argument('--actor-motion-kmh',type=float,default=0.)
 p.add_argument('--tracking-ego-drive',action='store_true')
+p.add_argument('--stationary-startup-validation-seconds',type=float,default=0.,help='At most3s of sensor-ready validation before any departure; all samples remain recorded')
 p.add_argument('--stationary-npc',action='store_true')
 p.add_argument('--additional-motion-kmh',action='append',type=float,default=[])
 p.add_argument('--occlusion-at-s',type=float)
@@ -53,6 +55,7 @@ p.add_argument('--normal-speed-floor-kmh',type=float,default=18.,help='Post-retu
 p.add_argument('--prepare-before-spawn',action='store_true',
  help='Record the ready native candidate bank at the start pose before placing the obstacle')
 a=p.parse_args()
+if not 0.<=a.stationary_startup_validation_seconds<=3. or a.stationary_startup_validation_seconds and not a.tracking_ego_drive:p.error('stationary startup validation is only for driving trials, at most3s')
 if not a.tracking_only_seconds:p.error('D runner requires --tracking-only-seconds')
 if not math.isfinite(a.normal_resume_seconds) or a.normal_resume_seconds<1. or not math.isfinite(a.normal_speed_floor_kmh) or a.normal_speed_floor_kmh<=0:p.error('positive normal speed floor and at least one second NORMAL hold required')
 if len(a.additional_motion_kmh)!=len(a.additional_obstacle):p.error('one speed per additional NPC required')
@@ -200,7 +203,7 @@ rclpy.init(signal_handler_options=SignalHandlerOptions.NO);n=Recorder();summary=
 def start_bag():
  global bag,bag_log,ray_archive,ray_archive_log
  if a.record_bag:
-  topics=['/dynamic_overtake/rear_lidar_obstacle_node/detector_runtime','/dynamic_overtake/roof_front_lidar_obstacle_node/detector_runtime','/perception/rear_lidar_diagnostics','/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
+  topics=['/dynamic_overtake/tracking_health','/dynamic_overtake/tracked_main_frame','/dynamic_overtake/rear_lidar_obstacle_node/detector_runtime','/dynamic_overtake/roof_front_lidar_obstacle_node/detector_runtime','/perception/rear_lidar_diagnostics','/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
    '/control/lookahead_distance','/collision_data','/lidar/points','/Imu','/gps',
    '/perception/lidar_obstacle_count','/perception/lidar_obstacle_centers',
    '/perception/lidar_diagnostics','/perception/lidar_status','/perception/lidar_frame','/planning/obstacles',
@@ -373,6 +376,9 @@ try:
   summary['normal_merge_corrections']=expected_route['normal_merge_corrections']
   summary['normal_center_corrections']=expected_route.get('normal_center_corrections',[])
  assert n.paths['global_path']==expected_route['points'],'runtime path must match exact saved mission suffix or independently recomputed surveyed merge'
+ if not a.expect_safe_stop:
+  assert not n.values['/planning/s4_sensor_state'].get('latched_reason'),'preflight contains a latched safety fault'
+  assert not n.values['/planning/avoidance_debug'].get('blocked'),'preflight avoidance is blocked'
  summary['preflight']=n.snapshot();summary['parameters_trial']=n.parameters()
  if new_actor is not None:summary['obstacle_state']=call('actor.Actor','GetActorState',new_actor)
  (a.output/'preflight.json').write_text(json.dumps(summary,indent=2))
@@ -398,7 +404,7 @@ try:
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
  phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;goal_hold_since=None;safe_stop_since=None
  n.set_parameters_remote({'enable_drive':bool(a.tracking_ego_drive)})
- duration=a.tracking_only_seconds;moving_match_sources=set();occluder=None;occlusion_done=False;ego_driving_samples=0
+ duration=a.tracking_only_seconds;departure_observed=False;moving_match_sources=set();occluder=None;occlusion_done=False;ego_driving_samples=0
  n._collision_seen=False
  while time.monotonic()-started<duration:
   n.spin(.05);n.admit_latest_supervision();row=n.record(started);rows.append(row);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
@@ -457,7 +463,11 @@ try:
    if not a.tracking_ego_drive and (v['/ego_vehicle_status']['speed_kmh']>=.2 or v['/ctrl_cmd']['accel']!=0. or v['/ctrl_cmd']['brake']<.6):
     raise RuntimeError('tracking-only Ego must remain disarmed and physically stopped')
    if a.tracking_ego_drive:
-    if v.get('/planning/fsm_state')=='EMERGENCY_STOP':raise RuntimeError('D trial reached an emergency stop')
+    departure_observed=departure_observed or v['/ego_vehicle_status']['speed_kmh']>.15 or v.get('/planning/target_speed',0.)>0. or v['/ctrl_cmd']['accel']>0.
+    if v.get('/planning/fsm_state')=='EMERGENCY_STOP':
+     if not stationary_startup_validation(v,row['t'],a.stationary_startup_validation_seconds,departure_observed):raise RuntimeError('D trial reached an emergency stop')
+     row['stationary_startup_validation']=True
+     summary.setdefault('stationary_startup_validation_samples',[]).append(dict(t_s=row['t'],ego_speed_kmh=v['/ego_vehicle_status']['speed_kmh'],target_speed_kmh=v['/planning/target_speed'],command=dict(v['/ctrl_cmd']),sensor=dict(sensor),fsm=v['/planning/fsm_state']))
     if v['/ego_vehicle_status']['speed_kmh']>=3.:ego_driving_samples+=1
    clock_begin=n.get_clock().now().nanoseconds
    inventory_now=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
