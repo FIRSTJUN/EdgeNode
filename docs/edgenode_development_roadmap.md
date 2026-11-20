@@ -1,6 +1,6 @@
 # 2026-11-20 단계별 현재 진행
 
-D는 **미완료**, E/F는 미착수다. 고정 센서에서 D61의 완결 추월·복귀·NORMAL3.008초 1회를 보존한다. 이후 반복의 복귀 여유/상대속도 실패, D62 Planning SIGSEGV, D63 MORAI pooled actor ID 불일치를 각각 분리했다. 현재 D63 지문 `11906a9f7a1d784a70e5865b9a971c1fcef4613d037052c95ec9127c25eaafcb`은 공유 geometry 직렬 검사와 취소 후 native 추종 우선 발행을 사용하며 집중99검사·2패키지 빌드를 통과했다. 현재 지문의 실제 반복 및 정적 회귀·최종 선정 검사·완료 커밋은 남아 있다. [상세 기록](s4_d_fixed_sensor_calibration.md), [기계 판독 근거](validation/s4_d_fixed_sensor_progress.json), `local_data/s4_d_fixed_sensor_20261120/`를 따른다. HEAD `1abb135`는 미완료 보존 체크포인트다.
+D는 **미완료**, E/F 미착수다. 고정 센서에서 D61의 완결 추월·복귀·NORMAL3.008초 1회를 보존한다. 현재 D65는 D 전용 부분 축 추정과 첫 표면 정합을 보완했고,97개 D 검사·선정735개·2패키지 빌드를 통과했다. 같은 실패 배치의 실제 재시험과 같은 최종 지문의 반복/기대 추종/정적 실주행 회귀가 진행 중이며 완료 커밋 전에는 다음 단계로 넘어가지 않는다. [원인·수정·실제 기록](s4_d_fixed_sensor_calibration.md), [기계 판독 근거](validation/s4_d_fixed_sensor_progress.json), `local_data/s4_d_fixed_sensor_20261120/`를 따른다. `0456834`는 미완료 보존 체크포인트다.
 
 v61 `29eef7e`, A `fc81ffb`, B `000045f`를 보존했다. C도 정의한 실제 MORAI 추적7시험·621개 회귀·2패키지 빌드를 통과했다. C 지문은 `6aa36ba2836584ea398c7fa056bca06c8785d94c9d179af6ea35be654957718d`이며 완료 SHA는 C 보존 묶음 `commit-receipt.json`에 기록한다. C 완료 커밋은 `0d5437697b1e906b840ce4b3ec54e34816b270fd`이다. 현재 D 직선도로 동적 추월을 별도 모듈·설정으로 개발하고 있으며 E/F는 아직 시작하지 않았다. 아직 검증하지 않은 동적 추월·혼합 교통을 완료로 표시하지 않는다.
 

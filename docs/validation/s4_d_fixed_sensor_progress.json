@@ -1,6 +1,6 @@
 {
   "status": "D_INCOMPLETE_E_F_NOT_STARTED",
-  "checkpoint": "1abb135c2ef0c28dbdcf8e02b02183285384d65f",
+  "checkpoint": "0456834505c852f58579be105ade55e055c86dae",
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
@@ -10,21 +10,21 @@
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d63_fixed_start3p634_npc27p242_k5_pass20_r3",
+  "latest_actual_case": "d64_fixed_start5_npc21p5_k5_pass20_r2",
   "latest_actual_success": false,
-  "latest_actual_result": "RETURN_CONSERVATIVE_GAP_5_1377_BELOW_UNCHANGED_8M_STOP_ALL_SIX_SAFETY_ZERO",
+  "latest_actual_result": "INITIAL_DUPLICATE_ID_RETAINED_UNKNOWN_SOLID_FALSE_CAP0_NORMAL_ONLY_ALL6ZERO_RESTORED",
   "latest_actual_restored": true,
   "latest_raw_cdr_audit": "d63_fixed_start3p634_npc27p242_k5_pass20_r3/raw-cdr-source-audit-d63-k5-failure-r1.json",
-  "current_source": "D63_DYNAMIC_PROTOTYPE_DISTINCT_FROM_STATIC_V61",
-  "implementation_sha256": "11906a9f7a1d784a70e5865b9a971c1fcef4613d037052c95ec9127c25eaafcb",
-  "focused_tests": 99,
+  "current_source": "D65_INITIAL_MEASURED_BODY_SURFACES_NOT_STATIC_V61",
+  "implementation_sha256": "76345e798423ff88084a47089b540c6d98f00a0084885716c5b83b576935b433",
+  "focused_tests": 97,
   "build_packages": 2,
   "full_selected_regression": {
-    "passed": 728,
-    "xml": "local_data/s4_d_fixed_sensor_20261120/d63-selected-regression-r1.xml",
-    "log": "local_data/s4_d_fixed_sensor_20261120/d63-selected-regression-r1.log",
-    "source": "D63_CURRENT",
-    "implementation_sha256": "11906a9f7a1d784a70e5865b9a971c1fcef4613d037052c95ec9127c25eaafcb"
+    "passed": 735,
+    "xml": "local_data/s4_d_fixed_sensor_20261120/d65-selected-regression-r1.xml",
+    "log": "local_data/s4_d_fixed_sensor_20261120/d65-selected-regression-r1.log",
+    "source": "D65_CURRENT",
+    "implementation_sha256": "76345e798423ff88084a47089b540c6d98f00a0084885716c5b83b576935b433"
   },
   "current_layout_qualified_overtakes": 1,
   "E_started": false,
@@ -42,7 +42,7 @@
   "dense_rear_actual_raw_equivalence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d45-dense-rear-raw-detector-equivalence-r3.json",
   "latest_raw_cdr_audit_scope": "D63_FAILED_RETURN_EXACT_ORIGINAL_SOURCE_PRESERVATION",
   "exact_source_ownership_diagnostic": "/workspace/local_data/s4_d_fixed_sensor_20261120/d48-d45-exact-source-ownership-diagnostic-r1.json",
-  "focused_tests_xml": "local_data/s4_d_fixed_sensor_20261120/d63-serial-geometry-follow-credit-tests-r1.xml",
+  "focused_tests_xml": "local_data/s4_d_fixed_sensor_20261120/d65-initial-face-tests-r1.xml",
   "build_log": "local_data/s4_d_fixed_sensor_20261120/d61-build-r2.log",
   "pending_actual_case": "d61_seed2026112062_01",
   "stationary_delivery_evidence": "d57-coordinated-passive-r1/summary.json",
@@ -77,5 +77,14 @@
     "absolute_speed_p95_mps": 0.4334209841700692,
     "dominant_id_fraction": 1.0,
     "source_ready_fraction": 1.0
-  }
+  },
+  "d64_actual_tracking": {
+    "success": true,
+    "position_p95_m": 0.39396295853323526,
+    "relative_velocity_p95_mps": 0.4375401054387584,
+    "absolute_speed_p95_mps": 0.36665150112071415,
+    "dominant_id_fraction": 1.0
+  },
+  "latest_all_six_zero": true,
+  "pending_actual_trial": "d65_fixed_start5_npc21p5_k5_pass20_r2"
 }

@@ -1,8 +1,10 @@
-"""D-owned motion model: observed axes and violated support bounds only.
+"""D-owned motion model: directly observed position axes only.
 
 A partial interval containing the predicted centre never pulls its mean toward
 the interval midpoint. D37 actual paired-sensor data exposed that bias. Hidden
 axes remain uncertain until directly supported by the fixed HDL64 view.
+Support intervals constrain association but are not noisy point measurements.
+Repeated clipping to an interval edge must not invent precise motion evidence.
 """
 import math
 import numpy as np
@@ -18,6 +20,12 @@ def measurement(observation,state):
         predicted=float(np.asarray(axis)@state[:2])
         if predicted<low or predicted>high:rows.append((*axis,0.,0.));values.append(max(low,min(high,predicted)))
     return np.asarray(rows,dtype=float).reshape((-1,4)),np.asarray(values,dtype=float)
+
+def point_measurement(observation,state):
+    axes=getattr(observation,'point_axes',None)
+    if axes is None:return measurement(observation,state)
+    return (np.asarray([(*axis,0.,0.) for axis in axes],dtype=float).reshape((-1,4)),
+            np.asarray([float(np.asarray(axis)@np.asarray(observation.center_xy)) for axis in axes]))
 
 class RoadObstacleTracking:
     def __init__(self,measurement_std_m=.3,acceleration_std_mps2=1.5,max_missed_s=1.2,*,lateral_std_mps2=.15,heading_provider=None):
@@ -81,7 +89,9 @@ class RoadObstacleTracking:
         cost=np.full((len(tracks),len(observations)),1e9);systems={}
         for i,t in enumerate(tracks):
             for j,o in enumerate(observations):
-                if getattr(o,'point_axes',None) is not None and np.linalg.norm(np.asarray(o.center_xy)-t.state[:2])>3.:continue
+                # The unchanged covariance gate also covers an initially
+                # unobserved position axis. A fixed 3m mean-distance gate
+                # contradicts that uncertainty when a face becomes visible.
                 H,z=measurement(o,t.state);systems[i,j]=(H,z)
                 if len(z):
                     R=np.eye(len(z))*self.measurement_var;S=H@t.covariance@H.T+R;delta=z-H@t.state;distance=float(delta@np.linalg.inv(S)@delta)
@@ -91,7 +101,7 @@ class RoadObstacleTracking:
         if cost.size:
             for i,j in zip(*linear_sum_assignment(cost)):
                 if cost[i,j]>=1e9:continue
-                t=tracks[i];o=observations[j];H,z=systems[i,j]
+                t=tracks[i];o=observations[j];H,z=point_measurement(o,t.state)
                 if len(z):
                     R=np.eye(len(z))*self.measurement_var;K=t.covariance@H.T@np.linalg.inv(H@t.covariance@H.T+R)
                     t.state=t.state+K@(z-H@t.state)

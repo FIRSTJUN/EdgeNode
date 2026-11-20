@@ -48,7 +48,11 @@ def vehicle_observation(observation,ego,matcher,**kwargs):
         views=[float(p@axis) for p in eyes] if eyes is not None else [-math.inf,math.inf]
         # A long side patch does not measure the car's front/rear face.
         # Only a thin patch normal to this axis supports a visible-face point.
-        thin=span<=.5*size and span<=spans[1-i]
+        # Full transverse support also identifies an end-facing patch. A
+        # 1.8m rear patch must not switch by half a car length just because
+        # its longitudinal span becomes centimetres wider than its width.
+        transverse_size=fitted.model_width_m if i==0 else fitted.model_length_m
+        thin=span<=.5*size and (span<=spans[1-i] or spans[1-i]>=.8*transverse_size)
         if span>=.8*size:chosen=(lo+hi)/2;kind='FULL_SPAN_MIDPOINT';points.append(tuple(axis))
         elif thin and max(views)<lo-.25:chosen=lo+size/2;kind='LOW_VISIBLE_FACE';points.append(tuple(axis))
         elif thin and min(views)>hi+.25:chosen=hi-size/2;kind='HIGH_VISIBLE_FACE';points.append(tuple(axis))

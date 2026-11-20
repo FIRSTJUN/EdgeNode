@@ -62,5 +62,6 @@ class SceneMemory:
             if all(math.cos(pose[2])*(x-pose[0])+math.sin(pose[2])*(y-pose[1])<-rear-.5 for x,y in corners) and all(index.project(p)<ego-rear-.5 for p in corners):del self.vehicles[name]
         shapes=[t['shape'] for t in self.static.tracks]+[v['shape'] for v in self.vehicles.values()]+[Polygon(inflate(p,padding)) for p in observed]
         shapes=[part for shape in shapes for part in collision_parts(shape)];self.tree=STRtree(shapes);self.geometry=GeometryCollection(shapes)
-        self.debug=dict(static=self.static.debug,tracked_vehicle_solids=len(self.vehicles),current_raw_solids=len(observed),source_owned_partition=True,missing_vehicle_is_not_free_space=True)
+        self.debug=dict(static=self.static.debug,tracked_vehicle_solids=len(self.vehicles),current_raw_solids=len(observed),source_owned_partition=True,missing_vehicle_is_not_free_space=True,
+            retained_vehicle_evidence=[dict(tracker_session_id=name[0],track_id=name[1],observed_ns=record['observed_ns'],motion=record['motion'],bounds=record['shape'].bounds) for name,record in self.vehicles.items()])
         return self.geometry

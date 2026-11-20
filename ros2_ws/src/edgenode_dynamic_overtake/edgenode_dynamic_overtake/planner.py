@@ -351,6 +351,7 @@ class DynamicPlanner(Static20Planner):
         window=control_local_path(path,pose,max(20.,kwargs['speed_kmh']/3.6*3.))
         mark=time.perf_counter();timing={};self.dynamic_debug['live_validation_timing_ms']=timing
         retained=self.normal_guard.plan(window,groups,pose,**kwargs)
+        self.dynamic_debug['retained_normal_safety']=retained.get('phase_a_normal_safety',{})
         timing['retained_normal_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         if retained['blocked']:return self.stop('D_RETAINED_'+retained['reason'])
         reason=self._path_safety(window,raw,kwargs['speed_kmh'],native_reference=True)

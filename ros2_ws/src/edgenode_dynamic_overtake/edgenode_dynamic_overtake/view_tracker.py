@@ -57,7 +57,17 @@ class ViewConsistentTracker(TrafficTracker):
                                 self.stationary.pop(owner,None);model['stationary_hypothesis_rejected']=True
                     # Multiple disconnected surfaces associated to one prior
                     # vehicle are one measurement, not two persistent IDs.
+                    # Two fully measured centres of one bounded passenger
+                    # body must not create duplicate IDs in the first frame,
+                    # before either surface has a prior owner. Unobserved
+                    # midpoint hypotheses cannot authorize this merge.
+                    initial_matches=[i for i,old in enumerate(observations)
+                        if owner is None and owner_ids[i] is None
+                        and len(getattr(old,'point_axes',()))==2 and len(getattr(fitted,'point_axes',()))==2
+                        and np.linalg.norm(np.asarray(old.center_xy)-np.asarray(fitted.center_xy))<=.75
+                        and joint_surface_support(old,fitted,self.matcher,self.length_prior,self.width_prior)]
                     merge=next((i for i,old in enumerate(observations) if owner is not None and owner_ids[i]==owner and joint_surface_support(old,fitted,self.matcher,self.length_prior,self.width_prior)),None)
+                    if merge is None and len(initial_matches)==1:merge=initial_matches[0]
                     if merge is None:observations.append(fitted);owner_ids.append(owner)
                     else:
                         old=observations[merge];n=len(old.footprints);m=len(fitted.footprints)
