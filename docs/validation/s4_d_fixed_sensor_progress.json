@@ -1,6 +1,6 @@
 {
-  "status": "D_INCOMPLETE_WAIT_HOST_STANDARD_SUDO_RECEIVE_CEILING_E_F_NOT_STARTED",
-  "checkpoint": "08bec22",
+  "status": "D79_INCOMPLETE_STATIONARY_FAILED_MINIMAL_ORIGINAL_RECEPTION_DIAGNOSTIC",
+  "checkpoint": "717ac766b1ad27b8b73c601aded91061fbb42c19",
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
@@ -10,23 +10,22 @@
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d77_fixed_start5_npc25_k5_pass20_r2",
+  "latest_actual_case": "d78_8m_fixed_start5_npc25_k5_pass20_r1",
   "latest_actual_success": false,
-  "latest_actual_result": "NORMAL_ONLY3_45S_SENSOR_SOURCE_STALE_0_617565546_OTHER5ZERO_RESTORED",
+  "latest_actual_result": "PREARM_FAILED_NO_DEPARTURE_SOURCE_STALE_0_61937408_RESTORED",
   "latest_actual_restored": true,
   "latest_raw_cdr_audit": "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/raw-cdr-source-audit-d77-campaign-r2.json",
-  "current_source": "D78_BOUNDED_TWO_EPOCH_THREE_VIEW_PIPELINE_WITH_D77_DIVERSE_ORIGINAL_TRANSPORT",
-  "implementation_sha256": "505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839",
-  "focused_tests": 135,
+  "current_source": "D79_OPT_IN_SERIALIZED_ORIGINAL_DRAIN_UNCHANGED_CALIBRATED_DETECTORS",
+  "implementation_sha256": "0b07ddf175fc6550db55bd8ea984901a9ea335ccecaff007a3a972b6e1ba4c88",
+  "focused_tests": 140,
   "build_packages": 2,
   "full_selected_regression": {
-    "passed": 780,
+    "passed": 785,
     "failures": 0,
     "errors": 0,
-    "seconds": 216.569,
-    "scope": "CURRENT_D78_INSTALLED_SOURCE_5050_INCLUDING_BOUNDED_PIPELINE_ROLE_PROFILE_AND_INDEPENDENT_IDENTITY_AUDIT",
-    "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-selected-regression-r1.xml",
-    "command": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-selected-regression-command-r1.json"
+    "seconds": 156.48,
+    "scope": "FROZEN_D79_EXPLICIT_SERIALIZED_DRAIN",
+    "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d79-selected-regression-r1.xml"
   },
   "current_layout_qualified_overtakes": 1,
   "E_started": false,
@@ -127,9 +126,13 @@
   "final_live_receipt": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-final-disabled-live-state-r1.json",
   "current_disabled": true,
   "current_actual_stopped": true,
-  "current_ctrl_publishers": 1,
+  "current_ctrl_publishers": 0,
   "current_profile": "config/s4_d/dds_shm64m_udp208k.xml",
   "fallback_profile": "config/s4_d/dds_udp_only_208k.xml",
   "evidence_index": "docs/validation/s4_d_d78_checkpoint_evidence.json",
-  "host_request_pending": true
+  "host_request_pending": true,
+  "current_fingerprint_qualified_overtakes": 0,
+  "current_layout_qualified_overtakes_scope": "HISTORICAL_D61_ONLY_NOT_CURRENT_D79",
+  "current_runtime_active": false,
+  "current_evidence": "docs/validation/s4_d_d79_checkpoint_evidence.json"
 }

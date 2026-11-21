@@ -1,6 +1,6 @@
-# D 원본 수신 및 처리 지연 진단 — D78 미완료
+# D 원본 수신 및 처리 지연 진단 — D79 미완료
 
-현재 D78은 **호스트 수신 상한 변경 확인 대기·실주행 미착수**다. 마지막 실제 D77은 출발3.45초에 원래0.6초 source 안전 한도로 정지했다. D78은 최대2개 원본 epoch 처리로 순서 지연을 보완했으나 정지90초 두 시험의 최대 source 간격0.446/0.425초가 사전 운영 기준0.35초를 넘었다. 두 시험은 READY100%·새HOLD0이지만 통과로 재분류하지 않았고 자동 주행은 시작되지 않았다. 일반 호스트 sudo는 비밀번호가 필요하며, 사용자에게 최대값만8MiB로 바꾸는 명령 실행을 요청했다. 센서·기본 수신값·안전 한도는 유지한다. 아래 D66–D68 항목은 당시 기록이다.
+현재 D79은 **미완료**다. 사용자 호스트8MiB 상한과 실제D11프로세스의getsockopt·동일inode NETLINK16MiB를 확인했지만, D78의 동일실패배치 재시험은 출발 전source나이0.61937408초로 실패했다. 원래장면·정지·비활성 복원과 실패원본 보존을 확인했다. 명시적D79 입력drain과선정785검사·2패키지 빌드는 통과했으나 High90초에서HOLD2, 별도Low90초에서HOLD1로 실패했다. Low만으로 해결되지 않아High를복원했다. 소유D스택을 안전종료하고 최소원본수신 비교를 진행한다. 출발·E/F착수는 하지 않는다. [D79 상세기록](s4_d_input_scheduling_d79.md)을 현재상태의 기준으로 삼으며, 아래는 각시점의 역사적 기록이다.
 
 결과 루트는 `/workspace/local_data/s4_d_fixed_sensor_20261120/`다. 알고리즘 지문은 `59cd08304f8626dc21ebb8498f2bacce1734e17e47a60ac59792b6c34317c380`이며 v61/A/B/C 완료 코드와 센서 설치값은 보존한다. D67은 같은 알고리즘의 명시적 DDS 수신 설정 비교다. E/F는 미착수다.
 
@@ -105,3 +105,24 @@ ros2 launch edgenode_bringup s4_d_overtake.launch.py \
 ```
 
 동일 실패 배치 재시험의 실행 인수는 `d78-host-buffer-comparison-preparation-r1.json`과 기존 `d78-feasible-gap-campaign-plan-r4.json`에 보존했다. 전송 프로필 최종 선택 후 새 결과 디렉터리를 사용하며 과거 실패 결과를 덮어쓰지 않는다. 전체 D 완료에는 서로 다른3배치의 실제 추월·복귀·18km/h 이상 NORMAL3초,6종 독립 안전 감사·rear ID·원본 센서 감사,차단 차선 추종·정적 Lane/Offset/자연 복귀 및 최종 회귀가 계속 필요하다.
+
+
+## 2026-11-21 D78 실제8MiB 적용 및90초 비교
+
+기준 체크포인트는 `717ac766b1ad27b8b73c601aded91061fbb42c19`, D알고리즘 지문은 `505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839`다. 기본 전송 프로필·센서 설치·프레임 변환·안전clock은 변경하지 않았다.
+
+D구성의 실제 수신 socket은 `tools/s4_socket_getsockopt_audit.c`로 성공한bind직후 같은 descriptor에getsockopt를 호출해 기록했다. 주소·옵션·메시지·반환값을 바꾸지 않는다. 두 native감사 검사에서 실제 socket값·NETLINK값 일치 및 bind 오류보존을 확인했다. `tools/s4_d_getsockopt_verification.py`는 각실제D PID의 감사라이브러리 로드와 현재 살아있는동일inode를 대조한다. 실제D11개 모두16777216바이트로 일치했다. 이증명은 별도probe만으로 대체하지 않는다. 근거는 `d78-8m-r1-actual-getters-and-diagnostics.json`, 라이브러리와PID별원본은 `d78_8m_socket_audit_r1/`다.
+
+| 비교 | 코드 | 고유source | 최대간격 | READY | 새HOLD | 결과 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| D77 SHM64/UDP208 |02ea|774|0.338초|100%|0|정지통과 후 실제실패|
+| D78 R3 SHM64/UDP208 |5050|758|0.446초|100%|0|간격기준실패|
+| D78 R4 같은설정/foreground |5050|750|0.425초|100%|0|간격기준실패|
+| D78 8MiB R1 |5050|826|0.325초|100%|1|LOCALIZATION_UNAVAILABLE 실패|
+| D78 8MiB R2 +진단기록 |5050|802|0.329초|100%|0|정지90초 통과|
+
+R1의 READY 표본100%만으로 HOLD를 누락시키지 않는다. status에 남은고유 last_hold_event1건을 검사해 실패했다. R2는 기록한 세Perception원본 frame에도 fault가 없었다. R1의 위치정합 실패 원인은 미확정이며 R2통과를 원인수정 증명으로 해석하지 않는다. 실제전송 프로필·기록부하 차이도 남겨 상한변경 하나의 인과효과로 단정하지 않는다. 원본 결과는 `d78-8m-r1-passive90.json`, `d78-8m-r2-passive90.json`; 진단원본은 `d78_8m_r2_stationary_localization_diagnostic/bag`다.
+
+디스크 여유269MiB에서 원본 일괄교체는 자동승인심사가 거부해 실행되지 않았다. 사용자가 이후 종료된D실패자료의 무손실압축표현교체를 명시적으로 허용했다. `d78-8m-storage-authorization-r1.json`과 `d78-8m-authorized-failed-storage-r2.json`에 범위·복원영수증을 보존했고, 복원근거없는D60/D62는 제외했다. 성공D및v61/A/B/C증거는 유지한다. 설치파일47417개와 대조한 재다운로드가능VSIX캐시4개의 정리영수증도 별도로 보존했다. 이는 실험원본 제거와 분리된 캐시정리다. 약6GiB를 확보한뒤 새스택을 기동했다.
+
+현재 실제시험은 `run-d78-8m-actual-campaign-r2.py`, 배치는 `d78-8m-actual-campaign-plan-r1.json`, 진행은 `d78-8m-actual-campaign-progress-r1.json`이다. 같은실패배치 후 두seed배치를 순차실행하며 하나라도실주행·6종안전·원본감사·추적/후방ID/보존 검사가 실패하면 캠페인을 중단한다. 이단계는 D완료가 아니다.

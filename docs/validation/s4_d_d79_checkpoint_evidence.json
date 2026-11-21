@@ -1,0 +1,119 @@
+{
+  "status": "D79_INCOMPLETE_CHECKPOINT_NOT_COMPLETION",
+  "baseline_commit": "717ac766b1ad27b8b73c601aded91061fbb42c19",
+  "implementation_sha256": "0b07ddf175fc6550db55bd8ea984901a9ea335ccecaff007a3a972b6e1ba4c88",
+  "evidence_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
+  "selected_tests": 785,
+  "focused_tests": 140,
+  "build_packages": 2,
+  "stationary_high_pass": false,
+  "stationary_low_pass": false,
+  "current_qualified_overtakes": 0,
+  "source_deadlines_changed": false,
+  "physical_sensors_changed": false,
+  "graphics_quality_restored": "HIGH",
+  "E_started": false,
+  "F_started": false,
+  "files": {
+    "d79-8m-r1-actual-getters-and-diagnostics.json": {
+      "sha256": "cead33e4a90813e40dcbf0efdba57a4923b8d9a8d3031bd50fab25004d730785",
+      "bytes": 68378
+    },
+    "d79-8m-r1-startup-actuator-ack.json": {
+      "sha256": "66516fd1611f7b7a6ab1f91633f00d9619c661ab703dd17ccab461543f8271db",
+      "bytes": 519611
+    },
+    "d79-8m-r1-ready.json": {
+      "sha256": "84ae2f9f2ca1afa9dc013dfcd55196b729ce21ffc73b86984d938eaea1cdd067",
+      "bytes": 64133
+    },
+    "d79-8m-r1-process.json": {
+      "sha256": "d0e3040ac2d7e4fe9dd75f35db22f5f0cd41863ccb471c49d197def260d004db",
+      "bytes": 349
+    },
+    "d79-8m-r1-passive90.json": {
+      "sha256": "970609931006f221b631f864051b45d247a97f581cfb1aeba8841e817e737c06",
+      "bytes": 5271957
+    },
+    "d79-8m-low-r2-passive90.json": {
+      "sha256": "68d883834a22f2fca0f78e7f62541a9c53d799d22b75a60fb6dfeeeeac2265dd",
+      "bytes": 5288911
+    },
+    "d79-focused-regression-r2.xml": {
+      "sha256": "0c142e7a0b19d3acb4f1428a2a41313b0e7aeb989ad191df833c7ff24ff08829",
+      "bytes": 25891
+    },
+    "d79-selected-regression-r1.xml": {
+      "sha256": "8321c3dcc8f29f5354580031703cf43a528b6421ad9fd5d2773520bac9bf3ebb",
+      "bytes": 137200
+    },
+    "d79-selected-regression-command-r1.json": {
+      "sha256": "25f2d6b3ae4cf1d0c181995630b85a9446444427926c4db24ae81156ddb3e0f8",
+      "bytes": 5191
+    },
+    "d79-build-r3.log": {
+      "sha256": "35fd66190bd8a8beba2e3247065dec9f076a06ef7acfa1b66cd8611d6d2042ae",
+      "bytes": 3618
+    },
+    "d79-frozen-source-manifest-r1.json": {
+      "sha256": "cd29ab98dc672160de0db1ef492fc64e37b8600bf72ebfbe8a82e1cee08ba8ed",
+      "bytes": 5219
+    },
+    "d79-frozen-runtime-and-profiles-r1.tar.gz": {
+      "sha256": "f7ef202b1c68a3c2a4dde1ac3424fc729fd4b1ac5fc2a49c69cecf86a3fa56b2",
+      "bytes": 266040
+    },
+    "d79-frozen-runtime-package-receipt-r1.json": {
+      "sha256": "7850a2f7c31a9ee513dbda3b2274601db0c384538d7a3b65cf69ad9f4e76944f",
+      "bytes": 427
+    },
+    "d79-preserved-calibration-files-r1.json": {
+      "sha256": "90acc5297a4aa5885384f93d94b8d60ab5a7966660ed98df427a889ee3066864",
+      "bytes": 1624
+    },
+    "d79-low-r2-hold-window-r1.json": {
+      "sha256": "3553eb70cdb86bbe64db952a5c83f4e92c1c0e4a345ea44a69eef2c024ddf14d",
+      "bytes": 2881720
+    },
+    "d79-low-r2-original-source-gaps-r1.json": {
+      "sha256": "dd02564a71323c4528c146d539284a2fbe1db61200729e88b94f51822c3800ec",
+      "bytes": 4108
+    },
+    "d79-graphics-comparison-change-r1.json": {
+      "sha256": "355ac7daa9c5dc83e10ed9ec153fe08080d8c665424fa669da9286bba975f282",
+      "bytes": 554
+    },
+    "d79-graphics-high-before.png": {
+      "sha256": "4934ae6dbb7fc895a7e1784afcd4e082dd2ccb494378cf192da41c4edc815a4f",
+      "bytes": 1247962
+    },
+    "d79-graphics-low-applied.png": {
+      "sha256": "6e6d059137091022bc81c2e496a5727c27cb0c152f66a455ef0be6ad8e236384",
+      "bytes": 1204608
+    },
+    "d79-graphics-high-restored.png": {
+      "sha256": "39b93032f62affc6f6a60fc8cde01e75ded75c79d0aa694beae3ff354d6cf7b8",
+      "bytes": 1366852
+    },
+    "d79-owned-stop-before-minimal-reception-r1.json": {
+      "sha256": "2ff68c3de066fbf9a8419f0d299d0677503870d3c92db7afd50b53ff2bcd4517",
+      "bytes": 6767
+    },
+    "d79-minimal-original90-r1.json": {
+      "sha256": "7b9800433b09b369b5057ff1979aa1c01b9d37f66e8b82e5b653d0d4e228dcb9",
+      "bytes": 3507801
+    },
+    "d78-8m-actual-campaign-progress-r1.json": {
+      "sha256": "3f2a0512dbbe43197a05deb0d60421bd415ee0d827726e9973582913e2cc7a99",
+      "bytes": 1153
+    },
+    "d78-8m-storage-authorization-r1.json": {
+      "sha256": "32e6e4c8f661136d89ade29b5d3934c4ce5f05ee0d79a0d6a512f3ac24c10d53",
+      "bytes": 821
+    },
+    "d78-8m-authorized-failed-storage-r2.json": {
+      "sha256": "a45a24187aae238ec2c72d2a8fd38a22b4a0344e5b9ddf54864acc8ec17da50d",
+      "bytes": 6076
+    }
+  }
+}
