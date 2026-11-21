@@ -1,5 +1,8 @@
 # Phase A — NORMAL S자 고속 추종 완료
 
+2026-11-22 원본 보존 정책 변경: 분석이 끝난 이 단계의 rosbag 원본·압축본을 사용자 지시에 따라 실제 삭제했다. 코드·설정·지도·실행 리소스·완료 커밋과 아래 성능/안전 결과는 유지한다. 과거 bag의 직접 재생이나 원본 재검증은 더 이상 가능하지 않다. 명시 파일 목록과 삭제 영수증은 `/workspace/local_data/experiment_retirement_20261122/completed-baselines-plan-r2.json`, `completed-baselines-deletion-receipt-r2.json`을 따른다.
+
+
 기준 `29eef7ed2eb04d592521367b9ca90aaa004763b0`, 브랜치 `s4-finish`, 작업 트리 `/workspace`. 새 브랜치·worktree·amend·reset·clean·push는 사용하지 않았다. **검증한 MORAI 조건에서 A 완료**다. 이 문서를 포함하는 `Phase A: qualify NORMAL-only S-curve tracking` 커밋과 결과 루트의 커밋 영수증을 함께 확인한다. B는 A 완료 커밋 뒤 별도 결과 폴더에서 시작한다. C~F와 별도 하이패스 연구는 미착수다.
 
 결과 루트: `/workspace/local_data/s4_a_scurve_20261119`. 기계 판독 근거는 [s4_a_evidence.json](/workspace/docs/validation/s4_a_evidence.json)다. v61 원본 소스·기본 Launch·`config/s4_v61`·완료 보고서·검증 증거·지도·경로·보존 묶음은 변경하지 않았다.

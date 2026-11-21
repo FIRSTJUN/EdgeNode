@@ -1,5 +1,8 @@
 # Phase C — LiDAR 이동 차량 추적 검증 완료
 
+2026-11-22 원본 보존 정책 변경: 분석이 끝난 이 단계의 rosbag 원본·압축본을 사용자 지시에 따라 실제 삭제했다. 코드·설정·지도·실행 리소스·완료 커밋과 아래 성능/안전 결과는 유지한다. 과거 bag의 직접 재생이나 원본 재검증은 더 이상 가능하지 않다. 명시 파일 목록과 삭제 영수증은 `/workspace/local_data/experiment_retirement_20261122/completed-baselines-plan-r2.json`, `completed-baselines-deletion-receipt-r2.json`을 따른다.
+
+
 정의한 유한 MORAI 추적 조건7개를 동일 최종 소스로 통과했다. 기준 B 완료는 `000045f489f5c7045fcd9ce0247e0dde52a45dc6`, C 지문은 `6aa36ba2836584ea398c7fa056bca06c8785d94c9d179af6ea35be654957718d`다. 같은 `s4-finish`에서 v61/A/B 소스·프로필·기본 Launch·지도·저장 경로·18경유지를 보존했다. C 완료 커밋 SHA는 보존 묶음의 `commit-receipt.json`에 실제 생성 후 기록한다. D→E→F는 이 완료 커밋 이후 순서대로 실제 검증한다.
 
 C 소스는 `ros2_ws/src/edgenode_dynamic_tracking/`, 설정은 `config/s4_c/`, 전용 Launch는 `s4_c_tracking.launch.py`, 결과는 `/workspace/local_data/s4_c_dynamic_tracking_20261119/`다. [기계 판독 근거](validation/s4_c_evidence.json)는 실제 bag·JSONL·실행 전후 소스·프로필·코드 지문·개별 안전 감사와 연결한다.

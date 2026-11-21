@@ -1,0 +1,24 @@
+{
+  "scope": "COMPLETED_BASELINE_RAW_DATA_RETIRED_FINAL_REPORTS_AND_RUNNABLE_RESOURCES_PRESERVED",
+  "deleted_files": 304,
+  "removed_bytes": 156807188480,
+  "free_bytes_after": 164370923520,
+  "records": {
+    "local_data/experiment_retirement_20261122/completed-baselines-plan-r2.json": {
+      "sha256": "a69246ccb15f27b398f1aca0cc1b9a2ee50c93a58f07f835998f85c970a67c71",
+      "bytes": 396218
+    },
+    "local_data/experiment_retirement_20261122/completed-baselines-deletion-receipt-r2.json": {
+      "sha256": "4d7a36cb83d2a14961b230ed3dbf2e395896e712b148187f7a4140e9d82f8978",
+      "bytes": 870
+    },
+    "local_data/experiment_retirement_20261122/completed-baselines-deletion-receipt-r2.deleted.jsonl": {
+      "sha256": "ae28710e9bf972c7b33ab34eafd3ce83cbcb99fd665d0805dd54b8c668dec789",
+      "bytes": 44035
+    },
+    "local_data/experiment_retirement_20261122/retirement-guards-r1.xml": {
+      "sha256": "f24a00ec9573f1cb3e01525936f06eb4336f2c6767f07c01b9329bb2eea76a60",
+      "bytes": 823
+    }
+  }
+}

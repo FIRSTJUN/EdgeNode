@@ -1,5 +1,8 @@
 # Phase B — 정적 회피 20km/h 검증 완료
 
+2026-11-22 원본 보존 정책 변경: 분석이 끝난 이 단계의 rosbag 원본·압축본을 사용자 지시에 따라 실제 삭제했다. 코드·설정·지도·실행 리소스·완료 커밋과 아래 성능/안전 결과는 유지한다. 과거 bag의 직접 재생이나 원본 재검증은 더 이상 가능하지 않다. 명시 파일 목록과 삭제 영수증은 `/workspace/local_data/experiment_retirement_20261122/completed-baselines-plan-r2.json`, `completed-baselines-deletion-receipt-r2.json`을 따른다.
+
+
 검증한 유한 MORAI 조건에서 B를 완료했다. A 완료 `fc81ffbebbd10b088f0250c96bb410b0db73a96d`와 v61 `29eef7ed2eb04d592521367b9ca90aaa004763b0`을 보존하고 같은 `s4-finish`에서 개발했다. 완료 커밋의 실제 SHA는 결과 묶음 `commit-receipt.json`에 기록한다. C→F는 이 완료 커밋 이후 실제 검증을 거쳐 순서대로 진행한다. 별도 하이패스 연구는 범위 밖이다.
 
 B 소스는 `ros2_ws/src/edgenode_static20_experiment/`, 프로필은 `config/s4_b/`, 전용 Launch는 `s4_b_static20.launch.py`다. 실제 최종 지문은 `3ffe175553c2bc6bf1dbb60f10c19ec212b7c2d541d6dbefc8fb8c1caca2a4fe`이며 모든 최종 시험의 실행 전후 패키지 파일 일치를 확인했다. v61 Planning·A 안전 모듈 지문은 [기계 판독 근거](validation/s4_b_evidence.json)에 별도로 연결한다.
