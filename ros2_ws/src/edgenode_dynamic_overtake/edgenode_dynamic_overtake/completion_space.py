@@ -25,7 +25,8 @@ def current_completion_space(plan,pair,pose,lead,body,current_speed_kmh,cruise_k
     required=max(station+v*duration,plan['entry_end_s']+v*2.)
     finish=plan['return_end_s']+plan['native_handoff_tail_m']
     support_limit=plan.get('native_handoff_support_end_s',pair.length)
-    proven=required<=plan['return_start_s'] and finish<=support_limit and plan['return_end_s']<=pair.length and plan['required_return_gap_m']>=8.
+    return_limit=min(pair.length,plan.get('native_paired_return_limit_s',pair.length))
+    proven=required<=plan['return_start_s'] and finish<=support_limit and plan['return_end_s']<=return_limit and plan['required_return_gap_m']>=8.
     return dict(proven=proven,reason='D_CURRENT_COMPLETION_SPACE_PROVEN'if proven else'D_FRESH_PASSING_SPACE_UNPROVEN',
                 required_return_start_s=required,fixed_return_start_s=plan['return_start_s'],
                 fixed_finish_s=finish,available_finish_s=support_limit,paired_return_limit_s=pair.length,remaining_entry_m=remaining_entry,

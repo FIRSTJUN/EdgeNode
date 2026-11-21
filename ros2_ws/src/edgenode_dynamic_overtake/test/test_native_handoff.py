@@ -60,7 +60,18 @@ def test_unproved_endpoint_or_direction_never_gets_a_nearby_snap(case):
     with pytest.raises(ValueError,match='UNPROVEN'):with_native_handoff(pair,reference,8.)
 
 
-@pytest.mark.parametrize('distance',[0.,-1.,8.001,float('nan'),float('inf')])
+@pytest.mark.parametrize('distance',[0.,-1.,12.001,float('nan'),float('inf')])
 def test_extension_search_remains_finite_and_explicit(distance):
     pair,reference,lead=scene()
     with pytest.raises(ValueError):with_native_handoff(pair,reference,distance)
+
+
+def test_larger_normal_preview_still_finishes_return_with_the_whole_front_body_inside_pair():
+    pair,reference,lead=scene();body=sonata_geometry();pair=with_native_handoff(pair,reference,12.)
+    plan=maneuver(pair,(5.,0.,0.),0.,20.,lead,body,geometry_only=True)
+    assert arc(pair.native_handoff_reference)[-1]==pytest.approx(155.)
+    assert plan['return_end_s']+body.wheelbase_m+body.front_overhang_m+.5<pair.length
+    assert plan['native_paired_return_limit_s']<pair.length
+    assert plan['return_end_s']+plan['native_handoff_tail_m']<=155.
+    bad=dict(plan,return_end_s=plan['native_paired_return_limit_s']+.01)
+    assert not current_completion_space(bad,pair,(5.,0.,0.),lead,body,20.,20.,18.)['proven']

@@ -31,7 +31,7 @@ from .deadline import PlanningTransactionDeferred
 
 class DynamicPlanner(Static20Planner):
     def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,**kwargs):
-        if not math.isfinite(native_global_handoff_m) or not 0.<=native_global_handoff_m<=8.:
+        if not math.isfinite(native_global_handoff_m) or not 0.<=native_global_handoff_m<=12.:
             raise ValueError('D native Global Path handoff support invalid')
         self.native_global_handoff_m=native_global_handoff_m
         if type(independent_warmup_geometry)is not bool:raise ValueError('D independent warmup geometry must be boolean')

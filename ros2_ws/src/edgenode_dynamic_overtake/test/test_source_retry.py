@@ -1,0 +1,65 @@
+"""Deferred validation rechecks fresh originals without renewing any command."""
+from types import SimpleNamespace
+import pytest
+from edgenode_dynamic_overtake.source_retry import run_with_source_retry
+
+
+class Timer:
+    def __init__(self):self.timer_period_ns=100_000_000;self.events=[]
+    def cancel(self):self.events.append('cancel')
+    def reset(self):self.events.append('reset')
+
+
+@pytest.mark.parametrize('waiting,expected',[(True,20_000_000),(False,90_000_000)])
+def test_post_callback_result_selects_the_next_gap_without_an_inline_retry(monkeypatch,waiting,expected):
+    import edgenode_dynamic_overtake.source_retry as module
+    times=iter([1_000_000_000,1_010_000_000]);monkeypatch.setattr(module.time,'monotonic_ns',lambda:next(times))
+    timer=Timer();state=dict(waiting=False);calls=[]
+    def callback():calls.append('original_validation');state['waiting']=waiting;return 'unchanged_result'
+    assert run_with_source_retry(timer,.1,.02,callback,lambda:state['waiting'])=='unchanged_result'
+    assert calls==['original_validation'] and timer.events==['cancel','reset']
+    assert timer.timer_period_ns==expected
+
+
+def test_validation_exception_remains_an_exception_and_releases_the_timer():
+    timer=Timer()
+    def invalid():raise RuntimeError('original safety rejection')
+    with pytest.raises(RuntimeError,match='original safety rejection'):
+        run_with_source_retry(timer,.1,.02,invalid,lambda:False)
+    assert timer.events==['cancel','reset'] and timer.timer_period_ns>=20_000_000
+
+
+def test_real_owner_budget_deferral_then_new_original_admission_keeps_both_source_clocks(monkeypatch):
+    import edgenode_dynamic_overtake.node as module
+    from edgenode_dynamic_overtake.deadline import ValidationBudget
+    now=10_000_000_000;old_source=now-500_000_000
+    status=dict(source_stamp_ns=old_source,frame_received_ns=old_source,published_ns=now-10_000_000)
+    guard=SimpleNamespace(max_age_ns=600_000_000,timeout_ns=600_000_000,
+        matched=(status,[],now-100_000_000,now-100_000_000),status=status,steady_time_ns=lambda:now)
+    planner=SimpleNamespace(dynamic=None,state='NORMAL',lateral_admission_allowed=True)
+    n=SimpleNamespace(rear={},sensor_guard=guard,latest_pose_stamp_ns=now-20_000_000,
+        traffic=dict(ready=True,source_stamp_ns=old_source,tracks=[dict(motion='MOVING')]),
+        _sensor_pause=None,sensor_reason=lambda ns:'',avoidance_planner=planner,
+        coverage=lambda:dict(auxiliary_ready=True,auxiliary_source_ns=n.traffic['source_stamp_ns'],
+            evidence_published_ns=now-10_000_000,rear_sensors=[]),get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now)),
+        get_parameter=lambda name:SimpleNamespace(value=True),drain_d_inputs=lambda:None,
+        _d_deadline_deferrals=0,_d_deadline_state={},_d_plan_costs={key:ValidationBudget(initial,minimum)
+            for key,initial,minimum in [('normal',.27,.25),('active',.20,.22),('follow',.14,.12)]},
+        _phase_b_plan_timer=Timer(),_phase_b_period_s=.1,_d_source_retry_period_s=.02)
+    n.plan_with_deadline=lambda:module.DynamicPlanningNode.plan_with_deadline(n)
+    calls=[]
+    monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',lambda self:None)
+    monkeypatch.setattr(module.PlanningNode,'drain_atomic_sensor',lambda self:None)
+    monkeypatch.setattr(module.PlanningNode,'plan',lambda self:calls.append(guard.matched[0]['source_stamp_ns']))
+    module.DynamicPlanningNode.plan(n)
+    assert not calls and n._d_waiting_for_validation_source
+    assert n._phase_b_plan_timer.timer_period_ns==20_000_000
+    assert status['source_stamp_ns']==old_source
+    # A new observation is actually installed before the second callback.
+    new_source=now-100_000_000;new_status=dict(status,source_stamp_ns=new_source,frame_received_ns=new_source)
+    guard.matched=(new_status,[],now-30_000_000,now-30_000_000);guard.status=new_status
+    n.traffic=dict(n.traffic,source_stamp_ns=new_source)
+    module.DynamicPlanningNode.plan(n)
+    assert calls==[new_source] and not n._d_waiting_for_validation_source
+    assert status['source_stamp_ns']==old_source and new_status['source_stamp_ns']==new_source
+    assert n._phase_b_plan_timer.timer_period_ns>20_000_000
