@@ -6,7 +6,7 @@
 
 그러나 전체 D 시험은 실패했다. 최고21.411344km/h였지만 추월 진입·복귀가 없었다. 같은 NPC가 ID1/2로 중복 생성되고 작은 차체 조각이 ID3으로 생성됐다. 이후 갱신되지 않는 차량 가설이 남아 NORMAL 감속·정지를 유발했다. 평행 공간 기준0.7m는 일부 시점에 통과했으며 기준 완화로 해결할 문제가 아니다. 별도로 약31.7초에 source age0.637251초의 새HOLD1건이 발생했다. 최종 안전 감사6종 중 나머지는0건이지만 `all_six_zero=false`로 실패 처리했다. 원본·로그·감사·비활성/실제정지·장면복원을 보존했고 소유 스택을 종료해 Ctrl 발행자0개를 확인했다(`d87-owned-stop-after-actual-r1.json`).
 
-마지막 HOLD의 원본 계층 분석은 `d87-late-hold-original-source-layers-r1.json`과 `d87-late-hold-localization-brackets-r1.json`에 있다. 원본 source 간격은 main0.333초/roof0.334초, 최종 atomic source는0.463초였다. 세 Perception에서 같은 시각에 `LOCALIZATION_UNAVAILABLE`이 발생했다. 해당 source는 가장 가까운 odometry보다1~2ms 뒤였고 다음 odometry가0.334초 뒤여서 기존0.2초 보간 기준을 충족하지 못했다. 네트워크 완전 단절, tuple 예외 재발 또는 8MiB 미적용으로 판정하지 않는다. 기준은 유지하며 D88의 관측 연관 수정과 분리해 검증한다. 아래 재검증 전 설명은 당시 계획 기록이다.
+마지막 HOLD의 원본 계층 분석은 `d87-late-hold-original-source-layers-r1.json`과 `d87-late-hold-localization-brackets-r1.json`에 있다. 원본 source 간격은 main0.333초/roof0.334초, 최종 atomic source는0.463초였다. 세 Perception에서 같은 시각에 `LOCALIZATION_UNAVAILABLE`이 발생했다. 해당 source는 가장 가까운 odometry보다1~2ms 뒤였고 다음 odometry가0.334초 뒤여서 실제 D 실행 프로필의0.25초 pose 보간 기준을 충족하지 못했다. 네트워크 완전 단절, tuple 예외 재발 또는 8MiB 미적용으로 판정하지 않는다. 기준은 유지하며 D88의 관측 연관 수정과 분리해 검증한다. 아래 재검증 전 설명은 당시 계획 기록이다.
 
 2026-11-22 D86의 동일 실제 MORAI 배치에서 `TypeError: can only concatenate tuple (not "list") to tuple`을 확인했다. traceback은 `TaggedPublisher.publish()` → `add_source_body_parts()`의 `source_footprints_raw + [piece]`를 가리킨다. generic `D_FIXED_SENSOR_PAIR_INVALID`에 가려졌던 D 전용 metadata 처리 오류다. 센서 설치값·수신 버퍼의 적용 실패로 분류하지 않는다.
 

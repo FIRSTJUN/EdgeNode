@@ -30,7 +30,12 @@ from .speed_policy import entry_speed,stage_speed_cap
 from .deadline import PlanningTransactionDeferred
 
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,**kwargs):
+        if not math.isfinite(native_global_handoff_m) or not 0.<=native_global_handoff_m<=8.:
+            raise ValueError('D native Global Path handoff support invalid')
+        self.native_global_handoff_m=native_global_handoff_m
+        if type(independent_warmup_geometry)is not bool:raise ValueError('D independent warmup geometry must be boolean')
+        self.independent_warmup_geometry=independent_warmup_geometry
         if not math.isfinite(approach_distance_m) or not 4.<=approach_distance_m<=APPROACH_M:
             raise ValueError('D_INVALID_APPROACH_GEOMETRY')
         self.approach_distance_m=approach_distance_m
@@ -161,6 +166,11 @@ class DynamicPlanner(Static20Planner):
             check=dict(lane=option.lane_id,clearance_offset_m=offset);checks.append(check)
             if reverse_crossing_reason(self.network,option.crossings):check['rejected']='D_RETURN_PERMISSION';continue
             pair=clearance_pair(option.pair,offset,maximum_offset_m=getattr(self,'maximum_clearance_offset_m',.6))
+            if getattr(self,'native_global_handoff_m',0.)>0.:
+                from .native_handoff import with_native_handoff
+                try:pair=with_native_handoff(pair,kwargs.get('global_reference',reference),self.native_global_handoff_m)
+                except ValueError as error:
+                    check['rejected']=str(error);continue
             parallel=parallel_clearance(pair,lead['track'],self.body);check['parallel_reservation']=parallel
             if not parallel['proven']:check['rejected']='D_PARALLEL_CLEARANCE_RESERVATION_UNPROVEN';continue
             if not geometry_only:
@@ -168,7 +178,7 @@ class DynamicPlanner(Static20Planner):
                 if not rear['proven']:check['rejected']='D_REAR_UNPROVEN';continue
             else:check['rear_permission_not_evaluated']=True
             measured_speed=min(kwargs['speed_kmh'],self.config.avoid_speed_kmh)
-            try:m=maneuver(pair,pose,kwargs['actual_curvature'],self.config.avoid_speed_kmh,lead['track'],self.body,minimum_handoff_tail_m=self._rollout_distance(self.config.avoid_speed_kmh)+3.,initial_speed_kmh=kwargs['speed_kmh'],entry_speed_kmh=self._entry_speed(),approach_m=getattr(self,'approach_distance_m',APPROACH_M))
+            try:m=maneuver(pair,pose,kwargs['actual_curvature'],self.config.avoid_speed_kmh,lead['track'],self.body,minimum_handoff_tail_m=self._rollout_distance(self.config.avoid_speed_kmh)+3.,initial_speed_kmh=kwargs['speed_kmh'],entry_speed_kmh=self._entry_speed(),approach_m=getattr(self,'approach_distance_m',APPROACH_M),geometry_only=geometry_only and getattr(self,'independent_warmup_geometry',False))
             except ValueError as error:
                 check['rejected']=str(error);check['infeasible_context']=getattr(error,'context',{});continue
             m['lane_clearance_offset_m']=offset
@@ -195,6 +205,14 @@ class DynamicPlanner(Static20Planner):
                     reason=self._path_safety(m[section],(),self.config.avoid_speed_kmh,geometry_check=False)
                     if reason:check['rejected_primitive']=section;break
             if not reason:reason=self._dynamic_rollout(m['points'],pose,self.config.avoid_speed_kmh,kwargs['actual_curvature'],safe_raw)
+            if not reason and hasattr(pair,'native_handoff_reference'):
+                from edgenode_planning.lane_geometry import curvature_at
+                point,tangent=sample(pair.original,m['return_end_s'])
+                handoff_pose=(*point[:2],math.atan2(tangent[1],tangent[0]))
+                reason=self._dynamic_rollout(m['points'],handoff_pose,self.config.avoid_speed_kmh,
+                    curvature_at(pair.original,m['return_end_s']),safe_raw)
+                check['native_handoff_controller_proof']=dict(ready=not reason,reason=reason,
+                    all_original_gates_retained=True,no_current_motion_permission=True)
             if reason:check['rejected']=reason;self.selected=None;self.pair=None;self._road_area=None;continue
             if not geometry_only:
                 risk=assess(m['points'],pose,max(kwargs['speed_kmh'],self.config.avoid_speed_kmh),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=measured_speed,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)
@@ -223,6 +241,13 @@ class DynamicPlanner(Static20Planner):
         native_station=proposal['pair'].original_index.project(pose[:2])
         if d['approach_end_s']-native_station<2.5:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_APPROACH_CONSUMED';return False
+        if getattr(self,'independent_warmup_geometry',False):
+            from .completion_space import current_completion_space
+            feasibility=current_completion_space(d,proposal['pair'],pose,lead['track'],self.body,
+                kwargs['speed_kmh'],self.config.avoid_speed_kmh,self._entry_speed())
+            self.dynamic_debug['current_completion_space']=feasibility
+            if not feasibility['proven']:
+                self.dynamic_debug['proposal_rejected']=feasibility['reason'];return False
         if math.dist(pose[:2],nearest[0][:2])>self.config.tracking_limit_m:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_GEOMETRY_TRACKING_UNPROVEN';return False
         pair=proposal['pair']
@@ -295,6 +320,10 @@ class DynamicPlanner(Static20Planner):
                 self.dynamic_debug['prepared_geometry_retained_for_fresh_revalidation']=True
                 raise
             if self.state=='BLOCKED':return False
+            if self.dynamic_debug.get('proposal_rejected')=='D_FRESH_PASSING_SPACE_UNPROVEN':
+                self._proposal_future=pending
+                self.dynamic_debug['prepared_geometry_retained_for_current_kinematic_proof']=True
+                return False
             if self.dynamic_debug.get('proposal_rejected')=='D_ADMISSION_SOURCE_AGE_MARGIN' or (value is not None and (time.time_ns()-value['source_stamp_ns'])/1e9>.5):
                 self._proposal_future=pending
                 self.dynamic_debug['prepared_geometry_retained_for_fresh_revalidation']=True
@@ -311,6 +340,19 @@ class DynamicPlanner(Static20Planner):
             arguments={k:v for k,v in kwargs.items() if k not in ('entry_search','return_search')}
             self._proposal_future=self._proposal_executor.submit(prepare_current,self._lane_snapshot,self.config,records,reference,groups,pose,lead,value,arguments,self._proposal_generation)
         self.dynamic_debug['geometry_preparation_pending']=self._proposal_future is not None
+    def _prepare_during_warmup(self,reference,groups,pose,lead,value,kwargs):
+        self._refresh_normal_bank(kwargs)
+        pending=self._proposal_future
+        if pending is not None and pending.done():
+            proposal=pending.result();plan=proposal.get('dynamic');pair=proposal.get('pair')
+            keep=(proposal.get('accepted_geometry') and plan is not None and pair is not None
+                and proposal.get('generation')==self._proposal_generation
+                and proposal.get('tracker_session')==value['tracker_session_id']
+                and proposal.get('lead_id')==lead['track']['id']
+                and plan['approach_end_s']-pair.original_index.project(pose[:2])>=2.5)
+            if not keep:self._proposal_future=None
+        self._prepare_proposal_if_idle(reference,groups,pose,lead,value,kwargs)
+        self.dynamic_debug['warmup_geometry_grants_no_permission']=True
     def plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
         try:return self._plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
         except Exception:
@@ -367,6 +409,8 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug=dict(lead_id=lead['track']['id'],gap_m=lead['gap_m'],lead_speed_kmh=lead['forward_speed_mps']*3.6,relative_speed_mps=kwargs['speed_kmh']/3.6-lead['forward_speed_mps'])
             if not kwargs.get('motion_authorized',False):return self._follow(reference,groups,pose,kwargs,lead,'D_DRIVE_DISABLED')
             if lead['track']['frames']<25 or lead['track'].get('motion_sigma_mps',1.)>.3:
+                if getattr(self,'independent_warmup_geometry',False):
+                    self._prepare_during_warmup(reference,groups,pose,lead,value,kwargs)
                 return self._follow(reference,groups,pose,kwargs,lead,'D_VELOCITY_WARMUP')
             if not self._try_entry(reference,groups,pose,lead,value,kwargs):
                 if self.state=='BLOCKED':return self._result()

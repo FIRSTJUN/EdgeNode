@@ -1,0 +1,95 @@
+{
+  "phase": "D91",
+  "completion": false,
+  "head_before": "a7649872d33a3cc4d8384deffeea9527d664732b",
+  "implementation_sha256": "b674a4a1f538180614de0bac022a163c4df094e1dd32bed91b31a4b65664e754",
+  "regression": {
+    "passed": 948,
+    "failed": 0,
+    "seconds": 162.2
+  },
+  "build": {
+    "packages": 2,
+    "seconds": 1.3
+  },
+  "sensors_and_native_pins": 19,
+  "actual": "정지 검증 진행 중; 실제 추월 미검증",
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-selected-regressions-r1.xml": {
+      "bytes": 166201,
+      "sha256": "d119a1f2598ad07b8f0567f5b1b2a5bb4307d4631843a3a1c7da6c175712f965"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-selected-regressions-r1-command.json": {
+      "bytes": 9696,
+      "sha256": "a7cf1ed57d13e292bd315ed035ac8d520338e4c0ad38d49e28b9b4966638ccbb"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-selected-regressions-r1.log": {
+      "bytes": 2134,
+      "sha256": "bc62d3130fcf96ac468f7d35059be0002a29631efa4f5ab9d149662b349ce6fd"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-native-handoff-contracts-r1.xml": {
+      "bytes": 16614,
+      "sha256": "ea16cdd4c0c3ee03bfd1331d267152c2b6336f6ad25915a746edaac4c85f730d"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-native-handoff-contracts-r2.xml": {
+      "bytes": 16039,
+      "sha256": "9e98e47f404eeacd4195adb27a417b9470ef9c9df8e115de4b63ece1972559b9"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-build-r1.log": {
+      "bytes": 192,
+      "sha256": "5eb46c64c0c0a04f8fdd0500221c0b8708c08d49e3e865142ee7732c9ff82462"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-frozen-runtime-package-receipt-r1.json": {
+      "bytes": 514,
+      "sha256": "b45e5272383c387dd14df0fd513db4ec94e566ec25c8e642b8f95c573dbd4a28"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-frozen-files-r1.json": {
+      "bytes": 11550,
+      "sha256": "2f7bd4c7a62bfd2673a27dfa3249dd4235ef893c2639371a94c4d0c4621096da"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-preserved-calibration-native-files-r1.json": {
+      "bytes": 3619,
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-original-d90-fresh-space-opportunities-r1.json": {
+      "bytes": 491500,
+      "sha256": "56301168cbf1a324c727fc68e39c7d81fa610a3f93b9720922769e33df1f9c3b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-original-d90-native-handoff-opportunities-r2.json": {
+      "bytes": 518480,
+      "sha256": "c8f7545776903e07e482005f177fbffc5fe4b140a12709e19057e977ec83abfd"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/replay-d90-native-handoff-opportunities-d91-r2.py": {
+      "bytes": 3149,
+      "sha256": "8f9c1337d52d0ef54b3cdf460562964416750e7b7bc0c112df3cfb7dccdd9384"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/launch-d91-warmup-r1-disarmed.py": {
+      "bytes": 6657,
+      "sha256": "d53468dc775ade6f4effb25dc4475f6d1b2699446dc98b71b298e1ce35b92106"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d91-warmup-r1-startup-actuator-ack.py": {
+      "bytes": 2897,
+      "sha256": "03633342003e40a2d390ea6c5c8a74dc4619f97b7542342f3c2e431fc2965b16"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d91-warmup-r1-passive90.py": {
+      "bytes": 5944,
+      "sha256": "8cc59c89db8f86f4f4a0564e77fb6a85fb40c3cc1ad0f6f846c821872cf9e30b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d91-warmup-r1-stationary-sequence.py": {
+      "bytes": 2404,
+      "sha256": "9619bcbe891e79717f52b9ec902c10784a0bb7a37fc199550c292cdc810bb3c5"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d91-warmup-first-actual-r1.py": {
+      "bytes": 5552,
+      "sha256": "1b0a37efa6e41bb9d88d8ac70b2d83e50f71cc36a190145f775ca43e65c1aea8"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-owned-stop-after-actual-r2.json": {
+      "bytes": 6739,
+      "sha256": "0579d62a35e129511a7b75a97ef58135d31337df390a110af3f32355df282a3a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d87-original-moving-pose-source-brackets-r2.json": {
+      "bytes": 137969,
+      "sha256": "aaf72e80fe382369dec93d4ed48dbfb44605e382ae323a7a0f2e9cbe8990c141"
+    }
+  }
+}

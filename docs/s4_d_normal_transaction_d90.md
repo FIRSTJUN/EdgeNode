@@ -1,6 +1,24 @@
-# D90 NORMAL 발행 시점과 경로 후보 분리 — 실제 검증 전, D 미완료
+# D90 NORMAL 발행 시점과 경로 후보 분리 — 실제 실패, D 미완료
 
 D89의 실제 실패를 [D89 결과](s4_d_early_entry_d89.md)에 추가했다. D는 아직 미완료이며 E/F는 미착수다. 작업은 `s4-finish`에서 이어가고 기존 완료 v61/A/B/C·고정센서·지도·경로를 유지한다.
+
+## 실제 동일 배치 R2 결과
+
+`d90_queued_fixed_start5_npc25_k5_pass20_r2`는 A301 출발5m·선행 K5 25m·선행10km/h·Ego20km/h로 실제 주행했다. 최고21.662184km/h였으나 NORMAL에 머물러 추월·복귀하지 못했다. 최대0.8m 후보는 평행 여유0.7m를 통과했지만 완결 경로 공간이 부족했다. 가장 짧은 명목 필요 길이144.78675m도 허용143.01684m를 넘었다. 마지막 약54.4초에는 별도 `SENSOR_SOURCE_STALE`(원본 age0.601318098초)로 안전 정지했다. 이를 회피 성공이나 단순 관측 시간 부족으로 처리하지 않는다.
+
+6종 독립 감사는 충돌·예기치 않은 빈 경로·금지 경계·물리 C3·도로 포함 미증명0, 주행 중 새 센서 HOLD1로 실패했다. 실제로 새 원본을 기다리며 만료 NORMAL 계산을 취소한 사건1회도 기록됐다. 이것만으로 간헐 수신 문제의 해결을 주장하지 않는다. bag 종료코드0·metadata, 장면 복원, 실제 정지·비활성·브레이크0.65·제어1개 확인 후 소유 스택을 종료했다. 종료 뒤 제어 발행자0은 `d90-owned-stop-after-actual-r2.json`에 있다. 미해결 원본은 삭제하지 않는다.
+
+후속 [D91 변경과 검증](s4_d_warmup_native_handoff_d91.md)은 지도 경로 준비와 최신 속도의 실행 허가, 복귀 이후 원래 Global Path 미리보기의 범위를 분리한다. D90 결과를 D91 성공으로 이전하지 않는다.
+
+## 실제 정지 수신과 원인 분석 추가
+
+R2 단일 스택에서11개 D 프로세스의 실제 소켓16MiB, 브레이크 ACK, 실제정지·비활성/Ctrl1과 실제 새 파라미터6m/0.8m/취소 선택을 확인했다. 첫 정지90초는851결합source·최대0.387초로 기준0.35초에 실패해 출발하지 않았다. READY100%·새HOLD0이라도 성공으로 바꾸지 않는다. 원본 main/roof 포인터는각853개·최대0.293초였고, roof 두 ROI만 source1795292728132000000의 `LOCALIZATION_UNAVAILABLE`을 기록했다. main의 fault_seq는0이었다. 수신 버퍼 미적용이나 전체 네트워크 단절로 이 결과를 분류하지 않는다.
+
+추가 원본 IMU·Localization·세 ROI 기록을 수집한 정지 진단R3는848결합source·최대0.295초·READY100%·새HOLD0으로 통과했다. `d90_stationary_source_alignment_diagnostic_r3/` bag은 정상 종료했고 실주행하지 않았다. 이전 실패와 함께 유지한다. 이것만으로 간헐 source 문제의 수정 완료나 D 완료를 주장하지 않는다.
+
+과거 실제 D87 원본의 같은 유형을 더 읽어보면 IMU/odom source1795288336040000000과 LiDAR source1795288336041000000은1ms 어긋나고, 다음 IMU는0.334초 뒤다. 원래 main/roof 포인터는 LiDAR source 후약17.6/13.3ms에 이미 도착했다. 실제 D 실행 프로필의 pose 보간 한도0.25초로는 이 사이를 보간할 수 없다. 원본 `d87-original-moving-pose-source-brackets-r2.json`에 IMU CDR·odom·Ego·포인터·ROI 실패를 연결했다. 이전 문서의0.2초 표기는 실행 프로필0.25초로 정정했다. IMU 입력 간격과 EKF 최대 predict dt0.2초는 서로 다른 기준이다. 이 원인을 숨기거나 센서·보간·source 한도를 변경하지 않았다.
+
+새 정상90초 이후 모듈/프로필 불변과 현재 READY·정지·비활성·제어1을 다시 확인한 운영 입장은 `d90-post-analysis-stationary-admission-r3.json`에 기록했다. 첫2초 사전 관측의 상태 assertion은 출발 전에 실패했고 당시 세부 스냅샷이 없어 어떤 상태가 늦었는지는 확정하지 않는다. 모듈 차이0은 `d90-post-diagnostic-admission-mismatch-r3.json`, 연속 현재 상태는 `d90-post-diagnostic-current-preflight-r3.json`에 있다. 실패한 첫 정지 결과는 그대로 포함한 채, 정상 수신 운영 조건에서 동일 실제 배치로 경로 후보 변경을 시험한다. 모든 기존 안전 정지를 유지하고 간헐 source 문제 해결과 동적 회피 결과를 분리한다.
 
 ## NORMAL 입력과 출력 처리
 

@@ -23,7 +23,8 @@ def transition_length(pair,pose,speed_kmh):
     # its extra road length and rear exposure; no safety limit is increased.
     return max(26.,4.7*speed_kmh/3.6)*math.sqrt(max(1.,distance/max(.1,width)))
 
-def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None,approach_m=APPROACH_M):
+def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None,approach_m=APPROACH_M,geometry_only=False):
+    if type(geometry_only)is not bool:raise ValueError('D geometry preparation mode must be boolean')
     if not math.isfinite(approach_m) or not 4.<=approach_m<=APPROACH_M:
         raise ValueError('D_INVALID_APPROACH_GEOMETRY')
     v=speed_kmh/3.6;origin=pair.original_index.project(pose[:2]);lead_station=pair.original_index.project(lead['center_xy'])
@@ -53,11 +54,13 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
     # measured return handoff. Normal driving then supplies its own speed plan.
     horizon=max(2.,.3+v/(2*4.)+.6)
     tail_m=max(body.wheelbase_m+body.front_overhang_m+3.,v*horizon+3.,minimum_handoff_tail_m)
+    handoff_reference=getattr(pair,'native_handoff_reference',pair.original)
+    handoff_limit=arc(handoff_reference)[-1]
     required=end+tail_m
-    if required>pair.length:
+    if (required>handoff_limit or end>pair.length) and not geometry_only:
         raise ManeuverInfeasible('D_RETURN_SPACE_UNPROVEN',origin_s=origin,lead_s=lead_station,
             lead_upper_speed_mps=lead_speed,ego_speed_mps=v,required_finish_s=required,
-            available_finish_s=pair.length,transition_m=length,return_start_s=return_station)
+            available_finish_s=handoff_limit,available_return_finish_s=pair.length,transition_m=length,return_start_s=return_station)
     # A velocity forecast is not proof that the observed return gap will be
     # ready at its nominal crossing. Reserve additional *mapped* HOLD travel
     # before fixing the C2 return. The full native tail remains intact and the
@@ -65,14 +68,27 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
     if additional_hold_distance_m is not None and (not math.isfinite(additional_hold_distance_m) or additional_hold_distance_m<0.):
         raise ValueError('D_INVALID_ADDITIONAL_HOLD_RESERVATION')
     nominal_return_station=return_station
-    spare=max(0.,pair.length-required-.5)
+    spare=max(0.,min(pair.length-end,handoff_limit-required)-.5)
     extra_hold=spare if additional_hold_distance_m is None else min(additional_hold_distance_m,spare)
     return_station+=extra_hold;end=return_station+length
+    if geometry_only:
+        # Prepare immutable map geometry even while the measured warmup speed
+        # cannot yet complete it. This NEVER grants kinematic permission.
+        # A fresh owner proof must fit the SAME fixed latest return station.
+        return_station=min(pair.length-length-.5,handoff_limit-length-tail_m-.5)
+        if return_station<entry_station+v*2.:
+            raise ManeuverInfeasible('D_GEOMETRY_HOLD_SPACE_UNPROVEN',entry_end_s=entry_station,
+                latest_return_start_s=return_station,minimum_hold_m=v*2.)
+        end=return_station+length;extra_hold=max(0.,return_station-nominal_return_station)
     approach=matched_approach_prefix(pair.original,pose,curvature,origin,approach_m)
     future,tangent=sample(pair.original,origin+approach_m)
     entry=transition(future[:2],math.atan2(tangent[1],tangent[0]),curvature_at(pair.original,origin+approach_m),pair.adjacent,adjacent,length)
     adjacent_return=pair.adjacent_index.project(sample(pair.original,return_station)[0]);hold=center_suffix(pair.adjacent,adjacent,adjacent_return)
     p,t=sample(pair.adjacent,adjacent_return);back=transition(p[:2],math.atan2(t[1],t[0]),curvature_at(pair.adjacent,adjacent_return),pair.original,end,length)
-    tail=center_suffix(pair.original,end,end+tail_m)
+    tail=center_suffix(handoff_reference,end,end+tail_m)
     fixed=approach+entry[1:]+hold[1:]+back[1:]+tail[1:]
-    return dict(points=fixed,approach=approach,approach_m=approach_m,native_handoff_tail_m=tail_m,approach_end_s=origin+approach_m,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s+entry_time_penalty_s+extra_hold/v,entry_time_penalty_s=entry_time_penalty_s,nominal_entry_speed_kmh=entry_v*3.6,nominal_return_start_s=nominal_return_station,additional_mapped_hold_m=extra_hold,hold_reservation_policy='ALL_CERTIFIED_NATIVE_SPARE' if additional_hold_distance_m is None else 'EXPLICIT_CAPPED_NATIVE_SPARE',acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m,return_time_uncertainty_reserve_m=return_reserve)
+    result=dict(points=fixed,approach=approach,approach_m=approach_m,native_handoff_tail_m=tail_m,approach_end_s=origin+approach_m,entry=entry,hold=hold,back=back,entry_end_s=entry_station,return_start_s=return_station,return_end_s=end,transition_m=length,expected_passing_time_s=duration+acceleration_time_penalty_s+entry_time_penalty_s+extra_hold/v,entry_time_penalty_s=entry_time_penalty_s,nominal_entry_speed_kmh=entry_v*3.6,nominal_return_start_s=nominal_return_station,additional_mapped_hold_m=extra_hold,hold_reservation_policy='ALL_CERTIFIED_NATIVE_SPARE' if additional_hold_distance_m is None else 'EXPLICIT_CAPPED_NATIVE_SPARE',acceleration_time_penalty_s=acceleration_time_penalty_s,reserved_initial_speed_kmh=initial*3.6,lead_forward_mps=lead_speed,required_return_gap_m=return_gap_m,return_time_uncertainty_reserve_m=return_reserve)
+    if geometry_only:result.update(preparation_kinematic_permission=False,snapshot_kinematic_feasible=required<=handoff_limit and nominal_return_station+length<=pair.length,snapshot_required_finish_s=required)
+    if hasattr(pair,'native_handoff_reference'):
+        result.update(native_handoff_support_end_s=handoff_limit,native_handoff_reference_evidence=pair.native_handoff_evidence)
+    return result
