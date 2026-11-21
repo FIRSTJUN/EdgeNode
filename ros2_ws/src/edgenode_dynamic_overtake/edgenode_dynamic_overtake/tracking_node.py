@@ -12,6 +12,8 @@ from .fixed_sensor_calibration import sensor_profiles
 from .paired_scene import pair_frame,OrderedAtomicPublisher
 from .source_ego_speed import source_raw_position_velocity,apply_source_speed
 from .adaptive_ego_velocity import BASIS as ADAPTIVE_EGO_BASIS,measured_source_velocity
+from .kinematic_time import BASIS as KINEMATIC_TIME_BASIS,KinematicTimeHistory
+from .ancillary_surfaces import BASIS as BODY_PARTS_BASIS,add_source_body_parts
 from edgenode_dynamic_tracking.ego_history import EgoHistory
 from morai_ros2_msgs.msg import EgoVehicleStatus
 from rcl_interfaces.msg import ParameterDescriptor
@@ -21,7 +23,7 @@ from std_srvs.srv import Trigger
 import rclpy
 
 class TaggedPublisher:
-    def __init__(self,publisher,filter_provider,scene_provider,fusion_provider=None,ego_speed_provider=None,atomic_publisher=None,frame_provider=None,health_publisher=None):self.health_publisher=health_publisher;self.atomic_publisher=atomic_publisher;self.frame_provider=frame_provider;self.atomic_identity=None;self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider;self.fusion_provider=fusion_provider;self.ego_speed_provider=ego_speed_provider
+    def __init__(self,publisher,filter_provider,scene_provider,fusion_provider=None,ego_speed_provider=None,atomic_publisher=None,frame_provider=None,health_publisher=None,kinematic_time_provider=None,body_parts_enabled=False):self.kinematic_time_provider=kinematic_time_provider;self.body_parts_enabled=body_parts_enabled;self.health_publisher=health_publisher;self.atomic_publisher=atomic_publisher;self.frame_provider=frame_provider;self.atomic_identity=None;self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider;self.fusion_provider=fusion_provider;self.ego_speed_provider=ego_speed_provider
     def publish(self,message):
         value=json.loads(message.data);value['base_tracking_files']=value.get('files',{});value['files']=manifest();value.update(base_tracking_implementation_sha256=c_sha(),implementation_sha256=implementation_sha256(),mode='D_ANISOTROPIC_LANE_FOLLOWING_TRACKING',process_assumption=dict(longitudinal_acceleration_std_mps2=1.5,lateral_acceleration_std_mps2=.15,isotropic_when_unaligned=True,visible_face_hypothesis='EGO_VIEW_CONSISTENT_D_PRIOR'))
         for track in value['tracks']:
@@ -37,6 +39,9 @@ class TaggedPublisher:
             if not value['fixed_sensor_fusion']['ready']:
                 value['ready']=False;value['reason']='D_FIXED_SENSOR_SOURCE_PAIR_UNAVAILABLE'
                 for track in value['tracks']:track['usable']=False
+        if self.kinematic_time_provider is not None:
+            value['kinematic_time']=self.kinematic_time_provider(value.get('source_stamp_ns'))
+        if self.body_parts_enabled:add_source_body_parts(value)
         message.data=json.dumps(value,allow_nan=False,separators=(',',':'));self.publisher.publish(message)
         if self.health_publisher is not None:
             frame=self.frame_provider()
@@ -46,7 +51,7 @@ class TaggedPublisher:
         if self.atomic_publisher is not None and value['ready']:
             frame=self.frame_provider()
             if frame is not None and frame['status']['source_stamp_ns']==value.get('source_stamp_ns'):
-                identity=(value['source_stamp_ns'],value['ready'],value.get('reason'))
+                identity=(value['source_stamp_ns'],value['ready'],value.get('reason'),bool(value.get('kinematic_time')))
                 if identity!=self.atomic_identity:
                     joined=pair_frame(frame,value)
                     self.atomic_publisher.publish(String(data=json.dumps(joined,allow_nan=False,separators=(',',':'))))
@@ -54,14 +59,21 @@ class TaggedPublisher:
 
 class RoadTrackingNode(DynamicTrackingNode):
     def __init__(self):
-        self.raw_ego_positions=EgoHistory();self.source_main_frame=None
+        self.raw_ego_positions=EgoHistory();self.kinematic_history=KinematicTimeHistory();self.source_main_frame=None
         self.source_pairs=SourceTriples();self.main_pair_guard=SensorReadiness(allow_transient_history=True);self.roof_pair_guard=SensorReadiness(allow_transient_history=True);self.rear_pair_guard=SensorReadiness(allow_transient_history=True);self.scene={};self.paired_sources=0
         super().__init__()
         self.declare_parameter('d_relative_ego_velocity_basis','RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ParameterDescriptor(read_only=True))
+        self.declare_parameter('d_kinematic_time_basis','disabled',ParameterDescriptor(read_only=True))
+        self.declare_parameter('d_source_body_part_ownership','disabled',ParameterDescriptor(read_only=True))
+        time_basis=self.get_parameter('d_kinematic_time_basis').value
+        body_parts=self.get_parameter('d_source_body_part_ownership').value
+        if time_basis not in ('disabled',KINEMATIC_TIME_BASIS):raise ValueError('Unsupported D kinematic time basis')
+        if body_parts not in ('disabled',BODY_PARTS_BASIS):raise ValueError('Unsupported D source body ownership')
         velocity_basis=self.get_parameter('d_relative_ego_velocity_basis').value
         if velocity_basis not in ('RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ADAPTIVE_EGO_BASIS):raise ValueError('Unsupported D relative Ego velocity source')
         source_velocity=(lambda stamp:measured_source_velocity(self.raw_ego_positions,stamp,acceleration_std_mps2=self.get_parameter('acceleration_std_mps2').value)) if velocity_basis==ADAPTIVE_EGO_BASIS else (lambda stamp:source_raw_position_velocity(self.raw_ego_positions,stamp))
         self.create_subscription(EgoVehicleStatus,'/ego_vehicle_status',self.raw_ego_position,10)
+        if time_basis==KINEMATIC_TIME_BASIS:self.create_subscription(EgoVehicleStatus,'/ego_vehicle_status',self.reported_ego_time,10)
         self.tracker=ViewConsistentTracker.from_existing(self.tracker)
         for key,value in [('d_rear_tracking_roi_max_x_m',-3.),('d_rear_tracking_edge_margin_m',.25)]:self.declare_parameter(key,value,ParameterDescriptor(read_only=True))
         self.tracker.rear_roi_max_x_m=self.get_parameter('d_rear_tracking_roi_max_x_m').value
@@ -90,15 +102,21 @@ class RoadTrackingNode(DynamicTrackingNode):
             self.paired_sources+=1
             return result
         self.tracker.update=update
-        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,source_velocity,self.atomic_pub,lambda:self.source_main_frame,self.health_pub)
+        clock=self.kinematic_history.estimate if time_basis==KINEMATIC_TIME_BASIS else None
+        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,source_velocity,self.atomic_pub,lambda:self.source_main_frame,self.health_pub,clock,body_parts==BODY_PARTS_BASIS)
         self.create_subscription(String,'/perception/roof_front_lidar_frame',self.roof_frame,1)
         self.create_subscription(String,'/perception/rear_lidar_frame',self.rear_frame,1)
     def raw_ego_position(self,message):
         source=message.header.stamp.sec*10**9+message.header.stamp.nanosec
         if not -.05<=(self.get_clock().now().nanoseconds-source)/1e9<=.6:return
         self.raw_ego_positions.add(source,(message.position.x,message.position.y,0.),0.)
+    def reported_ego_time(self,message):
+        source=message.header.stamp.sec*10**9+message.header.stamp.nanosec
+        if not -.05<=(self.get_clock().now().nanoseconds-source)/1e9<=.6:return
+        self.kinematic_history.add(source,(message.position.x,message.position.y),math.hypot(message.velocity.x,message.velocity.y,message.velocity.z))
     def reset(self,request,response):
-        self.source_pairs=SourceTriples();self.scene={};self.source_main_frame=None
+        self.source_pairs=SourceTriples();self.scene={};self.source_main_frame=None;self.kinematic_history=KinematicTimeHistory()
+        if isinstance(self.pub,TaggedPublisher) and self.pub.kinematic_time_provider is not None:self.pub.kinematic_time_provider=self.kinematic_history.estimate
         return super().reset(request,response)
     def frame(self,msg):
         self.add_source('main',msg,self.main_pair_guard)

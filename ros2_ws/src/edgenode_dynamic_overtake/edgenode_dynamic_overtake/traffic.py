@@ -15,12 +15,16 @@ def rectangle(center,yaw,length,width):
     return tuple(tuple(c+a*f+b*l) for a,b in ((-length/2,-width/2),(length/2,-width/2),(length/2,width/2),(-length/2,width/2)))
 
 def projected_piece(track,seconds,source_age,acceleration_std,lateral_std=.15):
-    t=seconds+source_age;v=np.asarray(track['velocity_xy_mps']);center=np.asarray(track['center_xy'])+t*v
-    H=np.array(((1.,0.,t,0.),(0.,1.,0.,t)));G=np.eye(2)*t*t/2
     yaw=track['heading_rad'];forward=np.array((math.cos(yaw),math.sin(yaw)));left=np.array((-forward[1],forward[0]))
-    lateral_std=lateral_std if track.get('road_motion_conditioned',False) else acceleration_std
-    process=acceleration_std**2*np.outer(forward,forward)+lateral_std**2*np.outer(left,left)
-    covariance=H@np.asarray(track['covariance'])@H.T+G@process@G.T
+    if 'd_source_motion' in track:
+        from .reported_time import projected_moments
+        center,covariance=projected_moments(track,seconds,source_age,acceleration_std,lateral_std)
+    else:
+        t=seconds+source_age;v=np.asarray(track['velocity_xy_mps']);center=np.asarray(track['center_xy'])+t*v
+        H=np.array(((1.,0.,t,0.),(0.,1.,0.,t)));G=np.eye(2)*t*t/2
+        lateral_std=lateral_std if track.get('road_motion_conditioned',False) else acceleration_std
+        process=acceleration_std**2*np.outer(forward,forward)+lateral_std**2*np.outer(left,left)
+        covariance=H@np.asarray(track['covariance'])@H.T+G@process@G.T
     along=2*math.sqrt(max(0.,float(forward@covariance@forward)))+.1
     across=2*math.sqrt(max(0.,float(left@covariance@left)))+.1
     padding=[a*forward+b*left for a,b in ((-along,-across),(along,-across),(along,across),(-along,across))]

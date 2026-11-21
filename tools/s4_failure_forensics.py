@@ -25,21 +25,31 @@ def dump(path, value):
 def messages(directory, topics, start, end):
     from rclpy.serialization import deserialize_message
     from rosidl_runtime_py.utilities import get_message
+    if list((directory/'bag').glob('*.db3.zstd')):
+        from s4_native_bag import databases
+        with databases(directory/'bag')as files:
+            for database in files:yield from database_messages(database,topics,start,end)
+        return
     archived=list((directory / 'bag').glob('*.db3.gz'))+list((directory / 'bag').glob('*.db3.zst'))
     if archived:
         raise RuntimeError('Archived bag requires verified restore to a new trial view before audit: '+str(directory))
     for database in sorted((directory / 'bag').glob('*.db3')):
-        with sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True) as connection:
-            kinds = {i: (name, get_message(kind)) for i, name, kind in
-                     connection.execute('select id,name,type from topics') if name in topics}
-            if not kinds:
-                continue
-            placeholders = ','.join('?' for _ in kinds)
-            query = ('select topic_id,timestamp,data from messages where topic_id in (' +
-                     placeholders + ') and timestamp between ? and ? order by timestamp')
-            for tid, ns, data in connection.execute(query, (*kinds, start, end)):
-                name, kind = kinds[tid]
-                yield name, ns, deserialize_message(data, kind)
+        yield from database_messages(database,topics,start,end)
+
+
+def database_messages(database,topics,start,end):
+    from rclpy.serialization import deserialize_message
+    from rosidl_runtime_py.utilities import get_message
+    with sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True) as connection:
+        kinds = {i: (name, get_message(kind)) for i, name, kind in
+                 connection.execute('select id,name,type from topics') if name in topics}
+        if not kinds:return
+        placeholders = ','.join('?' for _ in kinds)
+        query = ('select topic_id,timestamp,data from messages where topic_id in (' +
+                 placeholders + ') and timestamp between ? and ? order by timestamp')
+        for tid, ns, data in connection.execute(query, (*kinds, start, end)):
+            name, kind = kinds[tid]
+            yield name, ns, deserialize_message(data, kind)
 
 
 def coasting_evidence(directory, summary, rows, boundaries, body, path, index):

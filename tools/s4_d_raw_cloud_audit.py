@@ -6,6 +6,7 @@ from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import PointCloud2
 from s4_failure_forensics import messages
 from edgenode_dynamic_overtake.raw_cloud_transport import source_stamp
+from s4_d_cas_evidence import read_source
 
 def digest_message(message):
     fields=[(f.name,f.offset,f.datatype,f.count) for f in message.fields]
@@ -17,7 +18,7 @@ def main():
     summary=json.loads((directory/'summary.json').read_text());assert summary['rosbag_exit_code']==0 and summary['rosbag_metadata_present']
     archive=directory/'ray-source-archive';manifest=json.loads((archive/'manifest.json').read_text());sources={};errors=[]
     for record in manifest['raw_cloud_cdr_files']:
-        data=(archive/record['path']).read_bytes();ns=record['source_ns']
+        data=read_source(archive,manifest,record);ns=record['source_ns']
         if len(data)!=record['bytes'] or hashlib.sha256(data).hexdigest()!=record['sha256'] or source_stamp(data)!=ns:errors.append(dict(source_ns=ns,reason='ORIGINAL_CDR_INTEGRITY'));continue
         cloud=deserialize_message(data,PointCloud2)
         if cloud.header.frame_id!='d_roof_lidar':errors.append(dict(source_ns=ns,reason='FIXED_FRAME_CHANGED'))
@@ -35,7 +36,7 @@ def main():
     first=summary['drive_started_ros_ns']-600_000_000;last=summary['supervisor_stop_requested_ros_ns']+600_000_000;decision_sources=set()
     main_sources={};main_pointers=set();main_matches=set()
     for record in manifest.get('main_raw_cloud_cdr_files',[]):
-        data=(archive/record['path']).read_bytes();source=record['source_ns']
+        data=read_source(archive,manifest,record);source=record['source_ns']
         if len(data)!=record['bytes'] or hashlib.sha256(data).hexdigest()!=record['sha256'] or source_stamp(data)!=source:
             errors.append(dict(source_ns=source,reason='MAIN_ORIGINAL_CDR_INTEGRITY'));continue
         cloud=deserialize_message(data,PointCloud2)

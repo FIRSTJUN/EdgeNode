@@ -30,7 +30,8 @@ from .speed_policy import entry_speed,stage_speed_cap
 from .deadline import PlanningTransactionDeferred
 
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,**kwargs):
+        self.reported_time_enabled=reported_time_enabled
         self.input_admitter=input_admitter;self.lateral_admission_allowed=True
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
         if not self.lane_clearance_offsets_m or any(not 0.<=x<=.6 for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
@@ -340,6 +341,14 @@ class DynamicPlanner(Static20Planner):
             # Cancel only uncommitted static search; retain the normal guard,
             # its exact static history and last observed vehicle solids.
             completed=self.dynamic_completed;LaneCandidatePlanner.reset(self);self.dynamic_completed=completed
+        if getattr(self,'reported_time_enabled',False) and (traffic_risk or retained_mover or self.dynamic is not None):
+            from .reported_time import reported_time_view
+            converted=reported_time_view(value)
+            if converted is None:
+                if self.dynamic is not None:return self.stop('D_KINEMATIC_TIME_UNPROVEN_DURING_MANEUVER')
+                self.dynamic_debug=dict(kinematic_time_ready=False)
+                return self._follow(reference,groups,pose,kwargs,reason='D_KINEMATIC_TIME_WARMUP')
+            value=converted
         lead=self._lead(value,reference,pose)
         if self.dynamic is None and not kwargs.get('motion_authorized',False):
             self._refresh_normal_bank(kwargs)

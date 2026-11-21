@@ -32,9 +32,11 @@ def audit(directory,tag):
     preserved=directory/'ray-source-archive';manifest=preserved/'manifest.json'
     if manifest.exists():
         import hashlib,struct
-        for row in json.loads(manifest.read_text())['files']:
+        from s4_d_cas_evidence import read_source
+        ledger=json.loads(manifest.read_text())
+        for row in ledger['files']:
             filename=(preserved/row['path']).resolve();assert filename.is_relative_to(preserved.resolve())
-            data=filename.read_bytes();assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
+            data=read_source(preserved,ledger,row);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
             magic,source=struct.unpack_from('<8sQ',data);assert magic==b'EDNDRAY1' and source==row['source_ns'] and (len(data)-16)%24==0
             for key in required-set(archive):
                 if key[1]==source and key[2]==row['sha256']:

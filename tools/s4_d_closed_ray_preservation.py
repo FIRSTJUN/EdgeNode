@@ -79,7 +79,11 @@ def archive(trial):
 def restore(trial,output):
     proof=json.loads((trial/'lossless-ray-source-preservation.json').read_text())
     assert proof['full_member_round_trip_verified'] and not output.exists()
-    target=trial/proof['archive'];assert file_digest(target)[0]==proof['archive_sha256']
+    target=trial/proof['archive']
+    if not target.exists()and(trial/'failed-ray-archive-cas/recipe.json').exists():
+        from s4_d_failed_archive_cas import restore_members
+        return restore_members(trial,output)
+    assert file_digest(target)[0]==proof['archive_sha256']
     output.mkdir(parents=True);seen=set()
     with tarfile.open(target,'r:gz')as tar:
         for member in tar:

@@ -53,6 +53,7 @@ p.add_argument('--additional-obstacle',action='append',default=[],metavar='LINK:
 p.add_argument('--approach-speed-kmh',type=float,default=10.)
 p.add_argument('--seconds',type=float,default=100.)
 p.add_argument('--record-bag',action='store_true')
+p.add_argument('--evidence-format',choices=('legacy','native_compact'),default='legacy',help='D-only new capture format; original bytes verified, no existing evidence replaced')
 p.add_argument('--expect-follow',action='store_true',help='Require NORMAL moving follow for the requested duration; do not count it as a completed overtake')
 p.add_argument('--normal-resume-seconds',type=float,default=3.,help='Continuous post-return NORMAL driving required for D qualification')
 p.add_argument('--normal-speed-floor-kmh',type=float,default=18.,help='Post-return measured and commanded speed floor in the straight D20 trial')
@@ -206,9 +207,9 @@ def resize_trial_actor(monitor,actor,footprint_scale,height_scale):
   scale_axes='MORAI model X width, Y height, Z length; measured box X width, Y length, Z height')
 def interrupted(*args):raise KeyboardInterrupt()
 for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,interrupted)
-rclpy.init(signal_handler_options=SignalHandlerOptions.NO);n=Recorder();summary={};rows=[];path_fingerprints={};new_actor=None;spawned_actors=[];ego=None;original=None;mission=None;bag=None;bag_log=None;ray_archive=None;ray_archive_log=None;perception_paused_pid=None
+rclpy.init(signal_handler_options=SignalHandlerOptions.NO);n=Recorder();summary={};rows=[];path_fingerprints={};new_actor=None;spawned_actors=[];ego=None;original=None;mission=None;bag=None;bag_log=None;ray_archive=None;ray_archive_log=None;perception_paused_pid=None;native_build=None
 def start_bag():
- global bag,bag_log,ray_archive,ray_archive_log
+ global bag,bag_log,ray_archive,ray_archive_log,native_build
  if a.record_bag:
   topics=['/dynamic_overtake/imu_source_frame','/dynamic_overtake/imu_source_status','/dynamic_overtake/paired_main_raw_cloud','/dynamic_overtake/paired_roof_raw_cloud','/dynamic_overtake/coordinated_source_status','/dynamic_overtake/tracking_health','/dynamic_overtake/tracked_main_frame','/dynamic_overtake/rear_lidar_obstacle_node/detector_runtime','/dynamic_overtake/roof_front_lidar_obstacle_node/detector_runtime','/perception/rear_lidar_diagnostics','/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
    '/control/lookahead_distance','/collision_data','/lidar/points','/Imu','/gps',
@@ -222,8 +223,15 @@ def start_bag():
    '/planning/diagnostics','/planning/goal_state','/planning/normal_speed_debug','/dynamic_tracking/tracks','/control/pure_pursuit_steering','/planning/lane_candidates','/planning/phase_d_runtime']
   bag_log=(a.output/'rosbag-console.log').open('w')
   ray_archive_log=(a.output/'ray-archive-console.log').open('x')
-  ray_archive=subprocess.Popen([sys.executable,str(Path(__file__).with_name('s4_d_ray_archive.py')),str(a.output/'ray-source-archive')],stdout=ray_archive_log,stderr=subprocess.STDOUT)
-  bag=subprocess.Popen(['ros2','bag','record','-o',str(a.output/'bag'),*topics],stdout=bag_log,stderr=subprocess.STDOUT,start_new_session=True)
+  compact=a.evidence_format=='native_compact'
+  ray_archive=subprocess.Popen([sys.executable,str(Path(__file__).with_name('s4_d_ray_archive.py')),str(a.output/'ray-source-archive'),*(['--compact']if compact else [])],stdout=ray_archive_log,stderr=subprocess.STDOUT)
+  native_options=[];bag_env=None
+  if compact:
+   from s4_native_bag import recorder_environment
+   bag_env,native_build=recorder_environment(a.output/'bag',a.output/'native-sqlite-byte-verification.jsonl')
+   native_options=['--compression-mode','file','--compression-format','zstd','--compression-threads','1','--compression-queue-size','0','--max-bag-size',str(64*1024**2)]
+  bag=subprocess.Popen(['ros2','bag','record',*native_options,'-o',str(a.output/'bag'),*topics],stdout=bag_log,stderr=subprocess.STDOUT,start_new_session=True,env=bag_env)
+  summary['evidence_format']=a.evidence_format
   n.spin(2.)
   if bag.poll() is not None:raise RuntimeError('rosbag recorder failed to start')
 saved=Path('/workspace/local_data/kcity_routes/kcity_demo_route.yaml');saved_hash=hashlib.sha256(saved.read_bytes()).hexdigest()
@@ -645,9 +653,15 @@ finally:
   summary['rosbag_metadata_present']=(a.output/'bag'/'metadata.yaml').exists()
  if bag_log is not None:bag_log.close()
  if ray_archive is not None:
-  ray_archive.terminate();ray_archive.wait(timeout=15.)
+  ray_archive.terminate();ray_archive.wait(timeout=90.)
   summary['ray_source_archive_exit_code']=ray_archive.returncode
  if ray_archive_log is not None:ray_archive_log.close()
+ if native_build is not None:
+  try:
+   from s4_native_bag import seal
+   proof=seal(a.output/'bag',a.output/'native-sqlite-byte-verification.jsonl',native_build)
+   summary['native_bag_full_byte_verification']=dict(success=proof['success'],total_messages=proof['total_messages'],chunks=len(proof['files']))
+  except Exception as error:summary['native_bag_verification_error']=str(error);summary['success']=False
  try:writer.close()
  except Exception as error:summary['recorder_error']=str(error);summary['success']=False
  summary['observer_inbox_refresh_events']=[dict(t_s=row['t'],**row['observer_inbox_refresh']) for row in rows if 'observer_inbox_refresh' in row]
