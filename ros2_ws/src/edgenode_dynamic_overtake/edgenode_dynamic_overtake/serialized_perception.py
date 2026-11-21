@@ -32,6 +32,8 @@ class OriginalInputDrain:
                                ParameterDescriptor(read_only=True))
         self.original_inputs_drained = 0
         self.original_complete_successor_promotions = 0
+        from .epoch_ingress import install_reference_queue
+        install_reference_queue(self)
 
     def original_imu(self, message):
         self.imu_callback(decode(json.loads(message.data)))

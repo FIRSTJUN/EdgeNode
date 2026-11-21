@@ -13,7 +13,7 @@
     "seconds": 1.3
   },
   "sensors_and_native_pins": 19,
-  "actual": "정지 검증 진행 중; 실제 추월 미검증",
+  "actual": "실제 동일 배치 실패; NORMAL 잔류와 새 source HOLD1, 장면복원·실제정지 후 스택종료·제어0",
   "files": {
     "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-selected-regressions-r1.xml": {
       "bytes": 166201,
@@ -81,7 +81,7 @@
     },
     "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d91-warmup-first-actual-r1.py": {
       "bytes": 5552,
-      "sha256": "1b0a37efa6e41bb9d88d8ac70b2d83e50f71cc36a190145f775ca43e65c1aea8"
+      "sha256": "897e80983c0400b01a672641290d345ef45e515d43bcf0a342956f72ad9af5f6"
     },
     "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-owned-stop-after-actual-r2.json": {
       "bytes": 6739,
@@ -90,6 +90,56 @@
     "/workspace/local_data/s4_d_fixed_sensor_20261120/d87-original-moving-pose-source-brackets-r2.json": {
       "bytes": 137969,
       "sha256": "aaf72e80fe382369dec93d4ed48dbfb44605e382ae323a7a0f2e9cbe8990c141"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-warmup-r1-ready.json": {
+      "bytes": 72007,
+      "sha256": "6abe57ca528bc1d277f286f5c7440c5f53174bd098a852035203633b4e7abe39"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-warmup-r1-passive90.json": {
+      "bytes": 4839773,
+      "sha256": "651d8919d77a7fff6ad92090bb9b59d3a6115c3808d82c6c32969f95f7b6ff83"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-warmup-r1-startup-actuator-ack.json": {
+      "bytes": 529562,
+      "sha256": "0b8411d053ffef7f08a296bfb428a09b1eea4116b69dc321475b773c48cf771a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-warmup-r1-actual-getters-and-diagnostics.json": {
+      "bytes": 71305,
+      "sha256": "12d21bdbaad1cc2ce323a16101d46a20feb0852a00d635a0391e74646c26accd"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-owned-stop-after-actual-r1.json": {
+      "bytes": 6690,
+      "sha256": "f55f6f6daac2b57d41f1759bd09f94bdcf506c5f37910082c35a222500333880"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-source-layer-summary-r1.json": {
+      "bytes": 1230,
+      "sha256": "6a869069a08916dff9b127eff3083ea7175afbc5062ddf4b210451681d244a33"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-original-hold-source-chain-r1.json": {
+      "bytes": 461335,
+      "sha256": "69e7d0d6ddba4103e83ace5cba25e1f939550e15abac9277fd1d7f9ec80e3835"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-original-cloud-gap-versus-dispatch-r1.json": {
+      "bytes": 1615,
+      "sha256": "8aefba8f599a76bc04088a819f47d7ab36dc68ac4ec3c80ed633c791abcdaa72"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-actual-entry-and-hold-forensics-r1.json": {
+      "bytes": 29328,
+      "sha256": "ebfe156c745e917a701fc0381e28e16b1975a5c92805420a8a7cb7401575df26"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91_warmup_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "bytes": 954513,
+      "sha256": "6c9540b85625c293e5ec955fb565521e1a903ba1b765155a82d3c9204c79972f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91_warmup_fixed_start5_npc25_k5_pass20_r1/strict-safety-d91-warmup-first-r1.json": {
+      "bytes": 596,
+      "sha256": "688c98b035426c88ac7b3e9ea8b08ee3eea2168a8499aa4c5074dfb617662fa7"
     }
+  },
+  "stationary90": {
+    "paired": 848,
+    "max_gap_s": 0.312,
+    "ready_fraction": 1.0,
+    "holds": 0
   }
 }

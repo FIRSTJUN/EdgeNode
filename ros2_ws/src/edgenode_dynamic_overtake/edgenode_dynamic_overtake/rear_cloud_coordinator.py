@@ -63,6 +63,8 @@ class ThreeViewCloudCoordinator(CloudCoordinator):
     def __init__(self):
         super().__init__()
         self.schedule=PipelinedThreeViewCloudSchedule()
+        from .epoch_ingress import install_pair_publishers
+        install_pair_publishers(self)
         self.create_subscription(String,'/perception/rear_lidar_frame',lambda msg:self.ack('rear',msg),5)
 
     def status(self):
