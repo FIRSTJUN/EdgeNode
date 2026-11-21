@@ -20,11 +20,16 @@ def digest(stream):
     return h.hexdigest(),size
 def file_digest(filename):
     with filename.open('rb') as stream:return digest(stream)
-def compress(trial,codec='gzip',restoration_receipt=None,include_closed_d_success=False,include_closed_d_calibration=False,include_closed_legacy_s4=False):
+def compress(trial,codec='gzip',restoration_receipt=None,include_closed_d_success=False,include_closed_d_calibration=False,include_closed_legacy_s4=False,closed_failed_only=False):
     trial=trial.resolve();assert trial.is_dir()
     legacy=any(trial.is_relative_to(root) and trial!=root for root in LEGACY_ROOTS)
     assert trial.parent in ROOTS or include_closed_legacy_s4 and legacy
     summary=json.loads((trial/'summary.json').read_text())
+    if closed_failed_only:
+        assert not legacy and trial.parent in ROOTS
+        assert summary.get('error') and summary.get('success') is not True,'Only closed failed D evidence authorized'
+        from s4_d_closed_transport_preservation import stopped
+        stopped()
     stationary=bool(include_closed_d_calibration
         and trial.parent==ROOTS[1]
         and summary.get('scope')=='STATIONARY_EXTRINSIC_DATA_COLLECTION_NOT_DRIVING_QUALIFICATION')
@@ -39,6 +44,8 @@ def compress(trial,codec='gzip',restoration_receipt=None,include_closed_d_succes
         before=summary['actors_before']['states'];after=summary['actors_after']['states']
         assert sorted(x['actor_info']['id']['value'] for x in before)==sorted(x['actor_info']['id']['value'] for x in after)
         restoration_evidence.update(stationary_no_motion_or_relocation=True,original_inventory_restored=True,original_summary_unchanged=True)
+    elif closed_failed_only:
+        restoration_evidence.update(closed_failed_only=True,all_d_runtime_writers_stopped=True,original_failed_summary_unchanged=True,scene_restoration_not_inferred_from_storage_preservation=True)
     elif not summary.get('restored'):
         # One historical observer/RPC failure recovered in a separate, already
         # recorded physical recovery. Never rewrite its original failed summary.
@@ -105,7 +112,7 @@ def restore(trial,output):
         assert file_digest(destination)==(row['original_sha256'],row['original_bytes'])
     return dict(restored=str(output),byte_identical_to_original=True)
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=('compress','restore'));p.add_argument('trial',type=Path);p.add_argument('--output',type=Path);p.add_argument('--codec',choices=('gzip','zstd'),default='gzip');p.add_argument('--restoration-receipt',type=Path);p.add_argument('--include-closed-d-success','--include-closed-success',action='store_true',help='Explicitly include restored prototype successes; completed v61/A/B/C roots remain excluded');p.add_argument('--include-closed-d-calibration',action='store_true',help='Include closed D stationary calibration with no-motion and restored-inventory evidence; all original SHA and byte proofs remain required');p.add_argument('--include-closed-legacy-s4',action='store_true',help='Explicitly allow older closed S4 experiment roots only; sealed v61/A/B/C result roots remain excluded');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=('compress','restore'));p.add_argument('trial',type=Path);p.add_argument('--output',type=Path);p.add_argument('--codec',choices=('gzip','zstd'),default='gzip');p.add_argument('--restoration-receipt',type=Path);p.add_argument('--include-closed-d-success','--include-closed-success',action='store_true',help='Explicitly include restored prototype successes; completed v61/A/B/C roots remain excluded');p.add_argument('--include-closed-d-calibration',action='store_true',help='Include closed D stationary calibration with no-motion and restored-inventory evidence; all original SHA and byte proofs remain required');p.add_argument('--include-closed-legacy-s4',action='store_true',help='Explicitly allow older closed S4 experiment roots only; sealed v61/A/B/C result roots remain excluded');p.add_argument('--closed-failed-only',action='store_true',help='User-authorized closed failed D only; all D runtime writers must be stopped; never infer scene restoration');a=p.parse_args()
     if a.action=='restore':assert a.output is not None
-    print(json.dumps(compress(a.trial,a.codec,a.restoration_receipt,a.include_closed_d_success,a.include_closed_d_calibration,a.include_closed_legacy_s4) if a.action=='compress' else restore(a.trial,a.output),indent=2))
+    print(json.dumps(compress(a.trial,a.codec,a.restoration_receipt,a.include_closed_d_success,a.include_closed_d_calibration,a.include_closed_legacy_s4,a.closed_failed_only) if a.action=='compress' else restore(a.trial,a.output),indent=2))
 if __name__=='__main__':main()
