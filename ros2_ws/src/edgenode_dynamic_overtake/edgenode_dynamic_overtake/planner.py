@@ -30,7 +30,10 @@ from .speed_policy import entry_speed,stage_speed_cap
 from .deadline import PlanningTransactionDeferred
 
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,**kwargs):
+        if not math.isfinite(approach_distance_m) or not 4.<=approach_distance_m<=APPROACH_M:
+            raise ValueError('D_INVALID_APPROACH_GEOMETRY')
+        self.approach_distance_m=approach_distance_m
         self.reported_time_enabled=reported_time_enabled
         self.input_admitter=input_admitter;self.lateral_admission_allowed=True
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
@@ -163,7 +166,7 @@ class DynamicPlanner(Static20Planner):
                 if not rear['proven']:check['rejected']='D_REAR_UNPROVEN';continue
             else:check['rear_permission_not_evaluated']=True
             measured_speed=min(kwargs['speed_kmh'],self.config.avoid_speed_kmh)
-            try:m=maneuver(pair,pose,kwargs['actual_curvature'],self.config.avoid_speed_kmh,lead['track'],self.body,minimum_handoff_tail_m=self._rollout_distance(self.config.avoid_speed_kmh)+3.,initial_speed_kmh=kwargs['speed_kmh'],entry_speed_kmh=self._entry_speed())
+            try:m=maneuver(pair,pose,kwargs['actual_curvature'],self.config.avoid_speed_kmh,lead['track'],self.body,minimum_handoff_tail_m=self._rollout_distance(self.config.avoid_speed_kmh)+3.,initial_speed_kmh=kwargs['speed_kmh'],entry_speed_kmh=self._entry_speed(),approach_m=getattr(self,'approach_distance_m',APPROACH_M))
             except ValueError as error:
                 check['rejected']=str(error);check['infeasible_context']=getattr(error,'context',{});continue
             m['lane_clearance_offset_m']=offset
