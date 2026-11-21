@@ -14,6 +14,7 @@ from .source_ego_speed import source_raw_position_velocity,apply_source_speed
 from .adaptive_ego_velocity import BASIS as ADAPTIVE_EGO_BASIS,measured_source_velocity
 from .kinematic_time import BASIS as KINEMATIC_TIME_BASIS,KinematicTimeHistory
 from .ancillary_surfaces import BASIS as BODY_PARTS_BASIS,add_source_body_parts
+from .source_association import BASIS as SOURCE_ASSOCIATION_BASIS
 from .snapshot_wire import BASIS as WIRE_BASIS,ExactSnapshotPublisher
 from edgenode_dynamic_tracking.ego_history import EgoHistory
 from morai_ros2_msgs.msg import EgoVehicleStatus
@@ -34,6 +35,11 @@ class TaggedPublisher:
             track['observed_axis_motion_evidence']=getattr(original,'axis_motion_evidence',None)
         if self.ego_speed_provider is not None:apply_source_speed(value,self.ego_speed_provider(value.get('source_stamp_ns')))
         value['observation_scene']=self.scene_provider()
+        if getattr(self.filter_provider(),'source_support_association',False):
+            value['source_support_association']=dict(basis=SOURCE_ASSOCIATION_BASIS,
+                merged_views=getattr(self.filter_provider(),'source_association_evidence',[]),
+                contained_parts=getattr(self.filter_provider(),'source_part_associations',[]),
+                raw_collision_solids_unchanged=True)
         value['rear_tracking_evidence']=getattr(self.filter_provider(),'rear_tracking_evidence',None)
         if self.fusion_provider is not None:
             value['fixed_sensor_fusion']=self.fusion_provider()
@@ -70,6 +76,9 @@ class RoadTrackingNode(DynamicTrackingNode):
         self.declare_parameter('d_source_body_part_ownership','disabled',ParameterDescriptor(read_only=True))
         self.declare_parameter('d_atomic_snapshot_wire_format','json',ParameterDescriptor(read_only=True))
         self.declare_parameter('d_pair_fault_diagnostics',False,ParameterDescriptor(read_only=True))
+        self.declare_parameter('d_source_support_association','disabled',ParameterDescriptor(read_only=True))
+        source_association=self.get_parameter('d_source_support_association').value
+        if source_association not in ('disabled',SOURCE_ASSOCIATION_BASIS):raise ValueError('Unsupported D source support association')
         self.pair_fault_diagnostics=self.get_parameter('d_pair_fault_diagnostics').value
         self.last_pair_failure=None;self._pair_fault_log_ns=0
         wire_format=self.get_parameter('d_atomic_snapshot_wire_format').value
@@ -93,6 +102,8 @@ class RoadTrackingNode(DynamicTrackingNode):
             row=nearest_native(self.tracker.matcher,center)
             return math.radians(row[1]) if row is not None and row[0]<=2.2 else None
         self.tracker.filter=RoadObstacleTracking(self.get_parameter('measurement_std_m').value,self.get_parameter('acceleration_std_mps2').value,self.get_parameter('max_missed_sec').value,heading_provider=heading)
+        self.tracker.source_support_association=source_association==SOURCE_ASSOCIATION_BASIS
+        self.tracker.filter.source_support_association=self.tracker.source_support_association
         self.health_pub=self.create_publisher(String,'/dynamic_overtake/tracking_health',1)
         atomic=self.create_publisher(String,'/dynamic_overtake/tracked_main_frame',1)
         self.atomic_pub=OrderedAtomicPublisher(ExactSnapshotPublisher(atomic)if wire_format==WIRE_BASIS else atomic)
@@ -108,6 +119,7 @@ class RoadTrackingNode(DynamicTrackingNode):
             finally:self.tracker.filter.measurement_var=base_variance
             self.scene=original_scene(envelope,roof,rear)
             self.tracker.filter.rear_tracking_evidence=self.tracker.rear_tracking_evidence
+            self.tracker.filter.source_association_evidence=self.tracker.source_association_evidence
             self.source_main_frame=envelope
             self.paired_sources+=1
             return result

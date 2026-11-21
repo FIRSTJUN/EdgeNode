@@ -1,0 +1,68 @@
+{
+  "status": "D88_WIP_NOT_ACTUAL_QUALIFIED",
+  "baseline": "2a8248e1c0508d4791be42b947a082929ef33209",
+  "regression": {
+    "tests": 892,
+    "seconds": 164.83
+  },
+  "actual_d87": "FAILED_DUPLICATE_HYPOTHESES_AND_INDEPENDENT_SOURCE_HOLD",
+  "e_f_started": false,
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-before-source-change-safe-state-r1.json": {
+      "sha256": "2686d1d44a54b97945b6e4298334ea3ec66befc851f2896dd4fc0460b636b1ff",
+      "bytes": 126
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-runtime-fingerprint-r1.json": {
+      "sha256": "d1054e439d407fbfcabbe0854ff9fc22bb2f27c86411fb53aef223e625143897",
+      "bytes": 196
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-frozen-source-manifest-r1.json": {
+      "sha256": "1d8e6e776c5b0dc82ac7942071c4d6d4ea5e6dd980fe293203b5d4bf6a318cf6",
+      "bytes": 16016
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-frozen-runtime-package-receipt-r1.json": {
+      "sha256": "d2bb0e2e5b37060c5582c58073f5aa6e0e8d64d89076a54a418cf5a5ee8d2c25",
+      "bytes": 516
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-preserved-calibration-native-files-r1.json": {
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-selected-regressions-r1.xml": {
+      "sha256": "d910a79fe5edae6d2149dfe5ce47303bdf1e3fddf74ac4710122bab6ac392bd9",
+      "bytes": 156245
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-build-r1.log": {
+      "sha256": "f992d727a99bac2512129da3890b26eb85342a8b71103d9848b2f15c884e286f",
+      "bytes": 192
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-source-association-contracts-r1.xml": {
+      "sha256": "e64363d488acf926decabc8f0d87e31a80b8b5f1a3cb4b2cc58a7d9a1631c2cb",
+      "bytes": 1961
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-original-association-replay-before-r1.json": {
+      "sha256": "c30d2a88353d03452151f551b44b7e40741bc2e592407c06a4596283fb177e9b",
+      "bytes": 56217
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-source-association-replay-after-r1.json": {
+      "sha256": "400ddd7c72d5e19cc21bc441151ff1dcf622238bfbd40bd54d2ed60405ff327c",
+      "bytes": 40181
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d87-late-hold-original-source-layers-r1.json": {
+      "sha256": "c973f8c5fef1300cdb793b631559631e084cc95fbc19f6b4124d71baa00a4db1",
+      "bytes": 517186
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d87-late-hold-localization-brackets-r1.json": {
+      "sha256": "7537def81b3182a5e7add2b1870f58f13d8b429104d9890c2af79620f9c46efb",
+      "bytes": 4618
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d87-owned-stop-after-actual-r1.json": {
+      "sha256": "83fd65650b56cc9495603e83b52e939c8bca521547f4a50b248616e1881266aa",
+      "bytes": 6688
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d87_tuple_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "sha256": "f98d904556f380b4288b848aecdea628acdfb8857bdda221657889f740168865",
+      "bytes": 932325
+    }
+  }
+}

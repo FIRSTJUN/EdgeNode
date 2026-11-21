@@ -65,6 +65,7 @@ class RoadObstacleTracking:
             track.motion_sigma=math.inf # absence of 1-D motion is not a static proof
 
     def update(self,source_ns,observations):
+        self.source_part_associations=[]
         if type(source_ns) is not int or source_ns<=0 or (self.source_ns is not None and source_ns<=self.source_ns):
             raise ValueError('strictly ordered source observations required')
         if any(len(o.center_xy)!=2 or not all(math.isfinite(v) for v in o.center_xy) for o in observations):
@@ -113,6 +114,14 @@ class RoadObstacleTracking:
                 self.fit_observed_axis_motion(t,o,source_ns)
         for j,o in enumerate(observations):
             if j in matched:continue
+            if getattr(self,'source_support_association',False):
+                from .source_association import attach_unmatched_body_part
+                owner=attach_unmatched_body_part(o,self.tracks.values(),source_ns,self.heading_provider,self.process_modes)
+                if owner is not None:
+                    self.source_part_associations.append(dict(source_ns=source_ns,owner=owner,
+                        kind='FRESH_MOVING_BODY_CONTAINS_UNMATCHED_SMALL_SURFACE',prior_expansion_m=0.,
+                        original_collision_parts_preserved=True,covariance_unchanged_by_ownership=True))
+                    continue
             key=self._next_id;self._next_id+=1
             covariance=np.diag((self.measurement_var,self.measurement_var,9.,9.))
             for axis,low,high in getattr(o,'interval_axes',()):

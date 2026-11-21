@@ -99,6 +99,11 @@ class ViewConsistentTracker(TrafficTracker):
                         observations[merge]=joint
                         model.update(joint_model,merged_disconnected_surfaces_of_prior_track=owner,joint_surface_bounded_by_one_passenger_body=True)
                     self.observation_models.append(model)
+        self.source_association_evidence=[]
+        if ego is not None and getattr(self,'source_support_association',False):
+            from .source_association import merge_overlapping_views
+            observations,self.source_association_evidence=merge_overlapping_views(
+                observations,owner_ids,ego,self.matcher,predicted,self.length_prior,self.width_prior)
         tracks=self.filter.update(envelope['status']['source_stamp_ns'],observations)
         # A reused static anchor is a correlated position hypothesis. New
         # partial surfaces must not collapse its position covariance below
