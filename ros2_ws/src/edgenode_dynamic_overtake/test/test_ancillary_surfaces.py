@@ -29,6 +29,35 @@ def test_strict_unique_source_ownership_preserves_all_raw_points_and_kinematics(
     assert all(x['strict_prior_containment']and x['prior_expansion_m']==0. for x in track['source_body_part_evidence'])
 
 
+@pytest.mark.parametrize('collection',[list,tuple])
+@pytest.mark.parametrize('polygon',[list,tuple])
+def test_internal_tracker_collection_and_json_shapes_have_identical_source_ownership(collection,polygon):
+    data,base,left,right,_=value();footprints=collection([polygon(base)])
+    data['tracks'][0]['source_footprints_raw']=footprints;original=deepcopy(data)
+    result=add_source_body_parts(data);track=result['tracks'][0]
+    assert tuple(tuple(p)for p in track['source_footprints_raw'])==(tuple(base),tuple(left),tuple(right))
+    assert footprints==collection([polygon(base)])
+    assert result['observation_scene']==original['observation_scene']
+    for key in ('center_xy','velocity_xy_mps','covariance','observed_ns','state_source_ns'):
+        assert track[key]==original['tracks'][0][key]
+
+
+def test_tagged_publisher_handles_actual_internal_tuple_after_json_payload_is_parsed():
+    from types import SimpleNamespace
+    from std_msgs.msg import String
+    from edgenode_dynamic_overtake.tracking_node import TaggedPublisher
+    data,base,left,right,_=value();footprints=(tuple(base),);messages=[]
+    internal=SimpleNamespace(observation=SimpleNamespace(footprints=footprints))
+    tracker=SimpleNamespace(process_modes={1:True},tracks={1:internal})
+    pub=TaggedPublisher(SimpleNamespace(publish=messages.append),lambda:tracker,
+                        lambda:data['observation_scene'],body_parts_enabled=True)
+    pub.publish(String(data=json.dumps(data)))
+    result=json.loads(messages[0].data)
+    assert tuple(tuple(tuple(point)for point in p)for p in result['tracks'][0]['source_footprints_raw'])==(tuple(base),tuple(left),tuple(right))
+    assert footprints==(tuple(base),)
+    assert result['source_stamp_ns']==data['source_stamp_ns']and result['ready']
+
+
 @pytest.mark.parametrize('change',[dict(usable=False),dict(missed=True),dict(motion='UNKNOWN'),dict(motion='STATIC'),dict(road_motion_conditioned=False),dict(observed_ns=900_000_000),dict(state_source_ns=900_000_000)])
 def test_uncertain_stale_or_nonmoving_parent_cannot_own_new_fragments(change):
     data,base,*_=value();data['tracks'][0].update(change);add_source_body_parts(data)

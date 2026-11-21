@@ -76,7 +76,7 @@ def add_source_body_parts(value):
             continue
         owner=owners[0]
         owner.setdefault('base_source_footprints_raw',list(owner['source_footprints_raw']))
-        owner['source_footprints_raw']=owner['source_footprints_raw']+[piece]
+        owner['source_footprints_raw']=list(owner['source_footprints_raw'])+[piece]
         owner.setdefault('source_body_part_evidence',[]).append(dict(
             tracking_source_ns=source,physical_source_ns=physical_source,
             physical_role=role,scene_point_offset=first,

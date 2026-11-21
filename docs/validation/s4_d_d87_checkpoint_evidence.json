@@ -1,0 +1,50 @@
+{
+  "scope": "D87_EXACT_INTERNAL_TUPLE_TYPE_FIX_WIP_NOT_D_COMPLETION",
+  "implementation_sha256": "79afd9a474400f83b4473a2b737b03d940432d155dce4076ea393da80247b978",
+  "selected_regressions": 880,
+  "selected_seconds": 163.95,
+  "build_packages": 2,
+  "actual_fix_revalidation_pending": true,
+  "records": {
+    "local_data/s4_d_fixed_sensor_20261120/d86-confirmed-tuple-list-source-fault-r2.json": {
+      "sha256": "600fdb8751d035c36552915aa7fa6368884c3cc83048fa6a2c91e78e96a6bfc3",
+      "bytes": 26430
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-owned-stop-after-confirmed-tuple-fault-r2.json": {
+      "sha256": "660778f36e0c8ed06dbf2b4a7b9867e2f3efbb308af9921237e9473ef4a06fb5",
+      "bytes": 6732
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-real-internal-tuple-reproduction-before.xml": {
+      "sha256": "0db76bf471edf1ef24b1d91bd98169711fc2131d1111b306ebe30b53a96cde5d",
+      "bytes": 15124
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-internal-tuple-fix-contracts-r1.xml": {
+      "sha256": "6ea9a879f1d8f5c486e796fbc04014a32a870f5452669f4f78c417bcb13157d9",
+      "bytes": 7196
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-selected-regressions-r1.xml": {
+      "sha256": "31754a98d6afae0ab987602ef69bd9f30309c0338bd27a72fa49d2e10bdc532e",
+      "bytes": 154040
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-selected-regressions-r1-command.json": {
+      "sha256": "3d5ed7146b542af32fe68f108fed6d3d200f6b1b0ae86ef1032ba7166693e02c",
+      "bytes": 9245
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-build-r1.log": {
+      "sha256": "4405cc46c9faa7a58137e9afe8fd0512a86d3c61ef594a1e0525aedd1b4296c7",
+      "bytes": 192
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-frozen-runtime-package-receipt-r1.json": {
+      "sha256": "6c2470259c95516f3fa9be50d09129997ecd70ed2c79e1dd38c5898708a7d74e",
+      "bytes": 11972
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-frozen-source-manifest-r1.json": {
+      "sha256": "a10351163787a2ee497da6c0b21edb7f93ec4b384ebdd7b09e14299e0fc559ec",
+      "bytes": 11479
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d87-preserved-calibration-native-files-r1.json": {
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    }
+  }
+}

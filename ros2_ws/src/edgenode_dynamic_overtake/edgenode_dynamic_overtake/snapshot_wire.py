@@ -2,7 +2,8 @@
 
 The existing262144 byte decoded envelope limit is retained. Every original
 byte is checked before JSON admission. This reduces RTPS fragmentation only;
-it grants no freshness, path or motion permission.
+it grants no freshness, path or motion permission. A smaller wire volume is
+not proof that transfer latency or any particular failure has been fixed.
 """
 import base64
 import ctypes
