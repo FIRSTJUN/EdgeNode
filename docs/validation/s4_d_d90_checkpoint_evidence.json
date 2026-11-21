@@ -1,0 +1,76 @@
+{
+  "status": "D90_R2_WIP_NOT_ACTUAL_QUALIFIED",
+  "baseline": "38de1ba",
+  "regression": {
+    "tests": 931,
+    "seconds": 165.062
+  },
+  "r1_regression": "1 FAILED_923_PASSED_NOT_USED_FOR_DRIVING",
+  "e_f_started": false,
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-runtime-fingerprint-r2.json": {
+      "sha256": "6d3016bbc5d919be047acfc2a46c694ecbb9c61afcba071bab85abe3fdf8948c",
+      "bytes": 191
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-frozen-source-manifest-r2.json": {
+      "sha256": "46cfebc26776e1d64616b106bf22bc8af19f949afccc5ba030de404019761da4",
+      "bytes": 16187
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-frozen-runtime-package-receipt-r2.json": {
+      "sha256": "7366342b1d00d03297065967bcfe7b859c0a157e755aa30a47da9f73e31fcb94",
+      "bytes": 514
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-preserved-calibration-native-files-r2.json": {
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-selected-regressions-r1.xml": {
+      "sha256": "92f5ec608aed5f1bc5ed62e9a3c385126e4964cbbeb6886fb2de76d872e75625",
+      "bytes": 171415
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-selected-regressions-r2.xml": {
+      "sha256": "04e1c130b58b1e778489020be04ebe85f2054ed861f0c65923518aed6d7cc72a",
+      "bytes": 163146
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-build-r2.log": {
+      "sha256": "0b81484413faf893d50a96a8eeba4bdbfd16e9beb7cdceb9fb68251593d07047",
+      "bytes": 192
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-owner-contracts-r2.xml": {
+      "sha256": "b0f605d2cc70bd081d1176ccd2f03b58301d3e0c325d790e2e86c72ca8000a81",
+      "bytes": 18173
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-publication-contracts-r2.xml": {
+      "sha256": "c49eeee762852693395fe340ce1b56881cdd2a3abfe0cd973ab47bc6f1b6d891",
+      "bytes": 5215
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-original-expired-normal-reproduction-r1.json": {
+      "sha256": "8d14a502e6c53850181aeaa787fe0765433cc15b76fb72e1b54432a246fde4c3",
+      "bytes": 932
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d90-original-publication-fence-cause-r1.json": {
+      "sha256": "0b26dfe7240ced12f4df0049b2d7508a8c2b4ff6d113e70af6c7679b365f62ef",
+      "bytes": 1590
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-late-hold-original-source-layers-r1.json": {
+      "sha256": "b14c57bc10c2e6d365e83513fc33596f5bd28026103f4d3072e405d19f798595",
+      "bytes": 624658
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-lane-room-original-map-full-body-sweeps-r1.json": {
+      "sha256": "700368daae7973498d1731c8e2b294f77ff2131b7e563fc247545a6a5f78ecd1",
+      "bytes": 1478
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-owned-stop-after-actual-r1.json": {
+      "sha256": "ed53a8de673cdbfff730de484b18128da56e6cd6fde9deba42506c22bb98058f",
+      "bytes": 6692
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-early-r1-passive90.json": {
+      "sha256": "d308e8ae70fd6c753a1e8a39b3fe04e71dd55d0be9815f7a0c565e839a98f666",
+      "bytes": 4822522
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89_early_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "sha256": "5ed3e4abe8a63bfc6f618beb0e2bbc701c9876a6bf94c5c5289365b0e942d22c",
+      "bytes": 928278
+    }
+  }
+}

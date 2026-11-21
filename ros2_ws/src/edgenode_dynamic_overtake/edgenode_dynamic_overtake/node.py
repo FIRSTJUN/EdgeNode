@@ -22,6 +22,7 @@ from .snapshot_wire import BASIS as WIRE_BASIS,decode_snapshot
 
 class DynamicPlanningNode(Static20PlanningNode):
     def __init__(self):
+        self._d_normal_transaction=False;self._d_pending_original=None;self._d_cancel_queued_original=False
         self._d_plan_costs={'normal':ValidationBudget(.27,.25),'admission':ValidationBudget(.18,.14),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
         self._d_follow_before_optional=False;self._d_cancel_events=deque(maxlen=16)
         self._coherent_snapshot={};self._d_health_ns=0
@@ -30,11 +31,18 @@ class DynamicPlanningNode(Static20PlanningNode):
         self.declare_parameter('phase_d_lane_clearance_offsets_m',[0.,.2,.35,.5],ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_entry_speed_kmh',min(18.,old.config.avoid_speed_kmh),ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_approach_distance_m',8.,ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_d_lane_clearance_maximum_offset_m',.6,ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_d_cancel_expired_normal_for_queued_source',False,ParameterDescriptor(read_only=True))
+        self._d_cancel_queued_original=self.get_parameter('phase_d_cancel_expired_normal_for_queued_source').value
+        if self._d_cancel_queued_original:
+            from .queued_source import NormalOutputs
+            self._d_normal_outputs=NormalOutputs(self.local_path_pub,self.target_speed_pub,self)
+            self.local_path_pub=self._d_normal_outputs.path;self.target_speed_pub=self._d_normal_outputs.speed
         self.declare_parameter('phase_d_reported_motion_time_enabled',False,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_snapshot_wire_format','json',ParameterDescriptor(read_only=True))
         self.d_snapshot_wire_format=self.get_parameter('phase_d_snapshot_wire_format').value
         if self.d_snapshot_wire_format not in ('json',WIRE_BASIS):raise ValueError('Unsupported D atomic snapshot wire format')
-        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value)
+        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value,maximum_clearance_offset_m=self.get_parameter('phase_d_lane_clearance_maximum_offset_m').value)
         self.d_input_group=MutuallyExclusiveCallbackGroup()
         self.destroy_subscription(self.sensor_status_sub)
         self.sensor_status_sub=self.create_subscription(String,'/dynamic_overtake/tracked_main_frame',self.sensor_frame_callback,1)
@@ -78,13 +86,21 @@ class DynamicPlanningNode(Static20PlanningNode):
                 follow_fallback=True;planner.lateral_admission_allowed=False
                 self._d_deadline_state['safe_follow_fallback']=True
         began=time.perf_counter()
+        self._d_normal_transaction=(getattr(planner,'dynamic',None) is None and planner.state=='NORMAL')
+        self._d_transaction_path_published=False
+        outputs=getattr(self,'_d_normal_outputs',None)
+        if outputs is not None:outputs.discard()
         try:
             result=PlanningNode.plan(self);completed=True;return result
         except PlanningTransactionDeferred as deferred:
+            self._d_normal_transaction=False
+            if outputs is not None:outputs.discard()
             self._d_deadline_deferrals+=1;self._d_follow_before_optional=True
             if not hasattr(self,'_d_cancel_events'):self._d_cancel_events=deque(maxlen=16)
             self._d_cancel_events.append(dict(ros_ns=self.get_clock().now().nanoseconds,source_ns=self.traffic.get('source_stamp_ns'),elapsed_ms=(time.perf_counter()-began)*1000,reason=str(deferred)))
             self._d_deadline_state.update(cancelled_after_admission=str(deferred),no_new_motion_path_or_positive_speed=True)
+            pending=getattr(self,'_d_pending_original',None);self._d_pending_original=None
+            if pending is not None:self.sensor_frame_callback(pending)
             # Original clocks are retained; faults/expired data and elapsed
             # distance budgets still stop immediately, even on cancellation.
             PlanningNode.refresh_sensor(self,self.get_clock().now().nanoseconds)
@@ -92,9 +108,41 @@ class DynamicPlanningNode(Static20PlanningNode):
             if stopped:self.publish_avoidance(stopped)
             return
         finally:
+            self._d_normal_transaction=False
+            if outputs is not None:outputs.discard()
             if follow_fallback and completed:self._d_follow_before_optional=False
             planner.lateral_admission_allowed=True
             (self._d_plan_costs['follow'] if follow_fallback else costs).record(time.monotonic(),time.perf_counter()-began)
+    def sensor_reason(self,now_ns):
+        reason=PlanningNode.sensor_reason(self,now_ns)
+        planner=getattr(self,'avoidance_planner',None)
+        if (not getattr(self,'_d_cancel_queued_original',False)
+                or not getattr(self,'_d_normal_transaction',False)
+                or getattr(self,'_d_transaction_path_published',False)
+                or reason not in ('SENSOR_SOURCE_STALE','SENSOR_STATUS_STALE')
+                or planner is None or planner.state!='NORMAL' or getattr(planner,'dynamic',None) is not None):
+            return reason
+        sub=self.sensor_status_sub
+        try:
+            with sub.handle:taken=sub.handle.take_message(sub.msg_type,sub.raw)
+        except Exception:
+            self.stop_for_sensor('SENSOR_TRANSPORT_ERROR')
+            return 'SENSOR_TRANSPORT_ERROR'
+        if taken is None:return reason
+        self._sensor_inbox_frames=getattr(self,'_sensor_inbox_frames',0)+1
+        from .queued_source import contiguous_original
+        status=self.sensor_guard.matched[0] if self.sensor_guard.matched else {}
+        if contiguous_original(taken[0],wire_format=self.d_snapshot_wire_format,
+                source_ns=status.get('source_stamp_ns'),session=status.get('session_id'),
+                now_ns=now_ns,fingerprint=implementation_sha256()):
+            self._d_pending_original=taken[0]
+            raise PlanningTransactionDeferred('D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL')
+        # Never swallow a taken fault or a discontinuous source. The original
+        # callback checks the real message and the expired transaction still
+        # returns its original STOP reason, even if the new guard is healthy.
+        self._d_normal_transaction=False
+        self.sensor_frame_callback(taken[0])
+        return reason
     def drain_d_inputs(self):
         with self._d_input_lock:
             for name,callback in (('d_tracks_sub',self.tracks),('d_rear_sub',self.rear_scene)):

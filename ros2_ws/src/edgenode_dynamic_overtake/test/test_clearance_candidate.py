@@ -21,3 +21,13 @@ def test_additional_candidate_reserves_more_transition_length_and_preserves_nati
 def test_candidate_bound_is_finite_and_does_not_accept_larger_or_invalid_offsets():
     for value in (-.01,.600001,float('nan'),float('inf')):
         with pytest.raises(ValueError):clearance_pair(pair(),value)
+
+
+def test_larger_search_domain_requires_explicit_choice_and_keeps_original_reference():
+    original=pair()
+    result=clearance_pair(original,.8,maximum_offset_m=.8)
+    assert result.original is original.original and result.native_adjacent is original.adjacent
+    assert result.clearance_offset_m==.8 and result.ids==original.ids
+    assert transition_length(result,(5.,0.,0.),20.)>transition_length(clearance_pair(original,.6),(5.,0.,0.),20.)
+    for bound in (-.1,1.01,float('inf'),float('nan')):
+        with pytest.raises(ValueError):clearance_pair(original,.8,maximum_offset_m=bound)

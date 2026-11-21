@@ -5,8 +5,8 @@ from edgenode_planning.lane_geometry import LanePair,sample,arc
 from edgenode_planning.avoidance_geometry import swept_body
 from .traffic import projected_piece
 
-def clearance_pair(pair,offset_m):
-    if not 0.<=offset_m<=.6:raise ValueError('D lane clearance candidate outside configured bound')
+def clearance_pair(pair,offset_m,*,maximum_offset_m=.6):
+    if not 0.<=maximum_offset_m<=1. or not 0.<=offset_m<=maximum_offset_m:raise ValueError('D lane clearance candidate outside configured bound')
     if offset_m==0.:return pair
     lengths=arc(pair.adjacent);points=[];sign=1. if pair.side=='left' else -1.
     for point,s in zip(pair.adjacent,lengths):

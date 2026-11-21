@@ -30,14 +30,16 @@ from .speed_policy import entry_speed,stage_speed_cap
 from .deadline import PlanningTransactionDeferred
 
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,**kwargs):
         if not math.isfinite(approach_distance_m) or not 4.<=approach_distance_m<=APPROACH_M:
             raise ValueError('D_INVALID_APPROACH_GEOMETRY')
         self.approach_distance_m=approach_distance_m
+        if not 0.<=maximum_clearance_offset_m<=1.:raise ValueError('D lane clearance candidates outside supported domain')
+        self.maximum_clearance_offset_m=maximum_clearance_offset_m
         self.reported_time_enabled=reported_time_enabled
         self.input_admitter=input_admitter;self.lateral_admission_allowed=True
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
-        if not self.lane_clearance_offsets_m or any(not 0.<=x<=.6 for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
+        if not self.lane_clearance_offsets_m or any(not 0.<=x<=maximum_clearance_offset_m for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
         self.traffic_provider=traffic_provider;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         super().__init__(*args,**kwargs)
@@ -158,7 +160,7 @@ class DynamicPlanner(Static20Planner):
             if option.hops!=1 or option.pair is None or option.exit_reason:continue
             check=dict(lane=option.lane_id,clearance_offset_m=offset);checks.append(check)
             if reverse_crossing_reason(self.network,option.crossings):check['rejected']='D_RETURN_PERMISSION';continue
-            pair=clearance_pair(option.pair,offset)
+            pair=clearance_pair(option.pair,offset,maximum_offset_m=getattr(self,'maximum_clearance_offset_m',.6))
             parallel=parallel_clearance(pair,lead['track'],self.body);check['parallel_reservation']=parallel
             if not parallel['proven']:check['rejected']='D_PARALLEL_CLEARANCE_RESERVATION_UNPROVEN';continue
             if not geometry_only:
