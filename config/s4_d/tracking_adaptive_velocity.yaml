@@ -1,0 +1,12 @@
+/dynamic_tracking_node:
+  ros__parameters:
+    d_relative_ego_velocity_basis: RAW_EGO_POSITION_ADAPTIVE_MEASURED_DISPLACEMENT_0_15_TO_0_45S
+    d_rear_tracking_roi_max_x_m: -3.0
+    d_rear_tracking_edge_margin_m: 0.25
+    mgeo_dir: /workspace/local_data/kcity_mgeo
+    hdmap_dir: /workspace/local_data/kcity_hdmap
+    measurement_std_m: 0.3
+    acceleration_std_mps2: 1.5
+    max_missed_sec: 1.2
+    vehicle_length_prior_m: 4.93
+    vehicle_width_prior_m: 2.12

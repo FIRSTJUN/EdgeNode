@@ -1,5 +1,5 @@
 {
-  "status": "D81_INCOMPLETE_CHECKPOINT_SOURCE_AND_ACTUAL_FAILURE_PRESERVED",
+  "status": "WIP_D83_SERVICE_ACK_TIMEOUT_RECOVERED_PARKED_NOT_COMPLETE",
   "checkpoint": "3e18bed207587685b29284a72167a522c6c94046",
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
@@ -10,22 +10,21 @@
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d81_udp8m_fixed_start5_npc25_k5_pass20_r1",
+  "latest_actual_case": "d83_udp8m_fixed_start5_npc25_k5_pass20_r1",
   "latest_actual_success": false,
-  "latest_actual_result": "NORMAL_ENTRY_PEAK21_1135298_8_16S_OUTPUT_FRESHNESS_FAILED_SIX_SAFETY_ZERO_RESTORED",
+  "latest_actual_result": "ACK_TIMEOUT_LATE_APPLY_AFTER_BAG_NOT_QUALIFIED_RECOVERED_TO_ORIGINAL_PARKED",
   "latest_actual_restored": true,
   "latest_raw_cdr_audit": "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/raw-cdr-source-audit-d77-campaign-r2.json",
   "current_source": "D79_OPT_IN_SERIALIZED_ORIGINAL_DRAIN_UNCHANGED_CALIBRATED_DETECTORS",
-  "implementation_sha256": "3229fbc21320523287ac15d751d492f672ba5cc02a874af34699b0553c9a024e",
-  "focused_tests": 140,
+  "implementation_sha256": "10f224f9dae6cfad2772ba900eb956d4612ebda36e3f7d0d7066bf664abad1c6",
+  "focused_tests": 152,
   "build_packages": 2,
   "full_selected_regression": {
-    "passed": 790,
+    "passed": 803,
     "failures": 0,
     "errors": 0,
-    "seconds": 157.3,
-    "scope": "FROZEN_D80_SHARED_BY_D81_WITH_EXPLICIT_UDP8M",
-    "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d80-selected-regression-r1.xml"
+    "seconds": 172.34,
+    "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-selected-regression-r1.xml"
   },
   "current_layout_qualified_overtakes": 1,
   "E_started": false,
@@ -46,7 +45,7 @@
   "focused_tests_xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-pipeline-focused-regression-r2.xml",
   "build_log": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-build-r2.log",
   "pending_actual_case": null,
-  "stationary_delivery_evidence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d77-diverse-passive-r1.json",
+  "stationary_delivery_evidence": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-udp8m-r2-passive90.json",
   "stationary_delivery_success": true,
   "original_source_receivers": 2,
   "physical_sensor_configuration_changed": false,
@@ -90,11 +89,11 @@
   "pending_actual_trial": null,
   "transport_diagnostics": "docs/s4_d_transport_diagnostics.md",
   "passive_buffered_test": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-diverse-passive-r3.json",
-  "host_kernel_changed": false,
-  "host_sudo_authentication_required": true,
+  "host_kernel_changed": true,
+  "host_sudo_authentication_required": false,
   "full_selected_current_pending": false,
   "pending_transport_comparison": null,
-  "current_transport_profile": "config/s4_d/dds_shm64m_udp208k.xml",
+  "current_transport_profile": "config/s4_d/dds_udp_only_8m.xml",
   "current_transport_profile_sha256": "ec046cdfc52a2ce3f7ab9bba917164a8c3b0475edcedb6a2c70d9b3e6e0b8138",
   "d69_terminal_audit_limit": "Original1row finalized preserved; originalmissionaudit failed missing samples.jsonl. No six-zero claim. Newobserver seals terminalrows.",
   "D70_stationary_failed_no_drive": {
@@ -141,5 +140,10 @@
     "max_gap_s": 0.347,
     "ready_fraction": 1.0,
     "new_holds": 0
-  }
+  },
+  "checkpoint_parent": "da1d162ccc832c8726ed7602ecf25fcecb0e8781",
+  "host_rmem_max": 8388608,
+  "host_rmem_default": 212992,
+  "latest_evidence_index": "docs/validation/s4_d_d83_checkpoint_evidence.json",
+  "current_active_stack": false
 }

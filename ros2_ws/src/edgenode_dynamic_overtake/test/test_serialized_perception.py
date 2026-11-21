@@ -164,7 +164,8 @@ def test_complete_predecessor_is_not_discarded(detector):
 
 
 @pytest.mark.parametrize('module,roof', [
-    ('serialized_perception', False), ('serialized_roof_perception', True)])
+    ('serialized_perception', False), ('serialized_roof_perception', True),
+    ('throughput_roof_node', True)])
 def test_process_entry_import_keeps_main_and_roof_backends_separate(module, roof):
     import subprocess
     import sys

@@ -11,6 +11,7 @@ from .rear_tracking import original_scene
 from .fixed_sensor_calibration import sensor_profiles
 from .paired_scene import pair_frame,OrderedAtomicPublisher
 from .source_ego_speed import source_raw_position_velocity,apply_source_speed
+from .adaptive_ego_velocity import BASIS as ADAPTIVE_EGO_BASIS,measured_source_velocity
 from edgenode_dynamic_tracking.ego_history import EgoHistory
 from morai_ros2_msgs.msg import EgoVehicleStatus
 from rcl_interfaces.msg import ParameterDescriptor
@@ -57,7 +58,9 @@ class RoadTrackingNode(DynamicTrackingNode):
         self.source_pairs=SourceTriples();self.main_pair_guard=SensorReadiness(allow_transient_history=True);self.roof_pair_guard=SensorReadiness(allow_transient_history=True);self.rear_pair_guard=SensorReadiness(allow_transient_history=True);self.scene={};self.paired_sources=0
         super().__init__()
         self.declare_parameter('d_relative_ego_velocity_basis','RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ParameterDescriptor(read_only=True))
-        if self.get_parameter('d_relative_ego_velocity_basis').value!='RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S':raise ValueError('Unsupported D relative Ego velocity source')
+        velocity_basis=self.get_parameter('d_relative_ego_velocity_basis').value
+        if velocity_basis not in ('RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ADAPTIVE_EGO_BASIS):raise ValueError('Unsupported D relative Ego velocity source')
+        source_velocity=(lambda stamp:measured_source_velocity(self.raw_ego_positions,stamp,acceleration_std_mps2=self.get_parameter('acceleration_std_mps2').value)) if velocity_basis==ADAPTIVE_EGO_BASIS else (lambda stamp:source_raw_position_velocity(self.raw_ego_positions,stamp))
         self.create_subscription(EgoVehicleStatus,'/ego_vehicle_status',self.raw_ego_position,10)
         self.tracker=ViewConsistentTracker.from_existing(self.tracker)
         for key,value in [('d_rear_tracking_roi_max_x_m',-3.),('d_rear_tracking_edge_margin_m',.25)]:self.declare_parameter(key,value,ParameterDescriptor(read_only=True))
@@ -87,7 +90,7 @@ class RoadTrackingNode(DynamicTrackingNode):
             self.paired_sources+=1
             return result
         self.tracker.update=update
-        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,lambda stamp:source_raw_position_velocity(self.raw_ego_positions,stamp),self.atomic_pub,lambda:self.source_main_frame,self.health_pub)
+        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,source_velocity,self.atomic_pub,lambda:self.source_main_frame,self.health_pub)
         self.create_subscription(String,'/perception/roof_front_lidar_frame',self.roof_frame,1)
         self.create_subscription(String,'/perception/rear_lidar_frame',self.rear_frame,1)
     def raw_ego_position(self,message):
