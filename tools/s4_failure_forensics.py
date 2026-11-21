@@ -23,6 +23,8 @@ def dump(path, value):
 
 
 def messages(directory, topics, start, end):
+    if (directory/'bag/RAW_DATA_RETIRED.json').exists():
+        raise RuntimeError('사용자 정책에 따라 원본 bag이 삭제됐습니다. 직접 재생·원본 재검증은 불가능하며 RAW_DATA_RETIRED.json을 확인하십시오.')
     from rclpy.serialization import deserialize_message
     from rosidl_runtime_py.utilities import get_message
     if list((directory/'bag').glob('*.db3.zstd')):
@@ -49,7 +51,13 @@ def database_messages(database,topics,start,end):
                  placeholders + ') and timestamp between ? and ? order by timestamp')
         for tid, ns, data in connection.execute(query, (*kinds, start, end)):
             name, kind = kinds[tid]
-            yield name, ns, deserialize_message(data, kind)
+            message=deserialize_message(data,kind)
+            if name=='/dynamic_overtake/tracked_main_frame':
+                envelope=json.loads(message.data)
+                if isinstance(envelope,dict)and envelope.get('wire_encoding')=='D_EXACT_ATOMIC_SNAPSHOT_ZSTD_V1':
+                    from edgenode_dynamic_overtake.snapshot_wire import decode_snapshot
+                    message.data=decode_snapshot(message.data)
+            yield name, ns, message
 
 
 def coasting_evidence(directory, summary, rows, boundaries, body, path, index):

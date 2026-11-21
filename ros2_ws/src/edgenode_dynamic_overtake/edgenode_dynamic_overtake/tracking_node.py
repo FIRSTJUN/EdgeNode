@@ -14,6 +14,7 @@ from .source_ego_speed import source_raw_position_velocity,apply_source_speed
 from .adaptive_ego_velocity import BASIS as ADAPTIVE_EGO_BASIS,measured_source_velocity
 from .kinematic_time import BASIS as KINEMATIC_TIME_BASIS,KinematicTimeHistory
 from .ancillary_surfaces import BASIS as BODY_PARTS_BASIS,add_source_body_parts
+from .snapshot_wire import BASIS as WIRE_BASIS,ExactSnapshotPublisher
 from edgenode_dynamic_tracking.ego_history import EgoHistory
 from morai_ros2_msgs.msg import EgoVehicleStatus
 from rcl_interfaces.msg import ParameterDescriptor
@@ -23,7 +24,7 @@ from std_srvs.srv import Trigger
 import rclpy
 
 class TaggedPublisher:
-    def __init__(self,publisher,filter_provider,scene_provider,fusion_provider=None,ego_speed_provider=None,atomic_publisher=None,frame_provider=None,health_publisher=None,kinematic_time_provider=None,body_parts_enabled=False):self.kinematic_time_provider=kinematic_time_provider;self.body_parts_enabled=body_parts_enabled;self.health_publisher=health_publisher;self.atomic_publisher=atomic_publisher;self.frame_provider=frame_provider;self.atomic_identity=None;self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider;self.fusion_provider=fusion_provider;self.ego_speed_provider=ego_speed_provider
+    def __init__(self,publisher,filter_provider,scene_provider,fusion_provider=None,ego_speed_provider=None,atomic_publisher=None,frame_provider=None,health_publisher=None,kinematic_time_provider=None,body_parts_enabled=False,pair_fault_provider=None):self.pair_fault_provider=pair_fault_provider;self.kinematic_time_provider=kinematic_time_provider;self.body_parts_enabled=body_parts_enabled;self.health_publisher=health_publisher;self.atomic_publisher=atomic_publisher;self.frame_provider=frame_provider;self.atomic_identity=None;self.publisher=publisher;self.filter_provider=filter_provider;self.scene_provider=scene_provider;self.fusion_provider=fusion_provider;self.ego_speed_provider=ego_speed_provider
     def publish(self,message):
         value=json.loads(message.data);value['base_tracking_files']=value.get('files',{});value['files']=manifest();value.update(base_tracking_implementation_sha256=c_sha(),implementation_sha256=implementation_sha256(),mode='D_ANISOTROPIC_LANE_FOLLOWING_TRACKING',process_assumption=dict(longitudinal_acceleration_std_mps2=1.5,lateral_acceleration_std_mps2=.15,isotropic_when_unaligned=True,visible_face_hypothesis='EGO_VIEW_CONSISTENT_D_PRIOR'))
         for track in value['tracks']:
@@ -42,10 +43,12 @@ class TaggedPublisher:
         if self.kinematic_time_provider is not None:
             value['kinematic_time']=self.kinematic_time_provider(value.get('source_stamp_ns'))
         if self.body_parts_enabled:add_source_body_parts(value)
+        if self.pair_fault_provider is not None:value['d_last_pair_failure']=self.pair_fault_provider()
         message.data=json.dumps(value,allow_nan=False,separators=(',',':'));self.publisher.publish(message)
         if self.health_publisher is not None:
             frame=self.frame_provider()
             health={k:value.get(k) for k in ('source_stamp_ns','tracker_session_id','published_ns','ready','reason','implementation_sha256')}
+            if self.pair_fault_provider is not None:health['d_last_pair_failure']=value['d_last_pair_failure']
             health['main_observation_digest']=frame['status']['obstacle_digest'] if frame is not None and frame['status']['source_stamp_ns']==value.get('source_stamp_ns') else None
             self.health_publisher.publish(String(data=json.dumps(health,separators=(',',':'))))
         if self.atomic_publisher is not None and value['ready']:
@@ -65,6 +68,12 @@ class RoadTrackingNode(DynamicTrackingNode):
         self.declare_parameter('d_relative_ego_velocity_basis','RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ParameterDescriptor(read_only=True))
         self.declare_parameter('d_kinematic_time_basis','disabled',ParameterDescriptor(read_only=True))
         self.declare_parameter('d_source_body_part_ownership','disabled',ParameterDescriptor(read_only=True))
+        self.declare_parameter('d_atomic_snapshot_wire_format','json',ParameterDescriptor(read_only=True))
+        self.declare_parameter('d_pair_fault_diagnostics',False,ParameterDescriptor(read_only=True))
+        self.pair_fault_diagnostics=self.get_parameter('d_pair_fault_diagnostics').value
+        self.last_pair_failure=None;self._pair_fault_log_ns=0
+        wire_format=self.get_parameter('d_atomic_snapshot_wire_format').value
+        if wire_format not in ('json',WIRE_BASIS):raise ValueError('Unsupported D atomic snapshot wire format')
         time_basis=self.get_parameter('d_kinematic_time_basis').value
         body_parts=self.get_parameter('d_source_body_part_ownership').value
         if time_basis not in ('disabled',KINEMATIC_TIME_BASIS):raise ValueError('Unsupported D kinematic time basis')
@@ -85,7 +94,8 @@ class RoadTrackingNode(DynamicTrackingNode):
             return math.radians(row[1]) if row is not None and row[0]<=2.2 else None
         self.tracker.filter=RoadObstacleTracking(self.get_parameter('measurement_std_m').value,self.get_parameter('acceleration_std_mps2').value,self.get_parameter('max_missed_sec').value,heading_provider=heading)
         self.health_pub=self.create_publisher(String,'/dynamic_overtake/tracking_health',1)
-        self.atomic_pub=OrderedAtomicPublisher(self.create_publisher(String,'/dynamic_overtake/tracked_main_frame',1))
+        atomic=self.create_publisher(String,'/dynamic_overtake/tracked_main_frame',1)
+        self.atomic_pub=OrderedAtomicPublisher(ExactSnapshotPublisher(atomic)if wire_format==WIRE_BASIS else atomic)
         self.scene={};original_update=self.tracker.update
         def update(envelope,ego):
             roof=envelope.get('d_roof_source_frame');rear=envelope.get('d_rear_source_frame');main_source=envelope['status']['source_stamp_ns'];roof_source=roof['status']['source_stamp_ns'] if roof is not None else None
@@ -103,7 +113,7 @@ class RoadTrackingNode(DynamicTrackingNode):
             return result
         self.tracker.update=update
         clock=self.kinematic_history.estimate if time_basis==KINEMATIC_TIME_BASIS else None
-        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,source_velocity,self.atomic_pub,lambda:self.source_main_frame,self.health_pub,clock,body_parts==BODY_PARTS_BASIS)
+        self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,source_velocity,self.atomic_pub,lambda:self.source_main_frame,self.health_pub,clock,body_parts==BODY_PARTS_BASIS,(lambda:self.last_pair_failure)if self.pair_fault_diagnostics else None)
         self.create_subscription(String,'/perception/roof_front_lidar_frame',self.roof_frame,1)
         self.create_subscription(String,'/perception/rear_lidar_frame',self.rear_frame,1)
     def raw_ego_position(self,message):
@@ -133,7 +143,18 @@ class RoadTrackingNode(DynamicTrackingNode):
             paired=self.source_pairs.take()
             if paired is not None:
                 DynamicTrackingNode.frame(self,String(data=json.dumps(paired,separators=(',',':'))))
-        except (ValueError,TypeError,KeyError):self.reason='D_FIXED_SENSOR_PAIR_INVALID';self.errors+=1
+        except (ValueError,TypeError,KeyError)as error:
+            self.reason='D_FIXED_SENSOR_PAIR_INVALID';self.errors+=1
+            if getattr(self,'pair_fault_diagnostics',False):
+                import traceback
+                self.last_pair_failure=dict(kind=kind,ros_ns=now,error_type=type(error).__name__,
+                    error=str(error),traceback=traceback.format_exc(),
+                    last_tracking_source_ns=getattr(self,'last_source',None),
+                    incoming_status=envelope.get('status')if 'envelope'in locals()else None,
+                    source_clocks_and_safety_unchanged=True)
+                if now-getattr(self,'_pair_fault_log_ns',0)>=1_000_000_000:
+                    self._pair_fault_log_ns=now
+                    self.get_logger().error('D source pair exception: '+json.dumps(self.last_pair_failure,separators=(',',':')))
     def fusion_status(self):
         now=self.get_clock().now().nanoseconds;source=self.scene.get('supplemental_source_ns');age=(now-source)/1e9 if type(source)is int else None
         main_reason=self.main_pair_guard.reason(now);roof_reason=self.roof_pair_guard.reason(now);rear_reason=self.rear_pair_guard.reason(now)

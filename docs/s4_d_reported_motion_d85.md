@@ -1,5 +1,11 @@
 # D85 보고 속도와 source 시간의 단위 일치 실험 — D 미완료
 
+2026-11-22 최신 실제 결과: R2의 같은 배치 실제 주행은 약5.9초의 source HOLD로 실패했고, 기록 중 압축을 끈 R3도13.205836초의 새 source HOLD로 실패했다. 두 경우 모두 실제 정지·비활성·원래 장면 복구·bag 종료0을 확인했으며 추월/복귀 성공으로 세지 않는다. R3은 같은 `c37bdbed…c899bc94` 코드·동일 센서/프로필을 사용했고 새 정지90초는847source/최대0.309초/READY100%/새HOLD0이었다. 실제 최고21.186688km/h였지만 동적 진입은0회다. 압축만을 원인으로 확정하지 않는다.
+
+R3 실패 전후 원본에서 raw main/roof 및 각 Perception source 최대 간격은0.156–0.157초, tracking health는0.223초였지만 완성 atomic frame과 Planning 입력은0.683초였다. 같은 시점의 tracking reason=`D_FIXED_SENSOR_PAIR_INVALID`가 완성 프레임 발행을 막았다. source0.603211초에서 정지한 기존0.6초 검사는 유지한다. `status_callback_delay_sec`라는 기존 진단 필드는 실제 callback 실행 시간 자체가 아니므로 이를 단독 병목으로 해석하지 않는다. 정확한 예외는 [D86 관측 기록](s4_d_pair_diagnostic_d86.md)에서 추적한다. 현재 D는 미완료이며 E/F는 미착수다.
+
+사용 완료 원본 보존 정책은2026-11-22 사용자 지시로 변경됐다. [실제 데이터 정리](s4_experiment_data_retirement.md)에 따라 완료 v61/A/B/C bag304개 데이터 파일을 실제 삭제했고 약156.8GB를 확보했다. 해당 bag은 직접 재생할 수 없다. 미해결 D85/R3의 원본은 분석·수정 검증이 끝날 때까지 유지하며, 아래 과거 D 보존/복원 기록은 그 원본이 남아 있는 동안의 설명이다.
+
 최신 실행 후보는 R2 고정 지문 `c37bdbed9b26a1c39dbbd20670563e1a0f0521b9e8018c1b21fe7a73c899bc94`다. R1 비활성 기동·실제 brake0.8→0.65 ACK는 통과했으나, 정적 검토에서 reset 직후 null source 경계 오류를 발견하여 출발 없이 실제 정지/Ctrl0 확인 후 종료했다. 보존된 R1의 오프라인 오류 재현은 `d85-null-source-reproduction-r1.json`이다. R2는 유효한 양의 정수 source가 없으면 측정 불가(None)를 반환하는 한 줄 guard만 더했다. invalid/null6개를 포함한 선정857개가161.53초에 통과했고2패키지 빌드도 통과했다. 원본 R1과 모든 결과를 유지한다. R2는 비활성 단일 스택·actual ACK/getsockopt·엄격90초 검증 이후에만 실제 동일 배치를 주행할 후보이며 아직 D 완료가 아니다.
 
 기준 보존 커밋은 D84 WIP `65c6bd09a18c530ed2288c76cc5772d26c82dd05`이며 사용자 지정 D78 `717ac766b1ad27b8b73c601aded91061fbb42c19`에서 이어진다. D 완료가 아니며 E/F는 시작하지 않았다. v61/A/B/C 완료 코드·프로필·지도·경로·증거, 사용자 고정5센서와 source0.5/0.6초·차체/경계/충돌/조향/횡가속도·복귀8m 기준은 유지한다. 결과 루트는 `/workspace/local_data/s4_d_fixed_sensor_20261120/`다.

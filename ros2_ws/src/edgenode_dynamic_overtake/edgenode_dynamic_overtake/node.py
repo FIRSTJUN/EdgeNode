@@ -18,6 +18,7 @@ from .paired_scene import split_frame,health_matches_snapshot
 from .rear_sensing import decode_scene
 from .rear_history import RearHistory
 from .provenance import implementation_sha256,manifest
+from .snapshot_wire import BASIS as WIRE_BASIS,decode_snapshot
 
 class DynamicPlanningNode(Static20PlanningNode):
     def __init__(self):
@@ -29,6 +30,9 @@ class DynamicPlanningNode(Static20PlanningNode):
         self.declare_parameter('phase_d_lane_clearance_offsets_m',[0.,.2,.35,.5],ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_entry_speed_kmh',min(18.,old.config.avoid_speed_kmh),ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_reported_motion_time_enabled',False,ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_d_snapshot_wire_format','json',ParameterDescriptor(read_only=True))
+        self.d_snapshot_wire_format=self.get_parameter('phase_d_snapshot_wire_format').value
+        if self.d_snapshot_wire_format not in ('json',WIRE_BASIS):raise ValueError('Unsupported D atomic snapshot wire format')
         self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value)
         self.d_input_group=MutuallyExclusiveCallbackGroup()
         self.destroy_subscription(self.sensor_status_sub)
@@ -99,7 +103,7 @@ class DynamicPlanningNode(Static20PlanningNode):
                 if taken is not None:self._d_drained+=1;callback(taken[0])
     def sensor_frame_callback(self,msg):
         try:
-            envelope=json.loads(msg.data);original,tracks=split_frame(envelope)
+            envelope=json.loads(decode_snapshot(msg.data,expected=getattr(self,'d_snapshot_wire_format','json')));original,tracks=split_frame(envelope)
         except (ValueError,TypeError,KeyError):
             self.traffic={};self.stop_for_sensor('D_FRAME_TRACK_SNAPSHOT_INVALID');return
         self._coherent_snapshot=tracks or {};self.traffic=self._coherent_snapshot
