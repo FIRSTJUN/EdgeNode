@@ -13,7 +13,7 @@
     "seconds": 1.29
   },
   "sensors_and_native_pins": 19,
-  "actual": "정지 수신 검증 진행 중; 실제 추월 미검증",
+  "actual": "동일 실제 배치 실패; NORMAL 잔류·새HOLD1·추월0, 실제정지·장면복원·비활성 뒤 소유스택종료·제어0",
   "files": {
     "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-selected-regressions-r1.xml": {
       "bytes": 168145,
@@ -64,8 +64,8 @@
       "sha256": "3265aa463df31aa028080d4997978ad06141bc24aefcfc9aac54d3dc17b000e6"
     },
     "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d93-retry-first-actual-r1.py": {
-      "bytes": 5559,
-      "sha256": "681d34533d9d85177d9e514134bc11085ccbd00b541203691bce96896a30c8cc"
+      "bytes": 6005,
+      "sha256": "bfad24fc5021148732847daed5d2077720663c8d8346f59dfba31e6f5a310f77"
     },
     "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-owned-stop-after-actual-r1.json": {
       "bytes": 6722,
@@ -74,6 +74,75 @@
     "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-current-space-versus-native-preview-range-r1.json": {
       "bytes": 17177,
       "sha256": "8f8d446c1561480b61a7bda9a3c0d1985a5665a3cb54992b2a036c8ab9d46707"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-ready.json": {
+      "bytes": 75762,
+      "sha256": "e53f1da56a76823d3f98941bb3ba0ec2905b06999bfab470f1871e6c6235e0e5"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-passive90.json": {
+      "bytes": 5297371,
+      "sha256": "d2b23c5f754763018281c887e0b29254ac3415f152886a7fb1c120aa48c5c65b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-startup-actuator-ack.json": {
+      "bytes": 532534,
+      "sha256": "935d3be1d905fed5b5fdf78933c92c772cceef40c98453f647a88d8e38e8e0c4"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-actual-getters-and-diagnostics.json": {
+      "bytes": 71918,
+      "sha256": "fec47820f8391753b317d7eb8ad105774395fc9d40b4454a8b7a2e5b95d232e6"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-source-alignment-diagnostic-r2-passive90.json": {
+      "bytes": 4878143,
+      "sha256": "f6a1786f9e33153a00a5f50bc5ff90c090df936eec348c6b5316d6097af7ff4f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-post-analysis-stationary-admission-r2.json": {
+      "bytes": 127352,
+      "sha256": "8662399a43de3d971d6ca5ecb3e3d16c139dddd97e3f751c30014d3c45f37d0f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-stationary-source-layer-diagnostic-analysis-r2.json": {
+      "bytes": 3660,
+      "sha256": "990a63e84e6af24238e56354da8e5a1c2ae7d3497022ae807b06f89655562c87"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-original-stop-source-chain-r1.json": {
+      "bytes": 262691,
+      "sha256": "11934a254bc5b547e3e54b25deba43772e9295d6c5197f214261df6511768759"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-original-expired-normal-queued-admission-replay-r1.json": {
+      "bytes": 913,
+      "sha256": "406b9b41244b72607d32680e5a4e076aa6f1120037c85a05a4ee1f0eb8a316ff"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-owned-stop-after-actual-r1.json": {
+      "bytes": 6726,
+      "sha256": "e10a5e6238185675cbe8a096463105b63aa34285fabb3157ce5243e9f71b5564"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-actual-entry-and-stop-forensics-r1.json": {
+      "bytes": 54620,
+      "sha256": "1e623d0a550bd26254a6c2fc0ab8e3601a5b71a7cd5b5aea61354c6ab3b94083"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93_retry_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "bytes": 934669,
+      "sha256": "9e224b63bb67cc1724890148df416dc67aa044227a45ec4c3b1d7abab6dfc441"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93_retry_fixed_start5_npc25_k5_pass20_r1/strict-safety-d93-retry-first-r1.json": {
+      "bytes": 597,
+      "sha256": "0829ed01beb9fe46998cd940c1c0a1caf7402fefc74802c2790ad51695255e90"
     }
-  }
+  },
+  "initial_stationary": {
+    "passed": false,
+    "paired": 846,
+    "maximum_gap_s": 0.667,
+    "raw_main_maximum_gap_s": 0.492,
+    "raw_roof_maximum_gap_s": 0.493,
+    "unique_holds": 1,
+    "hold_observations": 1471
+  },
+  "new_stationary_diagnostic": {
+    "passed": true,
+    "paired": 850,
+    "maximum_gap_s": 0.321,
+    "ready_fraction": 1.0,
+    "unique_holds": 0
+  },
+  "source_root_not_declared_fixed": true
 }

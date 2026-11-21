@@ -34,6 +34,16 @@ class OriginalInputDrain:
         self.original_complete_successor_promotions = 0
         from .epoch_ingress import install_reference_queue
         install_reference_queue(self)
+        selected=self.declare_parameter('d_native_support_bounds',False,
+            ParameterDescriptor(read_only=True)).value
+        expected='ALL_ORIGINAL_POINT_SUPPORTS_NATIVE_V1'if selected else'ORIGINAL'
+        if self.declare_parameter('d_support_bounds_backend',expected,
+                ParameterDescriptor(read_only=True)).value!=expected:
+            raise ValueError('D_SUPPORT_BOUNDS_BACKEND_SELECTION_MISMATCH')
+        if selected:
+            from .native_support_bounds import detector_variant
+            from edgenode_perception import lidar_obstacle_node as detector
+            detector.detect_clusters=detector_variant(detector.detect_clusters)
 
     def original_imu(self, message):
         self.imu_callback(decode(json.loads(message.data)))

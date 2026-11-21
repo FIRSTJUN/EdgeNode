@@ -32,3 +32,4 @@ debug_frames/
 # Qualified native binaries are archived with SHA; rebuild from committed C++ sources.
 /ros2_ws/src/edgenode_planning/edgenode_planning/_geometry_native*.so
 /ros2_ws/src/edgenode_perception/edgenode_perception/_geometry_native*.so
+/ros2_ws/src/edgenode_dynamic_overtake/edgenode_dynamic_overtake/_bounds_native*.so

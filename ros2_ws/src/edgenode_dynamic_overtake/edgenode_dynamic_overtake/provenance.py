@@ -7,6 +7,10 @@ def _loaded_manifest():
     source=Path(__file__).resolve().with_name('_radius_native.cpp');spec=importlib.util.find_spec('edgenode_dynamic_overtake._radius_native')
     if source.exists():files['native_radius_source']=hashlib.sha256(source.read_bytes()).hexdigest()
     if spec is not None and spec.origin:files['native_radius_binary']=hashlib.sha256(Path(spec.origin).read_bytes()).hexdigest()
+    bounds=Path(__file__).resolve().with_name('_bounds_native.cpp')
+    bounds_spec=importlib.util.find_spec('edgenode_dynamic_overtake._bounds_native')
+    if bounds.exists():files['native_bounds_source']=hashlib.sha256(bounds.read_bytes()).hexdigest()
+    if bounds_spec is not None and bounds_spec.origin:files['native_bounds_binary']=hashlib.sha256(Path(bounds_spec.origin).read_bytes()).hexdigest()
     return files
 def manifest():return dict(_loaded_manifest())
 @lru_cache(maxsize=1)
