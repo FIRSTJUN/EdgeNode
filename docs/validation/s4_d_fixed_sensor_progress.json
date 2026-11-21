@@ -1,6 +1,6 @@
 {
-  "status": "D79_INCOMPLETE_STATIONARY_FAILED_MINIMAL_ORIGINAL_RECEPTION_DIAGNOSTIC",
-  "checkpoint": "717ac766b1ad27b8b73c601aded91061fbb42c19",
+  "status": "D81_INCOMPLETE_CHECKPOINT_SOURCE_AND_ACTUAL_FAILURE_PRESERVED",
+  "checkpoint": "3e18bed207587685b29284a72167a522c6c94046",
   "result_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
   "sensor_snapshot": "config/s4_d/user_fixed_sensors_20261120.json",
   "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
@@ -10,22 +10,22 @@
     "front20_p95_m": 0.211912,
     "front28_p95_m": 0.269255
   },
-  "latest_actual_case": "d78_8m_fixed_start5_npc25_k5_pass20_r1",
+  "latest_actual_case": "d81_udp8m_fixed_start5_npc25_k5_pass20_r1",
   "latest_actual_success": false,
-  "latest_actual_result": "PREARM_FAILED_NO_DEPARTURE_SOURCE_STALE_0_61937408_RESTORED",
+  "latest_actual_result": "NORMAL_ENTRY_PEAK21_1135298_8_16S_OUTPUT_FRESHNESS_FAILED_SIX_SAFETY_ZERO_RESTORED",
   "latest_actual_restored": true,
   "latest_raw_cdr_audit": "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/raw-cdr-source-audit-d77-campaign-r2.json",
   "current_source": "D79_OPT_IN_SERIALIZED_ORIGINAL_DRAIN_UNCHANGED_CALIBRATED_DETECTORS",
-  "implementation_sha256": "0b07ddf175fc6550db55bd8ea984901a9ea335ccecaff007a3a972b6e1ba4c88",
+  "implementation_sha256": "3229fbc21320523287ac15d751d492f672ba5cc02a874af34699b0553c9a024e",
   "focused_tests": 140,
   "build_packages": 2,
   "full_selected_regression": {
-    "passed": 785,
+    "passed": 790,
     "failures": 0,
     "errors": 0,
-    "seconds": 156.48,
-    "scope": "FROZEN_D79_EXPLICIT_SERIALIZED_DRAIN",
-    "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d79-selected-regression-r1.xml"
+    "seconds": 157.3,
+    "scope": "FROZEN_D80_SHARED_BY_D81_WITH_EXPLICIT_UDP8M",
+    "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d80-selected-regression-r1.xml"
   },
   "current_layout_qualified_overtakes": 1,
   "E_started": false,
@@ -134,5 +134,12 @@
   "current_fingerprint_qualified_overtakes": 0,
   "current_layout_qualified_overtakes_scope": "HISTORICAL_D61_ONLY_NOT_CURRENT_D79",
   "current_runtime_active": false,
-  "current_evidence": "docs/validation/s4_d_d79_checkpoint_evidence.json"
+  "current_evidence": "docs/validation/s4_d_d81_checkpoint_evidence.json",
+  "latest_stationary": {
+    "success": true,
+    "sources": 855,
+    "max_gap_s": 0.347,
+    "ready_fraction": 1.0,
+    "new_holds": 0
+  }
 }

@@ -15,7 +15,6 @@ from std_msgs.msg import String
 
 from .imu_transport import decode
 from .main_perception import MainPerceptionNode
-from .roof_front_perception import RoofFrontPerceptionNode
 
 
 class OriginalInputDrain:
@@ -29,9 +28,10 @@ class OriginalInputDrain:
         self._d_imu_subscription = self.create_subscription(
             String, '/dynamic_overtake/imu_source_frame', self.original_imu,
             QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
-        self.declare_parameter('d_input_scheduling', 'SERIALIZED_ORIGINAL_SOURCE_DRAIN_V1',
+        self.declare_parameter('d_input_scheduling', 'SERIALIZED_ORIGINAL_SOURCE_DRAIN_V2',
                                ParameterDescriptor(read_only=True))
         self.original_inputs_drained = 0
+        self.original_complete_successor_promotions = 0
 
     def original_imu(self, message):
         self.imu_callback(decode(json.loads(message.data)))
@@ -54,6 +54,22 @@ class OriginalInputDrain:
     def process_pending_cloud(self):
         if hasattr(self, 'original_inputs_drained'):
             self.drain_original_inputs()
+            # Reference admission already permits a newer COMPLETE cloud to
+            # replace a pending unpairable predecessor. Apply the SAME rule
+            # when original pose/IMU callbacks complete a queued successor.
+            # Otherwise a two-epoch coordinator can wait for the predecessor
+            # timeout even though its second epoch has fully valid inputs.
+            pending = self._pending_cloud
+            successor = self._next_cloud
+            if pending is not None and successor is not None:
+                source = lambda row: (row[0].header.stamp.sec * 10**9
+                                      + row[0].header.stamp.nanosec)
+                old_ns, new_ns = source(pending), source(successor)
+                if (new_ns > old_ns and not self._inputs_paired(old_ns)
+                        and self._inputs_paired(new_ns)):
+                    self._pending_cloud = successor
+                    self._next_cloud = None
+                    self.original_complete_successor_promotions += 1
         return super().process_pending_cloud()
 
 
@@ -65,16 +81,6 @@ class SerializedMainPerceptionNode(OriginalInputDrain, MainPerceptionNode):
     def reference(self, message):
         self.drain_original_inputs()
         return super().reference(message)
-
-
-class SerializedRoofPerceptionNode(OriginalInputDrain, RoofFrontPerceptionNode):
-    def __init__(self):
-        super().__init__()
-        self.configure_original_input_drain()
-
-    def raw_reference(self, message):
-        self.drain_original_inputs()
-        return super().raw_reference(message)
 
 
 def _main(node_type, args):
@@ -92,7 +98,3 @@ def _main(node_type, args):
 
 def main(args=None):
     _main(SerializedMainPerceptionNode, args)
-
-
-def roof_main(args=None):
-    _main(SerializedRoofPerceptionNode, args)
