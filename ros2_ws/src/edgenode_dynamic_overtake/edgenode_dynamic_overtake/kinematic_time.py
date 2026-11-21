@@ -70,6 +70,7 @@ class KinematicTimeHistory:
                     source_segments=len(parts),source_timestamps_unchanged=True)
 
     def estimate(self,last):
+        if type(last)is not int or last<=0:return None
         candidates=sorted((r[0]for r in self.rows if 300_000_000<=last-r[0]<=900_000_000),
                           key=lambda ns:(abs(last-ns-600_000_000),ns))
         for first in candidates:

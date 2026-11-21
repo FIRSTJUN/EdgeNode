@@ -1,5 +1,7 @@
 # D85 보고 속도와 source 시간의 단위 일치 실험 — D 미완료
 
+최신 실행 후보는 R2 고정 지문 `c37bdbed9b26a1c39dbbd20670563e1a0f0521b9e8018c1b21fe7a73c899bc94`다. R1 비활성 기동·실제 brake0.8→0.65 ACK는 통과했으나, 정적 검토에서 reset 직후 null source 경계 오류를 발견하여 출발 없이 실제 정지/Ctrl0 확인 후 종료했다. 보존된 R1의 오프라인 오류 재현은 `d85-null-source-reproduction-r1.json`이다. R2는 유효한 양의 정수 source가 없으면 측정 불가(None)를 반환하는 한 줄 guard만 더했다. invalid/null6개를 포함한 선정857개가161.53초에 통과했고2패키지 빌드도 통과했다. 원본 R1과 모든 결과를 유지한다. R2는 비활성 단일 스택·actual ACK/getsockopt·엄격90초 검증 이후에만 실제 동일 배치를 주행할 후보이며 아직 D 완료가 아니다.
+
 기준 보존 커밋은 D84 WIP `65c6bd09a18c530ed2288c76cc5772d26c82dd05`이며 사용자 지정 D78 `717ac766b1ad27b8b73c601aded91061fbb42c19`에서 이어진다. D 완료가 아니며 E/F는 시작하지 않았다. v61/A/B/C 완료 코드·프로필·지도·경로·증거, 사용자 고정5센서와 source0.5/0.6초·차체/경계/충돌/조향/횡가속도·복귀8m 기준은 유지한다. 결과 루트는 `/workspace/local_data/s4_d_fixed_sensor_20261120/`다.
 
 ## D84의 서로 다른 실패
@@ -33,7 +35,7 @@ cd /workspace
 source /opt/ros/humble/setup.bash
 source /workspace/ros2_ws/install/setup.bash
 export ROS_DOMAIN_ID=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-export PYTHONPATH=/workspace/local_data/s4_d_fixed_sensor_20261120/d85_reported_motion_runtime_r1:$PYTHONPATH
+export PYTHONPATH=/workspace/local_data/s4_d_fixed_sensor_20261120/d85_reported_motion_runtime_r2:$PYTHONPATH
 export FASTRTPS_DEFAULT_PROFILES_FILE=/workspace/config/s4_d/dds_udp_only_8m.xml
 export EDGENODE_D_FALLBACK_DDS_PROFILE=/workspace/config/s4_d/dds_udp_only_8m.xml
 ros2 launch edgenode_bringup s4_d_overtake.launch.py \
@@ -56,3 +58,21 @@ ros2 launch edgenode_bringup s4_d_overtake.launch.py \
 별도 추가 전체 범위 검사 R2는1130개 처리 중 기존 `test_path_following_node.PlanningNodeTest` fixture61개가 실패해 인터럽트했다. 전체 검사 통과로 표시하지 않는다. D85를 로드하지 않은 D84 환경의 단일 재현도 같은 실패다. Mock fixture에 `config`가 없어 예외가 났고 fallback `stop()`도 dict 대신Mock을 반환하여 TypeError가 이어졌다(`d85-unchanged-planning-fixture-cause-r1.json`, baseline XML/log). 해당 Planning 소스/테스트는 보존 기준과 diff가 없다. 완료 소스를 바꾸어 이 fixture 오류를 숨기지 않았다. 선정851개의 통과와 별도 기존 fixture 실패를 구분한다.
 
 실제 수신/추월의 최종 상태는 이후 실행 영수증으로 판정하며, 이 오프라인 문서만으로 D 완료를 선언하지 않는다. 기존 D84 스택을 정지한 뒤 실제 P단·브레이크·Ctrl0을 재확인한 증거는 `d85-offline-safe-state-r1.json`이다. Git push는 하지 않는다.
+
+## 기존 수신 결과와 나란히 비교
+
+원본 SHA·실제 main/fallback 프로필·중복 없는 HOLD 사건 수는 `d85-prior-transport-comparison-r1.json`에 있다. 각 시험 안의 지문/설정은 고정됐지만 버전 사이에는 코드·운영 조건도 다르므로 버퍼만 바꾼 인과 실험으로 해석하지 않는다. 모든 아래 정지 시험의 READY는100%였어도 새HOLD 또는 최대 간격 위반은 실패다. D78/79의 `dds_receive_8m.xml` 결과를 보존했고 이후 D 전용 UDP-only 선택은 기본 전송 설정을 바꾸지 않는다.
+
+| 원본 시험 | 선택 전송/수신 요청 | source 수 | 최대 간격(s) | 새HOLD 사건 | 정지 판정 |
+| --- | --- | ---: | ---: | ---: | --- |
+| D77 diverse R1 | SHM64MiB + UDP208KiB, fallback UDP208KiB | 774 | 0.338 | 0 | 통과 |
+| D78 R1 | dds_receive_8m, 요청8MiB | 826 | 0.325 | 1 | 실패 |
+| D78 R2 | dds_receive_8m, 요청8MiB | 802 | 0.329 | 0 | 통과 |
+| D79 R1 | dds_receive_8m, 요청8MiB | 841 | 0.328 | 2 | 실패 |
+| D79 low R2 | dds_receive_8m, 요청8MiB | 810 | 0.332 | 1 | 실패 |
+| D81 R1 | D UDP-only8MiB | 855 | 0.347 | 0 | 통과 |
+| D83 R1 | D UDP-only8MiB | 845 | 0.358 | 0 | 실패 |
+| D83 R2 | D UDP-only8MiB | 848 | 0.285 | 0 | 통과 |
+| D84 R1 | D UDP-only8MiB + 직렬 RPC admission | 852 | 0.283 | 0 | 통과 |
+
+정지 통과와 실제 주행 통과도 구분한다. 예를 들어 D84는 정지 통과 후 실제 동적 진입을 거절하고 불필요하게 감속·정지했으므로 미완료다. 8MiB만으로 D가 해결됐다고 선언하지 않는다.

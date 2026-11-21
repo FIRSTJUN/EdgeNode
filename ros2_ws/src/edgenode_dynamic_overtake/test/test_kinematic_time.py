@@ -39,3 +39,9 @@ def test_relocation_clears_old_calibration_without_source_extrapolation():
     assert history.estimate(origin+700_000_000)is not None
     assert history.add(origin+800_000_000,(100.,0.),5.)
     assert history.estimate(origin+800_000_000)is None and len(history.rows)==1
+
+
+@pytest.mark.parametrize('source',[None,0,-1,True,1.0,'1000000000'])
+def test_missing_reset_source_cannot_raise_or_grant_motion_time(source):
+    history=KinematicTimeHistory();history.add(1_000_000_000,(0.,0.),1.)
+    assert history.estimate(source)is None
