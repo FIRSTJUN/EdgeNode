@@ -28,6 +28,7 @@ from s4_d_startup_validation import stationary_startup_validation,DepartureObser
 from s4_d_actor_identity import resolve_spawned_actor
 from s4_d_departure_admission import await_departure_admission,DepartureAdmissionError
 from s4_d_samples import finalize_samples
+from s4_d_actuator_ack import ActuatorAcknowledgement,stopped_with_brake
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -53,6 +54,7 @@ p.add_argument('--additional-obstacle',action='append',default=[],metavar='LINK:
 p.add_argument('--approach-speed-kmh',type=float,default=10.)
 p.add_argument('--seconds',type=float,default=100.)
 p.add_argument('--record-bag',action='store_true')
+p.add_argument('--verify-actual-actuator',action='store_true',help='ROS 명령과 MORAI 실제 가속·브레이크를 비교하고 불일치 시 시험 중단')
 p.add_argument('--evidence-format',choices=('legacy','native_compact'),default='legacy',help='D-only new capture format; original bytes verified, no existing evidence replaced')
 p.add_argument('--expect-follow',action='store_true',help='Require NORMAL moving follow for the requested duration; do not count it as a completed overtake')
 p.add_argument('--normal-resume-seconds',type=float,default=3.,help='Continuous post-return NORMAL driving required for D qualification')
@@ -431,7 +433,12 @@ try:
   except DepartureAdmissionError as error:
    summary['post_setup_departure_admission']=dict(success=False,rows=error.rows)
    raise
+ if a.verify_actual_actuator:
+  summary['actual_actuator_before_arming']=call('actor.Actor','GetActorState',ego['actor_info'])
+  assert stopped_with_brake(summary['actual_actuator_before_arming']),'출발 전 실제 브레이크·정지 확인 실패'
+  assert abs(summary['actual_actuator_before_arming']['vehicle_state'].get('brake',0.)-n.values['/ctrl_cmd']['brake'])<=.05,'출발 전 실제 ROS 브레이크 ACK 불일치'
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
+ actuator_guard=ActuatorAcknowledgement();actuator_next=0.
  phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;goal_hold_since=None;safe_stop_since=None
  n._d_departure_observation=DepartureObservation()
  n.set_parameters_remote({'enable_drive':bool(a.tracking_ego_drive)})
@@ -441,6 +448,11 @@ try:
  n._collision_seen=False
  while time.monotonic()-started<duration:
   n.spin(.05);n.admit_latest_supervision();row=n.record(started);rows.append(row);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
+  if a.verify_actual_actuator and time.monotonic()>=actuator_next:
+   actual=call('actor.Actor','GetActorState',ego['actor_info']);now=time.monotonic();actuator_next=now+.2
+   row['actual_actuator']=dict(ros_ns=n.get_clock().now().nanoseconds,state=actual,command=dict(v['/ctrl_cmd']))
+   reason=actuator_guard.observe(now,v['/ctrl_cmd'],actual)
+   if reason:summary['actual_actuator_failure']=row['actual_actuator'];raise RuntimeError(reason)
   if bag is not None and bag.poll() is not None:raise RuntimeError('rosbag recorder exited during trial')
   if not phases or phases[-1]!=stage:phases.append(stage)
   for key,points in n.paths.items():
@@ -588,6 +600,21 @@ finally:
  summary['supervisor_stop_requested_ros_ns']=n.get_clock().now().nanoseconds
  try:summary['stop_confirmed']=n.stop()
  except Exception as error:summary['stop_error']=str(error)
+ if a.verify_actual_actuator and ego is not None:
+  try:
+   actual=call('actor.Actor','GetActorState',ego['actor_info']);summary['actual_actuator_after_stop']=actual
+   if not stopped_with_brake(actual):
+    summary['success']=False;summary['error']=summary.get('error')or'ROS 정지 후 실제 브레이크·정지 ACK 실패'
+    summary['emergency_api_brake']=call('actor.Actor','ControlVehicle',dict(actor_info=ego['actor_info'],long_cmd_type='LONG_CMD_TYPE_THROTTLE',throttle=0.,brake=1.,steer=0.))
+    deadline=time.monotonic()+8.
+    while time.monotonic()<deadline:
+     n.spin(.1);actual=call('actor.Actor','GetActorState',ego['actor_info'])
+     if stopped_with_brake(actual):break
+    summary['actual_after_emergency_brake']=actual
+    summary['stop_confirmed']=stopped_with_brake(actual)
+    if summary['stop_confirmed']:summary['emergency_park']=call('actor.Actor','SetVehicleGear',dict(actor_info=ego['actor_info'],gear='GEAR_MODE_P'))
+  except Exception as error:
+   summary['stop_confirmed']=False;summary['actual_stop_error']=str(error)
  if perception_paused_pid is not None:
   summary['before_perception_resume']=n.snapshot()
   try:

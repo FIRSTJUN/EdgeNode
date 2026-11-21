@@ -1,0 +1,15 @@
+{
+  "status": "D 미완료·첫 배치 유효 주행 없음·제어 연결 복구 후 동일 코드 재검증 예정",
+  "implementation_sha256": "430108a48169303bae72d50cbd91bd02d12759bdf94de5cee6785de160a19f89",
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-parked-actuator-and-dds-endpoints-r2.json": "c4e2cbce8ef2601e56b8547c9ac642e77dc213e1ab6f5487fbfc15e6b20291a6",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-full-control-wire-command-r1.json": "fbe2179b4b746237515867b3a955061017fbaa59d04db8ed0c8ff7d9cbe60394",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-auto-control-mode-reassert-stationary-r1.json": "4ecfab5a6764adfa708039394c8405d22daf2899a67ad5c7c5e525066da87e01",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-same-ros2-network-reconnect-actuator-r1.json": "afc7927728144e4b162fba36b92a110913b5fbc9139b9f1a59747ca598a764ce",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-owned-stop-after-control-reconnect-r1.json": "0bd6b2cdb27be2e941c31f730a513d84e24fea73c39d4bed2b507e8851471725",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-original-user-scene-restoration-after-reconnect-r2.json": "7ad464bc5c73a5425dd6bbc6e54b13e7dbc9657ad3936321035750d7761c006e",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-actuator-observer-tests-r1.xml": "b8ce39930ed76318748b9a071bc2c625632c32a457cce8f5d234ede6d491ad35"
+  },
+  "raw_data_retained": true,
+  "planning_or_safety_limits_changed": false
+}
