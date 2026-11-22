@@ -1,0 +1,12 @@
+route_name: kcity_demo_route
+frame_id: map
+waypoint_node_ids:
+- A119BS010245
+- A119BS010266
+- A119BS010174
+- A119BS010164
+- A119BS010702
+- A119BS010220
+- A119BS010269
+created_from:
+  mgeo_dir: /workspace/local_data/kcity_mgeo

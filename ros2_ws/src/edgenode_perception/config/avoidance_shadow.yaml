@@ -1,0 +1,17 @@
+avoidance_input_diagnostics:
+  ros__parameters:
+    map_dir: /workspace/local_data/kcity_mgeo
+    shadow_mode: true
+    # Simulator NPC telemetry is not an execution approval source.
+    shadow_npc_preview: false
+    shadow_partial_overtake_preview: false
+    worker_timeout_s: 0.5
+    local_horizon_m: 20.0
+    local_spacing_m: 2.0
+    # Positive occupancy is still checked over the complete local path.
+    # Clearance coverage uses the qualified maximum-speed stopping corridor.
+    driving_coverage_mode: STOPPING_CORRIDOR
+    route_file: ''
+    design_file: ''
+    qualification_file: ''
+    clock_id: ''

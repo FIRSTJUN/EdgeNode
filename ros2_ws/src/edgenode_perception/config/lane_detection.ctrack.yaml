@@ -1,0 +1,36 @@
+# Pixel-only provisional profile; not road calibration or lane-change permission.
+lane_detection_node:
+  ros__parameters:
+    enabled: false
+    camera_topic: /camera/image/compressed
+    input_timeout_s: 0.5
+    publish_debug: true
+    roi_top_y_ratio: 0.55
+    roi_bottom_y_ratio: 0.98
+    roi_top_left_x_ratio: 0.0
+    roi_top_right_x_ratio: 1.0
+    roi_bottom_left_x_ratio: 0.0
+    roi_bottom_right_x_ratio: 1.0
+    sliding_windows: 9
+    sliding_margin_px: 55
+    sliding_minpix: 30
+    min_lane_pixels: 180
+    default_lane_width_px_640: 280.0
+    lookahead_y_ratio: 0.6
+    gray_threshold: 160
+    sobel_threshold: 40
+    clahe_clip_limit: 2.0
+    blur_kernel: 3
+    morph_kernel: 3
+    min_lane_span_ratio: 0.1
+    geometry_tolerance_ratio: 0.35
+    max_center_jump_ratio: 0.15
+    lane_min_contrast: 45.0
+    lane_min_paint_fraction: 0.6
+    lane_max_run_width_ratio: 0.11
+    lane_max_candidates: 12
+    lane_width_ema_alpha: 0.2
+    lane_width_max_age_frames: 30
+    lane_width_update_confidence: 0.7
+    lane_side_memory_frames: 90
+    suppress_transverse_marks: false

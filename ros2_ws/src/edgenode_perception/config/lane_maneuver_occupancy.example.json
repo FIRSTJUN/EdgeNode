@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "provenance": "TEMPLATE_UNVERIFIED",
+  "stamp_s": 0,
+  "frame_id": "map",
+  "map_hash": "",
+  "verified": false,
+  "evidence": "",
+  "coverage_polygon_m": [],
+  "prediction_horizon_s": 0,
+  "tracks": [],
+  "ground_plane": {"stamp_s": 0, "normal": [0,0,1], "offset_m": 0, "verified": false, "evidence": ""},
+  "note": "An empty tracks array does not establish free space. Supply independently verified, fresh spatial coverage including vehicles and other occupancy."
+}

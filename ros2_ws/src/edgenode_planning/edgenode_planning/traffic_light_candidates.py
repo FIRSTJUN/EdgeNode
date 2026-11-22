@@ -7,6 +7,7 @@ import math
 
 
 COLORS = {'red': 'RED', 'yellow': 'YELLOW', 'green': 'GREEN'}
+DIRECTIONAL_COLORS = dict(COLORS, left_red='LEFT_RED', left_green='LEFT_GREEN')
 
 
 def finite(value):
@@ -34,7 +35,8 @@ class TrafficLightCandidateSelector:
         self.stamp = None
         self.track_id = 0
 
-    def select(self, detections, association, source, *, near_stop=False, expected_x=.5):
+    def select(self, detections, association, source, *, near_stop=False, expected_x=.5, directional=False):
+        colors = DIRECTIONAL_COLORS if directional else COLORS
         w, h = association['image_size']
         roi = association['roi_xyxy_norm']
         expected_x = min(roi[2], max(roi[0], expected_x))
@@ -64,7 +66,7 @@ class TrafficLightCandidateSelector:
                 continue
             xy = center(box)
             row.update(center=xy, box_xyxy=list(box))
-            if conf < association.get('min_confidence', .25) or row['class_name'] not in COLORS:
+            if conf < association.get('min_confidence', .25) or row['class_name'] not in colors:
                 row['rejection'] = 'BELOW_CONFIDENCE_OR_UNKNOWN_CLASS'
                 continue
             nx, ny = xy[0] / w, xy[1] / h
@@ -79,7 +81,7 @@ class TrafficLightCandidateSelector:
             overlap = iou(box, self.box) if tracked else 0.
             step = math.hypot((xy[0]-old_center[0])/w, (xy[1]-old_center[1])/h) if tracked else None
             continuity = max(overlap, max(0., 1.-step/self.max_center_step)) if tracked else 0.
-            persistence = float(tracked and COLORS[row['class_name']] == self.state)
+            persistence = float(tracked and colors[row['class_name']] == self.state)
             score = .40*horizontal + .10*upper + .08*area + .12*conf
             if tracked:
                 score += .26*continuity + .04*persistence
@@ -113,7 +115,13 @@ class TrafficLightCandidateSelector:
         second = ranked[1]['score'] if len(ranked) > 1 else None
         margin = best['score'] - second if second is not None else None
         diagnostics.update(selected_score=best['score'], second_best_score=second, ambiguity_margin=margin)
-        if second is not None and margin < self.required_margin:
+        if directional:
+            ambiguous = len(ranked) > 1 and (
+                association.get('unanimous_signal_group') is not True
+                or any(row['class_name'] != best['class_name'] for row in ranked))
+        else:
+            ambiguous = second is not None and margin < self.required_margin
+        if ambiguous:
             return None, dict(diagnostics, ambiguous=True, selection_reason='AMBIGUOUS_CANDIDATE_SCORES')
         if tracked and incumbent is None:
             return None, dict(diagnostics, selection_reason='TARGET_JUMP_REJECTED')
@@ -123,8 +131,8 @@ class TrafficLightCandidateSelector:
             if switched:
                 self.track_id += 1
             self.box = best['box_xyxy']
-            self.state = COLORS[best['class_name']]
+            self.state = colors[best['class_name']]
             self.stamp = source
         diagnostics.update(selected_candidate=dict(best), selected_track_id=self.track_id,
             target_switched=switched, selection_reason='SCORED_EGO_ROUTE_TARGET')
-        return COLORS[best['class_name']], diagnostics
+        return colors[best['class_name']], diagnostics

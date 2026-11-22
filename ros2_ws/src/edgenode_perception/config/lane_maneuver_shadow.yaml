@@ -1,0 +1,7 @@
+lane_maneuver_shadow:
+  ros__parameters:
+    enabled: false
+    map_dir: /workspace/local_data/kcity_mgeo
+    evidence_path: ""
+    camera_calibration_path: ""
+    record_dir: ""

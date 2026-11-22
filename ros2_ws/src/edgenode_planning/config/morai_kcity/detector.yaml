@@ -1,0 +1,21 @@
+/traffic_light_detector:
+  ros__parameters:
+    api_url: https://serverless.roboflow.com
+    backend: yolo
+    camera_timeout_sec: 1.0
+    camera_topic: /camera/image/compressed
+    confidence_threshold: 0.5
+    debug_topic: /perception/traffic_light/debug/compressed
+    detections_topic: /perception/traffic_light/detections
+    error_backoff_sec: 2.0
+    inference_fps: 10.0
+    local_model_path: /workspace/models/traffic_light
+    model_id: ''
+    project_id: ''
+    publish_debug: true
+    request_timeout_sec: 5.0
+    result_max_age_sec: 3.0
+    state_topic: /perception/traffic_light/state
+    use_sim_time: false
+    version: ''
+    yolo_model_path: /workspace/models/traffic_light_left_turn/train_v1/weights/best.pt

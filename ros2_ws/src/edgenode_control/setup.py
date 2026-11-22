@@ -21,7 +21,8 @@ setup(
     license='MIT',
     entry_points={
         'console_scripts': [
-            'control_node = edgenode_control.control_node:main',
+            'control_node = edgenode_control.extension_control_node:main',
+            'legacy_control_node = edgenode_control.control_node:main',
         ],
     },
 )

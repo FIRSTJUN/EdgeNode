@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "map_hash": null,
+  "lidar_qualification_sha256": null,
+  "verification": {"status": "UNKNOWN", "reviewer": null, "reviewed_at": null, "checks": {}},
+  "valid_from_s": null,
+  "valid_until_s": null,
+  "transition_length_m": null,
+  "follow_length_m": null,
+  "maneuver_speed_mps": null,
+  "front_margin_m": null,
+  "rear_margin_m": null,
+  "lateral_margin_m": null,
+  "max_closing_speed_mps": null,
+  "corridors": [
+    {
+      "current_link_id": null,
+      "candidate_lane_link_id": null,
+      "direction": null,
+      "source_start_s": null,
+      "source_end_s": null,
+      "target_start_s": null,
+      "target_end_s": null,
+      "source_left_width_m": null,
+      "source_right_width_m": null,
+      "target_left_width_m": null,
+      "target_right_width_m": null,
+      "road_polygon_m": []
+    }
+  ],
+  "evidence": [],
+  "note": "No default width, body dimensions, safety margin or visibility approval. Vehicle extents come from existing independently qualified LiDAR evidence."
+}

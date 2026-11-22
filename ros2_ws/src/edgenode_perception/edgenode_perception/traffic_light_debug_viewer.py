@@ -30,6 +30,9 @@ class TrafficLightDebugViewer(Node):
             raise ValueError('max_prediction_age_sec must be positive and finite')
         self.live_camera = self.get_parameter('latest_camera').value
         self.predictions = None
+        self.behavior = {}
+        self.behavior_received = 0.
+        self.create_subscription(String, '/planning/traffic_light_behavior', self._behavior, 10)
         self.prediction_received = 0.0
         self.latest_header = None
         self.latest = None
@@ -48,6 +51,23 @@ class TrafficLightDebugViewer(Node):
         # Keep GUI calls on the executor thread, including during camera silence.
         self.timer = self.create_timer(1.0 / 30.0, self._display)
         self.get_logger().info('Viewer ready; ESC/q or window close to exit')
+
+    def _behavior(self, msg):
+        try:
+            self.behavior = json.loads(msg.data)
+            self.behavior_received = time.monotonic()
+        except (TypeError, ValueError):
+            self.behavior = {}
+
+    def _behavior_overlay(self, frame):
+        p = self.behavior if time.monotonic()-self.behavior_received <= .5 else {}
+        lines = [f"Traffic Light: {p.get('signal_class', 'UNKNOWN')} Confidence: {p.get('confidence', '?')}",
+                 f"Route Direction: {p.get('route_direction', 'UNKNOWN')} Path: {(p.get('path_direction_context') or {}).get('reason', '?')}",
+                 f"Traffic Decision: {p.get('state', 'STALE')} Reason: {p.get('reason', '?')}",
+                 f"Vehicle Speed: {p.get('vehicle_speed_kmh', '?')} km/h Limit: {p.get('target_speed_kmh', '?')} km/h"]
+        for i, line in enumerate(lines):
+            cv2.putText(frame, line, (10, 42+i*22), cv2.FONT_HERSHEY_SIMPLEX, .45, (255,255,255), 1)
+        return frame
 
     def _receive(self, msg):
         self.latest = msg  # Drop older frames rather than accumulating latency.
@@ -88,7 +108,7 @@ class TrafficLightDebugViewer(Node):
         if (p.get('image_width') != frame.shape[1] or p.get('image_height') != frame.shape[0]):
             return frame
         # Prediction boxes are from an older frame; no motion compensation is implied.
-        colors = {'red': (0, 0, 255), 'yellow': (0, 255, 255), 'green': (0, 255, 0)}
+        colors = {'red': (0, 0, 255), 'yellow': (0, 255, 255), 'green': (0, 255, 0), 'left_red': (0,0,255), 'left_green': (0,255,0)}
         for d in p['predictions']:
             try:
                 x, y, w, h = [float(d[k]) for k in ('x', 'y', 'w', 'h')]
@@ -147,7 +167,7 @@ class TrafficLightDebugViewer(Node):
             if not self.window_created:
                 cv2.namedWindow(self.TITLE, cv2.WINDOW_AUTOSIZE)
                 self.window_created = True
-            cv2.imshow(self.TITLE, self._overlay() if self.live_camera else self.frame)
+            cv2.imshow(self.TITLE, self._behavior_overlay(self._overlay() if self.live_camera else self.frame.copy()))
             if msg is not None:
                 self.displayed_frames += 1
                 if self.displayed_frames == 1:

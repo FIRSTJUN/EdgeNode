@@ -1,0 +1,74 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: map
+    Background Color: 35; 35; 35
+    Frame Rate: 20
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 50
+    - Class: rviz_default_plugins/Path
+      Name: Reference XY
+      Enabled: true
+      Color: 230; 230; 230
+      Line Style: Lines
+      Line Width: 0.05
+      Topic:
+        Value: /pedestrian_test/apf/reference_path
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+    - Class: rviz_default_plugins/Path
+      Name: APF left UNAPPROVED
+      Enabled: true
+      Color: 255; 160; 40
+      Line Style: Lines
+      Line Width: 0.05
+      Topic:
+        Value: /pedestrian_test/apf/candidate_left
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+    - Class: rviz_default_plugins/Path
+      Name: APF right UNAPPROVED
+      Enabled: true
+      Color: 180; 80; 255
+      Line Style: Lines
+      Line Width: 0.05
+      Topic:
+        Value: /pedestrian_test/apf/candidate_right
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+    - Class: rviz_default_plugins/Path
+      Name: Shadow selected NOT FOR CONTROL
+      Enabled: true
+      Color: 0; 220; 255
+      Line Style: Lines
+      Line Width: 0.1
+      Topic:
+        Value: /pedestrian_test/apf/selected_path
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Current View
+      Target Frame: base_link
+      Scale: 10
+      X: 0
+      Y: 0
+Window Geometry:
+  Width: 1200
+  Height: 800

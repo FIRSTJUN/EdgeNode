@@ -17,12 +17,17 @@ services:
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-0}"
       ROS_LOCALHOST_ONLY: "0"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      DISPLAY: "${DISPLAY}"
+      XAUTHORITY: /run/edgenode-xauthority
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics,display
 
     stdin_open: true
     tty: true
 
     volumes:
       - .:/workspace
+      - "${XAUTHORITY:?Host XAUTHORITY must be set}:/run/edgenode-xauthority:ro"
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
 
     working_dir: /workspace
 

@@ -1,0 +1,79 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: map
+    Background Color: 30; 30; 30
+    Frame Rate: 20
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 100
+    - Class: rviz_default_plugins/Path
+      Name: Original reference SHADOW
+      Enabled: false
+      Topic:
+        Value: /shadow/lane_maneuver/reference
+      Color: 180; 180; 180
+      Line Style: Lines
+      Line Width: 0.1
+    - Class: rviz_default_plugins/Path
+      Name: Selected SHADOW candidate
+      Enabled: false
+      Topic:
+        Value: /shadow/lane_maneuver/selected
+      Color: 0; 255; 100
+      Line Style: Lines
+      Line Width: 0.15
+    - Class: rviz_default_plugins/Path
+      Name: Left candidate inspect status for rejection
+      Enabled: false
+      Topic:
+        Value: /shadow/lane_maneuver/candidate_left
+      Color: 255; 180; 0
+      Line Style: Lines
+    - Class: rviz_default_plugins/Path
+      Name: Right candidate inspect status for rejection
+      Enabled: false
+      Topic:
+        Value: /shadow/lane_maneuver/candidate_right
+      Color: 255; 90; 60
+      Line Style: Lines
+    - Class: rviz_default_plugins/Path
+      Name: Adjacent lane follow SHADOW
+      Enabled: false
+      Topic:
+        Value: /shadow/lane_maneuver/adjacent_follow
+      Color: 0; 140; 255
+      Line Style: Lines
+    - Class: rviz_default_plugins/Path
+      Name: Return to origin SHADOW
+      Enabled: false
+      Topic:
+        Value: /shadow/lane_maneuver/lane_return
+      Color: 255; 0; 200
+      Line Style: Lines
+    - Class: rviz_default_plugins/MarkerArray
+      Name: State lane IDs and rejection reasons
+      Enabled: true
+      Topic:
+        Value: /shadow/lane_maneuver/markers
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 80
+      Pitch: 1.3
+      Yaw: 0
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0

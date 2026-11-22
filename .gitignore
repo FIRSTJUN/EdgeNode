@@ -28,3 +28,22 @@ debug_frames/
 # Local rosbag archives
 /edgenode_rosbags.tar.gz
 /rosbags/
+
+# Read-only drive diagnostics: raw messages, CSV and plots
+/local_data/drive_diagnostics/
+
+# Isolated build retaining legacy team build artifacts
+ros2_ws/build_traffic_light/
+
+# Model weights, data and runtime output. Reviewed route YAMLs are versioned.
+/models/
+/dataset/
+/datasets/
+/runs/
+/.roboflow-cache/
+/.venv-yolo/
+/yolo26n.pt
+/local_data/*
+!/local_data/kcity_routes/
+/local_data/kcity_routes/*
+!/local_data/kcity_routes/*.yaml

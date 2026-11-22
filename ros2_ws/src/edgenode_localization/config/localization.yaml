@@ -56,9 +56,12 @@ localization_node:
 
     # 0 < dt <= 이 값일 때만 predict. 긴 공백 후에는 시간 기준을 재설정.
     max_predict_dt_sec: 0.2
+    # Monotonic receive freshness; stale/invalid inputs suppress EKF Odometry.
+    sensor_timeout_sec: 0.6
 
     # WAIT_FOR_SENSORS: 유효한 GPS local 위치 또는 IMU yaw/gyro 수신 대기.
-    # EKF_READY: GPS 위치와 IMU yaw로 EKF 초기화 완료 (초기 v=0).
-    # GPS-only Odometry는 GPS마다, EKF Odometry는 초기화 후 IMU마다 발행.
+    # EKF_READY: 초기화 완료이며 유효한 GPS/IMU가 sensor_timeout_sec 내 수신됨.
+    # SENSORS_STALE: 초기화 후 센서 누락/비정상; EKF Odometry 발행 중단.
+    # GPS-only Odometry는 유효 GPS마다, EKF Odometry는 fresh 센서의 새 IMU마다 발행.
     # linear_acceleration과 /ego_vehicle_status는 EKF 입력으로 사용하지 않음.
     # 설정은 실행 시 --ros-args --params-file로 적용함.

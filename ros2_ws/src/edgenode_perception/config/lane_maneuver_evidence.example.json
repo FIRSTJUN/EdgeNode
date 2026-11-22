@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "provenance": "TEMPLATE_UNVERIFIED",
+  "evidence": "",
+  "map_hash": "",
+  "alignment_verified": false,
+  "valid_until_s": 0,
+  "vehicle_model": {"verified": false, "evidence": "", "half_length_m": 2.9, "half_width_m": 1.4, "wheelbase_m": 2.84},
+  "road": {"frame_id": "map", "verified": false, "evidence": "", "polygon_m": []},
+  "corridors": {
+    "REPLACE_WITH_MAP_LINK_ID": {"frame_id": "map", "verified": false, "evidence": "", "polygon_m": [], "left_boundary_m": [], "right_boundary_m": []}
+  },
+  "permissions": [
+    {"from_lane": "ORIGIN_LINK", "to_lane": "ADJACENT_LINK", "verified": false, "allowed": false, "evidence": "", "valid_until_s": 0, "region_polygon_m": []},
+    {"from_lane": "ADJACENT_LINK", "to_lane": "ORIGIN_LINK", "verified": false, "allowed": false, "evidence": "", "valid_until_s": 0, "region_polygon_m": []}
+  ]
+}

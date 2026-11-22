@@ -1,0 +1,10 @@
+route_name: kcity_left_right_test
+frame_id: map
+waypoint_node_ids:
+- A119BS010149
+- A119BS010208
+- A119BS010147
+- A119BS010751
+- A119BS010298
+created_from:
+  mgeo_dir: /workspace/local_data/kcity_mgeo

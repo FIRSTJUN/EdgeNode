@@ -1,0 +1,5 @@
+pedestrian_morai_trial:
+  ros__parameters:
+    enabled: false
+    stage: 1
+    input_timeout_s: 0.5

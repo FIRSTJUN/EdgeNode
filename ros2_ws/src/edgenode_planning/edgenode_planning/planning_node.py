@@ -325,6 +325,12 @@ class PlanningNode(Node):
         self.corner_profile_pub = self.create_publisher(String, '/planning/corner_speed_profile', 10)
         self._traffic_assoc_file=self.get_parameter('traffic_light_associations_file').value
         self.traffic_gate=TrafficLightGate.from_file(self._traffic_assoc_file)
+        if self.traffic_gate.morai_right_trial:
+            from morai_ros2_msgs.msg import ObjectStatusList
+            self.morai_trial_objects_sub = self.create_subscription(
+                ObjectStatusList, '/object_status',
+                lambda msg: self.traffic_gate.observe_morai_objects(msg, self.get_clock().now().nanoseconds),
+                qos_profile_sensor_data)
         self.traffic_status_pub=self.create_publisher(String,'/planning/traffic_light_gate',10)
         self.traffic_detector_sub=self.create_subscription(String,'/perception/traffic_light/detections',
             lambda msg:self.traffic_gate.observe_detector(msg.data,self.get_clock().now().nanoseconds),10)

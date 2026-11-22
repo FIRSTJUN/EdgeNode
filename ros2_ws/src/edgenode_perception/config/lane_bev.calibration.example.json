@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "verified": false,
+  "scope": "REAL_CAMERA",
+  "image_size": [640, 480],
+  "image_frame": "Camera-1",
+  "optical_frame": null,
+  "base_frame": "base_link",
+  "optical_convention": "X_RIGHT_Y_DOWN_Z_FORWARD",
+  "K": null,
+  "D": null,
+  "distortion_model": null,
+  "T_base_optical": null,
+  "static_extrinsics": false,
+  "allow_uniform_resize": false,
+  "plane_origin_base_m": null,
+  "plane_forward_base": null,
+  "plane_left_base": null,
+  "validation": {
+    "kind": "INDEPENDENT_GROUND_CONTROL",
+    "evidence_id": null,
+    "intrinsics_verified": false,
+    "extrinsics_verified": false,
+    "plane_verified": false,
+    "ground_control_base_m": [],
+    "image_control_px": []
+  }
+}

@@ -34,6 +34,7 @@ class PlanningFSM:
     # Driving behavior states
     # --------------------------------------------------
     OBSTACLE_AVOID = 'OBSTACLE_AVOID'
+    AVOIDANCE_CHECK = 'AVOIDANCE_CHECK'
 
     # --------------------------------------------------
     # Stop states
@@ -84,6 +85,8 @@ class PlanningFSM:
         speed_ready,
         drive_status,
         obstacle_avoid_requested=False,
+        path_safety_stop_requested=False,
+        obstacle_check_requested=False,
         traffic_stop_requested=False,
         emergency_stop_requested=False,
         goal_reached=False,
@@ -100,6 +103,9 @@ class PlanningFSM:
             next_state = self.ERROR
 
         elif drive_status == 'EXPIRED':
+            next_state = self.SAFETY_STOP
+
+        elif path_safety_stop_requested:
             next_state = self.SAFETY_STOP
 
         # --------------------------------------------------
@@ -134,6 +140,9 @@ class PlanningFSM:
         # --------------------------------------------------
         elif traffic_stop_requested:
             next_state = self.TRAFFIC_STOP
+
+        elif obstacle_check_requested:
+            next_state = self.AVOIDANCE_CHECK
 
         elif obstacle_avoid_requested:
             next_state = self.OBSTACLE_AVOID

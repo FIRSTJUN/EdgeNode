@@ -1,0 +1,9 @@
+adjacent_lane_occupancy_diagnostics:
+  ros__parameters:
+    map_dir: /workspace/local_data/kcity_mgeo
+    lane_structure_topic: /planning/lane_structure
+    occupancy_topic: /perception/lane_occupancy
+    output_topic: /planning/adjacent_lane_occupancy
+    # Empty until independently measured corridor/body/visibility evidence exists.
+    corridor_evidence_path: ''
+    lidar_qualification_path: ''

@@ -1,0 +1,218 @@
+{
+  "schema": 4,
+  "mode": "REVIEWED_ROUTE_STOPLINES",
+  "route_node_ids": [
+    "A119BS010149",
+    "A119BS010208",
+    "A119BS010147",
+    "A119BS010751",
+    "A119BS010298"
+  ],
+  "source": {
+    "crs": "EPSG:32652",
+    "local_origin_in_global": [
+      302459.942,
+      4122635.537,
+      0.0
+    ],
+    "sha256": {
+      "B2_SURFACELINEMARK.shp": "d64b10634e5ca7e64369cecc955ca421aee6d35926100b07d982b799b7bf9b35",
+      "B2_SURFACELINEMARK.dbf": "438f94414d516976629ef99d172d694b10c9b10426b65371565687cd4ae8c859",
+      "C1_TRAFFICLIGHT.shp": "a41a9a9a2c63ec8fcb67c9bcae7b679f541dfd9e9d6b4b0d0b453154e33d2c55",
+      "C1_TRAFFICLIGHT.dbf": "103728ad6de5f313873faed679cd6fc9c2fd2b1fedd83dbccefa9e6ac9d677c4"
+    }
+  },
+  "ego_roi": {
+    "camera_topic": "/camera/image/compressed",
+    "camera_frame_id": "Camera-1",
+    "image_size": [
+      640,
+      480
+    ],
+    "roi_xyxy_norm": [
+      0.45,
+      0.0,
+      0.7,
+      0.45
+    ],
+    "min_confidence": 0.5
+  },
+  "stop_policy": {
+    "deceleration_mps2": 1.5,
+    "reaction_sec": 1.0,
+    "reference_stop_margin_m": 5.0,
+    "approach_m": 100.0
+  },
+  "stop_lines": {
+    "B219BS010021": {
+      "unanimous_signal_group": true,
+      "xy": [
+        [
+          76.81695855851285,
+          1473.8559977989644
+        ],
+        [
+          75.07295855414122,
+          1473.812997797504
+        ],
+        [
+          75.067958555941,
+          1473.8129977993667
+        ],
+        [
+          73.33195855241502,
+          1473.7739978008904
+        ]
+      ],
+      "directed_link_pair": [
+        "A219BS010085",
+        "A219BS010618"
+      ],
+      "movement": "straight",
+      "signal_candidates": [
+        {
+          "id": "C119BS010065",
+          "link_id": "A219BS010618",
+          "xy": [
+            78.37095855834195,
+            1485.5699978000484
+          ]
+        },
+        {
+          "id": "C119BS010068",
+          "link_id": "A219BS010618",
+          "xy": [
+            77.79495855700225,
+            1496.0059978016652
+          ]
+        },
+        {
+          "id": "C119BS010069",
+          "link_id": "A219BS010618",
+          "xy": [
+            73.0029585507582,
+            1494.9459978002124
+          ]
+        },
+        {
+          "id": "C119BS010071",
+          "link_id": "A219BS010618",
+          "xy": [
+            77.53695855732076,
+            1476.7539977994747
+          ]
+        },
+        {
+          "id": "C119BS010075",
+          "link_id": "A219BS010618",
+          "xy": [
+            76.08895855612354,
+            1495.3289978001267
+          ]
+        }
+      ]
+    },
+    "B219BS010020": {
+      "xy": [
+        [
+          122.36795861885184,
+          1606.4219977990724
+        ],
+        [
+          122.35895861778408,
+          1608.2489977991208
+        ],
+        [
+          122.34995861770585,
+          1610.0719978003763
+        ]
+      ],
+      "directed_link_pair": [
+        "A219BS010430",
+        "A219BS010612"
+      ],
+      "movement": "left",
+      "signal_candidates": [
+        {
+          "id": "C119BS010072",
+          "link_id": "A219BS010609",
+          "xy": [
+            128.57695862778928,
+            1608.10599779943
+          ],
+          "type": "2"
+        }
+      ],
+      "signal_release_pending": false,
+      "morai_camera_crosscheck": {
+        "signal_id": "C119BS010072",
+        "intersection_index": 1,
+        "approach_link": "A219BS010430",
+        "red_observed_status": 1,
+        "left_arrow_observed_status": 48,
+        "source": "Timestamp-matched MORAI camera and read-only signal observations"
+      },
+      "signal_visible_until_m": 2.1
+    },
+    "B219BS010026": {
+      "xy": [
+        [
+          37.87795848661335,
+          1827.3619977994822
+        ],
+        [
+          35.6969584817416,
+          1827.3539977986366
+        ],
+        [
+          34.04695848101983,
+          1827.3489978001453
+        ]
+      ],
+      "directed_link_pair": [
+        "A219BS010073",
+        "A219BS010586"
+      ],
+      "movement": "right",
+      "signal_candidates": []
+    }
+  },
+  "routes": [
+    {
+      "sha256": "917a9a55a5e69bc32d65f799d38e9a58366e5571ff38d78d16f368d9928e1ffa",
+      "link_ids": [
+        "A219BS010086",
+        "A219BS010085",
+        "A219BS010618",
+        "A219BS010091",
+        "A219BS010094",
+        "A219BS010430",
+        "A219BS010612",
+        "A219BS010073",
+        "A219BS010586",
+        "A219BS010594"
+      ],
+      "stops": [
+        {
+          "id": "B219BS010021",
+          "link_index": 1,
+          "arc_m": 69.02064372963953,
+          "heading_rad": 1.5795937564730664
+        },
+        {
+          "id": "B219BS010020",
+          "link_index": 5,
+          "arc_m": 246.0355067720061,
+          "heading_rad": 0.004790382190228847
+        },
+        {
+          "id": "B219BS010026",
+          "link_index": 7,
+          "arc_m": 524.1314785829793,
+          "heading_rad": 1.582700528662707
+        }
+      ]
+    }
+  ],
+  "morai_empty_scene_right_trial": true
+}

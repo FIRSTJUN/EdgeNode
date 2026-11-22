@@ -1,0 +1,100 @@
+{
+  "schema": 2,
+  "provenance": "TEMPLATE_UNVERIFIED",
+  "scope": "MORAI_KCITY_CONTROLLED_STATIC",
+  "coverage_method": "GROUND_SUPPORT_OCCLUSION_GRID_V1",
+  "valid_until_s": 0,
+  "vehicle": {
+    "half_length_m": 2.9,
+    "half_width_m": 1.4,
+    "wheelbase_m": 2.84
+  },
+  "decel_mps2": 0,
+  "latency_s": 0,
+  "prediction_horizon_s": 0,
+  "uncertainty_growth_mps": 0,
+  "velocity_error_bound_mps": 0,
+  "lidar_frame": "",
+  "base_from_lidar": [],
+  "checks": {
+    "vehicle": {
+      "status": "UNVERIFIED",
+      "reference": "",
+      "sample_count": 0,
+      "metric": {
+        "value": null,
+        "acceptance_limit": null,
+        "units": ""
+      },
+      "artifacts": []
+    },
+    "braking": {
+      "status": "UNVERIFIED",
+      "reference": "",
+      "sample_count": 0,
+      "metric": {
+        "value": null,
+        "acceptance_limit": null,
+        "units": ""
+      },
+      "artifacts": []
+    },
+    "lidar_registration": {
+      "status": "UNVERIFIED",
+      "reference": "",
+      "sample_count": 0,
+      "metric": {
+        "value": null,
+        "acceptance_limit": null,
+        "units": ""
+      },
+      "artifacts": []
+    },
+    "distance_velocity": {
+      "status": "UNVERIFIED",
+      "reference": "",
+      "sample_count": 0,
+      "metric": {
+        "value": null,
+        "acceptance_limit": null,
+        "units": ""
+      },
+      "artifacts": []
+    },
+    "visibility": {
+      "status": "UNVERIFIED",
+      "reference": "",
+      "sample_count": 0,
+      "metric": {
+        "value": null,
+        "acceptance_limit": null,
+        "units": ""
+      },
+      "artifacts": []
+    }
+  },
+  "issued_at_s": 0,
+  "measurement_start_s": 0,
+  "measurement_end_s": 0,
+  "valid_for_s": 0,
+  "range_error_bound_m": 0,
+  "localization_xy_error_bound_m": 0,
+  "localization_yaw_error_bound_rad": 0,
+  "size_error_bound_m": 0,
+  "lidar_model": {
+    "horizontal_fov_deg": [],
+    "vertical_fov_deg": [],
+    "min_range_m": 0,
+    "max_effective_range_m": 0,
+    "scan_duration_s": 0,
+    "scan_period_s": 0
+  },
+  "derivation": {
+    "generator": "UNVERIFIED_USE_MEASUREMENT_GENERATOR",
+    "session_path": "",
+    "session_sha256": ""
+  },
+  "max_ego_speed_mps": 0,
+  "max_ego_yaw_rate_radps": 0,
+  "actual_vehicle": {}
+}

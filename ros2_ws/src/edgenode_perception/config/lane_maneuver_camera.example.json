@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "provenance": "TEMPLATE_UNVERIFIED",
+  "verified": false,
+  "evidence": "",
+  "valid_until_s": 0,
+  "image_width": 640,
+  "image_height": 480,
+  "camera_frame": "Camera-1",
+  "intrinsic": [
+    [
+      320.0,
+      0.0,
+      320.0
+    ],
+    [
+      0.0,
+      320.0,
+      240.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "distortion": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "optical_from_camera": [
+    [
+      0,
+      -1,
+      0
+    ],
+    [
+      0,
+      0,
+      -1
+    ],
+    [
+      1,
+      0,
+      0
+    ]
+  ],
+  "base_from_camera": [
+    [
+      0.9888864987445046,
+      0,
+      0.148672433896923,
+      1.85
+    ],
+    [
+      0,
+      1,
+      0,
+      0
+    ],
+    [
+      -0.148672433896923,
+      0,
+      0.9888864987445046,
+      0.98
+    ],
+    [
+      0,
+      0,
+      0,
+      1
+    ]
+  ],
+  "note": "Nominal previous MORAI settings only; axis/pitch/base origin and ground-plane alignment unverified. This template cannot unlock the live adapter."
+}

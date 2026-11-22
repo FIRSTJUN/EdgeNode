@@ -19,7 +19,8 @@ class ControlNodeTest(unittest.TestCase):
     def setUp(self):
         self.now = 10_000_000_000
         self.parameters = {}
-        self.parameter_overrides = {}
+        # Preserve the original-command regression suite; new tests exercise enabled mode.
+        self.parameter_overrides = {'steering_dynamics_enabled': False}
         self.publisher = Mock()
         self.publishers = {'/ctrl_cmd': self.publisher}
         self.publisher_factory = Mock(side_effect=lambda msg_type, topic, depth:
@@ -27,7 +28,7 @@ class ControlNodeTest(unittest.TestCase):
         self.clock = Mock()
         self.clock.now.side_effect = lambda: Time(nanoseconds=self.now)
 
-        def declare_parameter(name, value):
+        def declare_parameter(name, value, *args, **kwargs):
             self.parameters[name] = self.parameter_overrides.get(name, value)
 
         self.subscriptions = Mock()
@@ -53,6 +54,53 @@ class ControlNodeTest(unittest.TestCase):
         # Spy on the actual algorithm, rather than supplying synthetic steering.
         self.node.pure_pursuit = Mock(wraps=self.node.pure_pursuit)
         self.feed_inputs()
+
+    def test_planning_safety_gate_zero_reaches_actual_control_brake_and_timeout(self):
+        from edgenode_planning.control_safety_gate import ControlSafetyGate
+        gate=ControlSafetyGate()
+        result=gate.evaluate(enabled=True, now=10., monotonic_s=10., target=2.,
+            route_id='actual-route',owners_valid=True,planning_valid=True)
+        self.node.target_speed_cb(Float32(data=result['selected_target_speed_kmh']))
+        command=self.command()
+        self.assertEqual(command.accel,0.)
+        self.assertEqual(command.brake,.65)
+        for i in range(3):
+            self.now+=100_000_000
+            self.node.target_speed_cb(Float32(data=0.))
+            self.assertGreater(self.command().brake,0.)
+        self.now+=1_000_000_000
+        self.assertEqual(self.command().brake,.8)
+
+    def test_path_selection_blocks_candidate_before_pure_pursuit(self):
+        import time
+        self.parameters['path_selection_enabled']=True
+        self.node.selected_path_input.receive(dict(state='OVERTAKE_CANDIDATE'),time.monotonic())
+        with patch.object(self.node,'get_publishers_info_by_topic',return_value=[SimpleNamespace(node_name='planning_node')]):
+            cmd=self.command()
+        self.assertEqual(cmd.accel,0.)
+        self.assertEqual(cmd.brake,.8)
+        self.node.pure_pursuit.compute.assert_not_called()
+
+    def test_synthetic_approved_mux_uses_only_selected_path_and_keeps_original(self):
+        import time
+        from edgenode_control.selected_path_input import digest
+        self.parameters['path_selection_enabled']=True
+        original=[p[:] for p in self.node.local_path_points]
+        selected=[[0.,0.,0.],[10.,0.,0.]]
+        packet=dict(control_integration_enabled=True,safety_gate_armed=True,safety_gate_state='AVOIDANCE_AUTHORIZED',
+            state='OVERTAKE_ACTIVE',stamp_s=10.,valid_until_s=10.1,frame_id='map',route_id='synthetic',
+            normal_path_hash=digest(original),selected_points_xyz=selected,selected_path_hash=digest(selected),
+            execution_status='EXECUTION_AUTHORIZED',execution_authorized=True,stop_required=False,
+            tracking_limits=dict(verified=True,max_lateral_error_m=.05,max_heading_error_rad=.05))
+        self.node.target_speed_cb(Float32(data=2.))
+        self.node.selected_path_input.receive(packet,time.monotonic())
+        with patch.object(self.node,'get_publishers_info_by_topic',return_value=[SimpleNamespace(node_name='planning_node')]):
+            cmd=self.command()
+        self.assertGreater(cmd.accel,0.)
+        self.assertEqual(cmd.brake,0.)
+        self.assertEqual(cmd.front_steer,0.)
+        self.assertEqual(self.node.pure_pursuit.compute.call_args.args[0],selected)
+        self.assertEqual(self.node.local_path_points,original)
 
     def stamps(self):
         return tuple(getattr(self.node, name + '_stamp_ns') for name in (
@@ -531,6 +579,156 @@ class ControlNodeTest(unittest.TestCase):
         self.assertEqual(self.node.speed_pid.prev_error, reference.prev_error)
         self.assertEqual(command.accel, 0.0)
         self.assertAlmostEqual(command.brake, min(-expected_pedal, 0.8))
+
+    def test_enabled_steering_does_not_change_longitudinal_pid_outputs(self):
+        self.parameters['steering_dynamics_enabled']=True
+        self.node.target_speed_cb(Float32(data=5.0))
+        status=EgoVehicleStatus();status.velocity.x=3.0/3.6;self.node.status_cb(status)
+        self.now+=33_333_333
+        expected=PID(.14,.015,.02,12.).update(2.,(.133333333))
+        command=self.command()
+        self.assertAlmostEqual(command.accel,min(expected,.60),places=8)
+        self.assertEqual(command.brake,0.)
+        self.assertNotEqual(command.front_steer,0.)
+
+    def test_enabled_stop_overrides_filter_immediately_and_resets_history(self):
+        self.parameters['steering_dynamics_enabled']=True
+        self.node.target_speed_cb(Float32(data=5.))
+        self.now+=33_333_333;self.command()
+        self.assertNotEqual(self.node.steering_dynamics.command,0.)
+        self.node.target_speed_cb(Float32(data=0.))
+        command=self.command()
+        self.assertEqual((command.accel,command.brake,command.front_steer),(0.,.65,0.))
+        self.assertEqual(self.node.steering_dynamics.command,0.)
+        self.assertIsNone(self.node.steering_dynamics.lookahead)
+        self.assertEqual(self.node.speed_pid.integral,0.)
+
+    def test_enabled_watchdog_safe_stop_bypasses_steering_filter(self):
+        self.parameters['steering_dynamics_enabled']=True
+        self.node.target_speed_cb(Float32(data=5.))
+        self.now+=33_333_333;self.command()
+        self.now+=700_000_000
+        self.assert_safe_stop()
+        self.assertEqual(self.node.steering_dynamics.command,0.)
+
+    def test_enabled_filter_respects_immediate_clamp_parameter_decrease(self):
+        self.parameters['steering_dynamics_enabled']=True
+        self.node.target_speed_cb(Float32(data=5.))
+        self.set_path([[0.,0.,0.],[5.,8.,0.],[8.,15.,0.]])
+        for _ in range(12):
+            self.now+=33_333_333;self.feed_inputs_for_smoothing_test();self.command()
+        self.parameters['max_front_steer_normalized']=.1
+        self.now+=33_333_333;self.feed_inputs_for_smoothing_test()
+        self.assertLessEqual(abs(self.command().front_steer),.1)
+        self.assertLessEqual(abs(self.node.steering_dynamics.command),.1)
+
+    def feed_inputs_for_smoothing_test(self):
+        self.node.target_speed_stamp_ns=self.now
+        self.node.local_path_stamp_ns=self.now
+        self.node.localization_stamp_ns=self.now
+        self.node.status_stamp_ns=self.now
+
+    def test_enabled_invalid_filter_config_uses_existing_safe_stop(self):
+        self.parameters['steering_dynamics_enabled']=True
+        self.parameters['steering_filter_tau_high_speed_sec']=math.nan
+        self.node.target_speed_cb(Float32(data=5.))
+        self.assert_safe_stop()
+
+    def test_enabled_diagnostics_record_raw_filtered_and_target_values(self):
+        import json
+        self.parameters['steering_dynamics_enabled']=True
+        self.node.target_speed_cb(Float32(data=5.));self.now+=33_333_333
+        cmd=self.command()
+        d=json.loads(self.node.steering_diagnostics_pub.publish.call_args.args[0].data)
+        self.assertEqual(d['final_front_steer'],cmd.front_steer)
+        self.assertEqual(d['dt_sec'],.133333333)
+        self.assertIn('alpha_rad',d);self.assertIn('target_point',d)
+        self.assertIsNone(d['rate_limit_per_sec'])
+        self.assertLess(abs(cmd.front_steer),abs(d['raw_front_steer']))
+
+    def test_bad_corner_preview_preserves_existing_safe_stop(self):
+        self.parameters['steering_dynamics_enabled']=True
+        self.parameters['steering_corner_preview_distance_m']=math.nan
+        self.node.target_speed_cb(Float32(data=5.))
+        self.assert_safe_stop()
+
+    def enable_simulation_preview(self):
+        from std_msgs.msg import String
+        import json
+        self.parameters['simulation_drive_mode']=True
+        self.node.simulation_diagnostics_pub=Mock()
+        self.node.get_publishers_info_by_topic=Mock(return_value=[SimpleNamespace(node_name='planning_node')])
+        self.node.count_publishers=Mock(return_value=1)
+        self.node.simulation_status_cb(String(data=json.dumps(dict(
+            stamp_s=self.now/1e9,valid_until_s=self.now/1e9+.1,status='TRIAL_STOP',
+            reason='TRIAL_PATH_BLOCKED_OR_UNKNOWN',obstacle_diagnostics=dict(
+                source_path_status='PATH_UNKNOWN',source_coverage_verified=False)))))
+
+    def test_simulation_path_preview_available_while_actual_command_brakes(self):
+        import json
+        self.enable_simulation_preview()
+        self.node.target_speed_cb(Float32(data=0.))
+        cmd=self.command()
+        d=json.loads(self.node.simulation_diagnostics_pub.publish.call_args.args[0].data)
+        self.assertEqual(d['geometry_status'],'AVAILABLE_NOT_DRIVE_APPROVAL')
+        self.assertIn('steering_angle_rad',d['geometry'])
+        self.assertFalse(d['actuator_authority'])
+        self.assertEqual(d['obstacle_diagnostics']['source_path_status'],'PATH_UNKNOWN')
+        self.assertFalse(d['obstacle_diagnostics']['source_coverage_verified'])
+        self.assertEqual(cmd.accel,0.);self.assertEqual(cmd.brake,.65)
+
+    def test_simulation_preview_does_not_publish_commands_or_update_pid_and_filter(self):
+        self.enable_simulation_preview()
+        self.node.steering_dynamics.command=.2
+        self.node.speed_pid.integral=3.
+        count=self.publisher.publish.call_count
+        self.node.publish_simulation_diagnostics(CtrlCmd())
+        self.assertEqual(self.publisher.publish.call_count,count)
+        self.assertEqual(self.node.speed_pid.integral,3.)
+        self.assertEqual(self.node.steering_dynamics.command,.2)
+
+    def test_simulation_preview_fresh_path_with_stale_target_still_brakes(self):
+        import json
+        self.enable_simulation_preview()
+        self.node.target_speed_stamp_ns=self.now-1000000000
+        cmd=self.command()
+        d=json.loads(self.node.simulation_diagnostics_pub.publish.call_args.args[0].data)
+        self.assertEqual(d['geometry_status'],'AVAILABLE_NOT_DRIVE_APPROVAL')
+        self.assertEqual(cmd.accel,0.);self.assertEqual(cmd.brake,.8)
+
+    def test_simulation_preview_stale_path_or_malformed_status_never_qualifies(self):
+        import json
+        from std_msgs.msg import String
+        self.enable_simulation_preview()
+        self.node.local_path_stamp_ns=self.now-1000000000
+        self.node.simulation_status_cb(String(data='[]'))
+        cmd=self.command()
+        d=json.loads(self.node.simulation_diagnostics_pub.publish.call_args.args[0].data)
+        self.assertEqual(d['geometry_status'],'STALE_PATH_POSE_OR_SPEED')
+        self.assertEqual(d['planning_status'],'UNAVAILABLE_OR_STALE')
+        self.assertEqual(cmd.accel,0.);self.assertGreater(cmd.brake,0.)
+
+    def test_simulation_preview_off_preserves_original_outputs(self):
+        self.node.simulation_diagnostics_pub=Mock()
+        self.command()
+        self.node.simulation_diagnostics_pub.publish.assert_not_called()
+
+
+
+    def test_continuous_function_pid_brakes_overspeed_without_latching(self):
+        self.enable_simulation_preview()
+        self.parameters['morai_function_test_mode']=True
+        self.node.target_speed_cb(Float32(data=20.))
+        self.node.current_speed_kmh=20.0646
+        self.node.speed_pid.integral=10.
+        cmd=self.command()
+        self.assertEqual(cmd.accel,0.)
+        self.assertGreater(cmd.brake,0.)
+        self.node.current_speed_kmh=19.
+        self.assertGreater(self.command().accel,0.)
+        self.node.target_speed_cb(Float32(data=0.))
+        self.assertEqual(self.command().accel,0.)
+        self.assertEqual(self.command().brake,.65)
 
 
 if __name__ == '__main__':

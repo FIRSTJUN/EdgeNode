@@ -32,7 +32,7 @@ def parse_predictions(response, threshold):
             label = str(item['class']).strip().lower()
             values = [float(item[k]) for k in ('confidence', 'x', 'y', 'width', 'height')]
             confidence, x, y, width, height = values
-            if (label not in ('red', 'yellow', 'green') or
+            if (label not in ('red', 'yellow', 'green', 'left_red', 'left_green') or
                     not all(math.isfinite(v) for v in values) or
                     not threshold <= confidence <= 1.0 or width <= 0 or height <= 0):
                 continue
@@ -53,7 +53,7 @@ class TrafficLightDetector(Node):
             'detections_topic': '/perception/traffic_light/detections',
             'backend': os.environ.get('ROBOFLOW_BACKEND', 'local'),
             'local_model_path': '/workspace/models/traffic_light',
-            'yolo_model_path': '/workspace/models/traffic_light_yolo/weights.pt',
+            'yolo_model_path': '/workspace/models/traffic_light_left_turn/train_v1/weights/best.pt',
             'model_id': os.environ.get('ROBOFLOW_MODEL_ID', ''),
             'project_id': os.environ.get('ROBOFLOW_PROJECT_ID', ''),
             'version': os.environ.get('ROBOFLOW_VERSION', ''),
@@ -290,7 +290,8 @@ class TrafficLightDetector(Node):
                         'nanosec': header.stamp.nanosec}, 'frame_id': header.frame_id,
                         'image_width': frame.shape[1], 'image_height': frame.shape[0],
                         'prediction_age_sec': time.monotonic() - received,
-                        'predictions': detections})))
+                        'valid': bool(detections), 'position_frame': 'image_pixels',
+                        'world_position': None, 'predictions': detections})))
                     self.get_logger().info(f'Roboflow response: {len(detections)} accepted detections')
                     for d in detections:
                         self.get_logger().info(
@@ -341,7 +342,7 @@ class TrafficLightDetector(Node):
             y1 = max(0, min(height - 1, round(d['y'] - d['h'] / 2)))
             x2 = max(0, min(width - 1, round(d['x'] + d['w'] / 2)))
             y2 = max(0, min(height - 1, round(d['y'] + d['h'] / 2)))
-            color = colors[d['label']]
+            color = colors.get(d['label'], (255, 180, 0))
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
             cv2.putText(frame, f"{d['label']} {d['confidence']:.2f}",
                         (x1, max(15, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)

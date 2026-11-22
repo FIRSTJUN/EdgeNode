@@ -1,0 +1,11 @@
+pedestrian_fusion_shadow_node:
+  ros__parameters:
+    # Separate executable; no bringup/control integration.
+    diagnostics_topic: /perception/pedestrian_fusion_diagnostics
+    camera_model_path: ""
+    person_detections_topic: /perception/person_detections
+    camera_calibration_path: ""
+    calibration_verified: false
+    # Reference-based calibration/distance/velocity/TTC evidence required for valid risk.
+    validation_evidence_path: ""
+    braking_decel_mps2: 0.0

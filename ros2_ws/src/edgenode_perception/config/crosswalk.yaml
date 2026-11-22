@@ -1,0 +1,60 @@
+crosswalk_detector:
+  ros__parameters:
+    crosswalk_enabled: true
+    camera_topic: /camera/image/compressed
+    detection_hz: 10.0
+    max_image_age_sec: 0.5
+    publish_debug: true
+    crosswalk_roi: [0.20, 0.45, 0.80, 0.72]
+    crosswalk_min_stripes: 3
+    crosswalk_min_score: 0.80
+    crosswalk_stable_frames: 3
+    crosswalk_stable_duration_sec: 0.25
+    white_min_value: 220
+    white_max_saturation: 75
+    stripe_min_width_ratio: 0.15
+    zebra_min_piece_width_ratio: 0.04
+    zebra_max_piece_width_ratio: 0.20
+    zebra_min_piece_aspect: 2.5
+    zebra_row_spread_ratio: 0.025
+    # Distant, thin rows: independent sizes, >=4 pieces and <=3px row spread at 480H.
+    zebra_thin_min_width_ratio: 0.018
+    zebra_thin_max_width_ratio: 0.06
+    zebra_thin_min_thickness_ratio: 0.00625
+    zebra_thin_max_thickness_ratio: 0.01875
+    zebra_thin_min_pieces: 4
+    zebra_thin_min_aspect: 2.5
+    zebra_thin_row_tolerance_ratio: 0.00625
+    zebra_thin_min_span_ratio: 0.15
+    zebra_thin_max_width_ratio_between: 1.8
+    zebra_thin_max_thickness_ratio_between: 1.5
+    # Independent longitudinal/projected Zebra pieces; horizontal limits below stay strict.
+    zebra_forward_min_width_ratio: 0.012
+    zebra_forward_max_width_ratio: 0.09
+    zebra_forward_min_height_ratio: 0.025
+    zebra_forward_max_height_ratio: 0.28
+    zebra_forward_min_height_width: 0.40
+    zebra_forward_max_height_width: 6.0
+    zebra_forward_max_tilt_deg: 35.0
+    zebra_forward_max_size_ratio: 2.0
+    zebra_forward_row_tolerance_ratio: 0.012
+    zebra_forward_min_span_ratio: 0.18
+    zebra_forward_min_road_y_ratio: 0.45
+    zebra_forward_min_contrast: 25.0
+    stripe_max_thickness_ratio: 0.045
+    stripe_min_aspect: 4.0
+    stripe_max_angle_deg: 15.0
+    stripe_angle_spread_deg: 10.0
+    stripe_min_fill: 0.65
+    stripe_gap_cv_max: 0.35
+    stripe_min_gap_ratio: 0.012
+    stripe_max_gap_ratio: 0.12
+    stripe_width_ratio_max: 2.5
+    central_overlap_min: 0.5
+    stable_y_delta_ratio: 0.08
+    # Historical nominal values; current saved SensorInfo cameraList is empty.
+    # Ground-plane distance is approximate, not a calibrated measurement.
+    camera_height_m: 0.98
+    camera_pitch_down_deg: 8.55
+    camera_forward_offset_m: 1.85
+    camera_horizontal_fov_deg: 90.0

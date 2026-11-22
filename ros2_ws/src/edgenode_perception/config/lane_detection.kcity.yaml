@@ -1,0 +1,85 @@
+# Pixel-only provisional profile; not road calibration or lane-change permission.
+lane_detection_node:
+  ros__parameters:
+    enabled: false
+    camera_topic: /camera/image/compressed
+    input_timeout_s: 0.5
+    publish_debug: true
+    roi_top_y_ratio: 0.43
+    roi_bottom_y_ratio: 0.72
+    roi_top_left_x_ratio: 0.0
+    roi_top_right_x_ratio: 1.0
+    roi_bottom_left_x_ratio: 0.0
+    roi_bottom_right_x_ratio: 1.0
+    sliding_windows: 9
+    sliding_margin_px: 55
+    sliding_minpix: 30
+    min_lane_pixels: 180
+    default_lane_width_px_640: 280.0
+    lookahead_y_ratio: 0.54
+    gray_threshold: 160
+    sobel_threshold: 40
+    clahe_clip_limit: 2.0
+    blur_kernel: 3
+    morph_kernel: 3
+    min_lane_span_ratio: 0.1
+    geometry_tolerance_ratio: 0.35
+    max_center_jump_ratio: 0.15
+    lane_min_contrast: 45.0
+    lane_min_paint_fraction: 0.6
+    lane_max_run_width_ratio: 0.11
+    lane_max_candidates: 12
+    lane_width_ema_alpha: 0.2
+    lane_width_max_age_frames: 30
+    lane_width_update_confidence: 0.7
+    lane_side_memory_frames: 90
+    suppress_transverse_marks: false
+    yellow_mask_enabled: true
+    yellow_h_min: 15
+    yellow_h_max: 40
+    yellow_s_min: 75
+    yellow_v_min: 70
+    yellow_min_contrast: 20.0
+    lane_confirmation_confidence: 0.6
+    white_partial_ridge_enabled: true
+    # Opt-in image-only improvements; original profile remains available in KCITY.
+    illumination_enabled: true
+    illumination_white_floor: 65
+    illumination_local_contrast: 12.0
+    illumination_yellow_floor: 35
+    dynamic_roi_enabled: true
+    roi_safe_top_ratio: 0.40
+    roi_safe_bottom_ratio: 0.68
+    roi_max_step_ratio: 0.015
+    roi_reset_after_misses: 12
+    compare_baseline_debug: false
+    # Stage 2 diagnostics only. Empty artifact path keeps all metric outputs blocked.
+    stabilization_enabled: true
+    bev_enabled: true
+    bev_debug_mosaic: true
+    bev_calibration_path: ""
+    # Display grid settings only; never authorize an unverified metric transform.
+    bev_forward_min_m: 1.0
+    bev_forward_max_m: 30.0
+    bev_left_min_m: -6.0
+    bev_left_max_m: 6.0
+    bev_meters_per_pixel: 0.05
+    # Stage 3: real OpenCV EDLines evidence; missing/unstable backend keeps tracker.
+    lane_edlines_enabled: true
+    lane_geometry_validation_enabled: true
+    edlines_min_length_px_640: 12.0
+    edlines_max_segments: 128
+    edlines_reject_closed_marks: true
+    lane_geometry_max_width_residual: 0.15
+    # Configurable plausibility limits, not a default or assumed measured width.
+    lane_geometry_min_width_m: 1.0
+    lane_geometry_max_width_m: 8.0
+    # Stage 4: inferred outputs remain separate from existing observed geometry.
+    edlines_roi_only: true
+    lane_reference_enabled: true
+    reference_min_span_ratio: 0.08
+    reference_confirmation_frames: 2
+    reference_width_max_age_frames: 12
+    reference_width_max_age_s: 0.6
+    reference_width_max_change_ratio: 0.15
+    reference_width_change_confirmation_frames: 3

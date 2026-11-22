@@ -1,0 +1,11 @@
+# Recorded diagnostic comparison only. No runtime collider/base_link proof.
+operational_enabled: false
+preserve_unidentified_near_voxels: true
+width_m: 2.103
+lateral_center_m: 0.0
+longitudinal_bounds_m: [-1.116209, 3.798295]
+vertical_bounds_m: [-0.334000, 1.110967]
+geometry_status: SAVED_PREFAB_ROOT_ASSUMED_BASE_NOT_VERIFIED
+source: local_data/path_unknown_audit_20261112/body_review.json
+# X/Z are stored prefab-root candidates, NOT measured base_link dimensions.
+# LiDAR points must first be transformed by the exact source-time body TF.

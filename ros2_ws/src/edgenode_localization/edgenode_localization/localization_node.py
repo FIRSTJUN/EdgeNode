@@ -1,6 +1,7 @@
 """GPS local 위치와 IMU yaw/gyro를 융합하는 4-state EKF 노드."""
 
 import math
+import time
 
 import rclpy
 from morai_ros2_msgs.msg import GPSMessage
@@ -45,6 +46,7 @@ class LocalizationNode(Node):
             ('initial_yaw_std_deg', 5.0),
             ('initial_velocity_std_mps', 2.0),
             ('max_predict_dt_sec', 0.2),
+            ('sensor_timeout_sec', 0.6),
             ('fallback_east_offset', 302459.942),
             ('fallback_north_offset', 4122635.537),
             ('status_publish_period_sec', 1.0),
@@ -103,6 +105,13 @@ class LocalizationNode(Node):
             initial_yaw_std_rad=math.radians(self.get_parameter('initial_yaw_std_deg').value),
             initial_velocity_std_mps=self.get_parameter('initial_velocity_std_mps').value,
         )
+        self.sensor_timeout_sec = self.get_parameter('sensor_timeout_sec').value
+        if not math.isfinite(self.sensor_timeout_sec) or self.sensor_timeout_sec <= 0:
+            raise ValueError('sensor_timeout_sec must be finite and positive')
+        self._gps_input_valid = False
+        self._imu_input_valid = False
+        self._gps_receive_ns = None
+        self._imu_receive_ns = None
         self.latest_gps_local = None
         self._previous_gps = None
         self.latest_imu_yaw = None
@@ -142,6 +151,7 @@ class LocalizationNode(Node):
         self.get_logger().info('WAIT_FOR_SENSORS: GPS/IMU 수신 대기 중')
 
     def gps_callback(self, msg: GPSMessage):
+        self._gps_input_valid = False
         if self.latest_gps is None:
             self.get_logger().info('GPS 메시지 최초 수신')
         self.latest_gps = msg
@@ -186,8 +196,15 @@ class LocalizationNode(Node):
         if not uses_header_stamp:
             # header stamp가 없을 때만 노드 시각을 사용한다 (use_sim_time 반영).
             stamp_ns = self.get_clock().now().nanoseconds
+        previous = self._previous_gps
+        advancing = (previous is None or uses_header_stamp != previous[3]
+                     or stamp_ns > previous[2])
+        if advancing:
+            self._gps_receive_ns = time.monotonic_ns()
+            self._gps_input_valid = True
         odometry = Odometry()
-        odometry.header.stamp = msg.header.stamp
+        # Use the same effective stamp as freshness/speed when MORAI header is zero.
+        odometry.header.stamp.sec, odometry.header.stamp.nanosec = divmod(stamp_ns, 1_000_000_000)
         odometry.header.frame_id = self.gps_frame_id
         odometry.pose.pose.position.x = local_x
         odometry.pose.pose.position.y = local_y
@@ -235,6 +252,7 @@ class LocalizationNode(Node):
             or msg.orientation_covariance[0] == -1.0
             or msg.angular_velocity_covariance[0] == -1.0
         ):
+            self._imu_input_valid = False
             self.get_logger().warning('유효하지 않은 IMU yaw/gyro: EKF 갱신 생략',
                                       throttle_duration_sec=5.0)
             return
@@ -243,9 +261,6 @@ class LocalizationNode(Node):
             2.0 * (qw * qz + qx * qy),
             1.0 - 2.0 * (qy * qy + qz * qz),
         )
-        self.latest_imu_yaw = imu_yaw
-        self.latest_gyro_z = gyro_z
-
         stamp = msg.header.stamp
         stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
         uses_header_stamp = stamp_ns > 0
@@ -259,6 +274,16 @@ class LocalizationNode(Node):
             and uses_header_stamp == self._last_imu_uses_header_stamp
         ):
             dt = (stamp_ns - self._last_imu_stamp_ns) / 1e9
+        if dt is not None and dt <= 0.0:
+            # A repeated measurement is neither new evidence nor a heartbeat.
+            self.get_logger().warning(
+                f'IMU dt={dt:.6f}s: duplicate/backward sample ignored',
+                throttle_duration_sec=5.0)
+            return
+        self._imu_receive_ns = time.monotonic_ns()
+        self._imu_input_valid = True
+        self.latest_imu_yaw = imu_yaw
+        self.latest_gyro_z = gyro_z
         # 중복/과거 stamp로 적분 기준을 되돌려 같은 구간을 중복 적분하지 않는다.
         # 시간 기준 전환 또는 긴 공백 후에는 현재 stamp를 새 기준으로 사용한다.
         if dt is None or dt > 0.0:
@@ -282,14 +307,24 @@ class LocalizationNode(Node):
     def _try_initialize_ekf(self):
         if self.ekf.initialized:
             return True
-        if self.latest_gps_local is None or self.latest_imu_yaw is None:
+        if (self.latest_gps_local is None or self.latest_imu_yaw is None
+                or not self._sensor_inputs_fresh()):
             return False
         self.ekf.initialize(*self.latest_gps_local, self.latest_imu_yaw, v=0.0)
         self.status = 'EKF_READY'
         self.get_logger().info('EKF_READY: GPS 위치와 IMU yaw로 초기화 (v=0 m/s)')
         return True
 
+    def _sensor_inputs_fresh(self):
+        now = time.monotonic_ns()
+        return (self._gps_input_valid and self._imu_input_valid
+                and all(stamp is not None and 0 <= (now - stamp) / 1e9 < self.sensor_timeout_sec
+                        for stamp in (self._gps_receive_ns, self._imu_receive_ns)))
+
     def _publish_ekf_odometry(self, stamp):
+        # Do not keep Control's pose watchdog alive with stale GPS or IMU.
+        if not self._sensor_inputs_fresh():
+            return
         x, y, yaw, velocity = self.ekf.get_state()
         covariance = self.ekf.get_covariance()
         odometry = Odometry()
@@ -323,7 +358,8 @@ class LocalizationNode(Node):
         self.odometry_publisher.publish(odometry)
 
     def publish_status(self):
-        self.status = 'EKF_READY' if self.ekf.initialized else 'WAIT_FOR_SENSORS'
+        self.status = ('EKF_READY' if self._sensor_inputs_fresh() else 'SENSORS_STALE') \
+            if self.ekf.initialized else 'WAIT_FOR_SENSORS'
 
         msg = String()
         msg.data = self.status

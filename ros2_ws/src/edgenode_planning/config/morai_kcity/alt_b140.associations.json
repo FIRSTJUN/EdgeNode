@@ -1,0 +1,100 @@
+{
+  "schema": 4,
+  "mode": "REVIEWED_ROUTE_STOPLINES",
+  "route_node_ids": [
+    "A119BS010174",
+    "A119BS010237"
+  ],
+  "source": {
+    "crs": "EPSG:32652",
+    "local_origin_in_global": [
+      302459.942,
+      4122635.537,
+      0.0
+    ],
+    "sha256": {
+      "B2_SURFACELINEMARK.shp": "d64b10634e5ca7e64369cecc955ca421aee6d35926100b07d982b799b7bf9b35",
+      "B2_SURFACELINEMARK.dbf": "438f94414d516976629ef99d172d694b10c9b10426b65371565687cd4ae8c859",
+      "C1_TRAFFICLIGHT.shp": "a41a9a9a2c63ec8fcb67c9bcae7b679f541dfd9e9d6b4b0d0b453154e33d2c55",
+      "C1_TRAFFICLIGHT.dbf": "103728ad6de5f313873faed679cd6fc9c2fd2b1fedd83dbccefa9e6ac9d677c4"
+    }
+  },
+  "ego_roi": {
+    "camera_topic": "/camera/image/compressed",
+    "camera_frame_id": "Camera-1",
+    "image_size": [
+      640,
+      480
+    ],
+    "roi_xyxy_norm": [
+      0.3,
+      0.0,
+      0.68,
+      0.45
+    ],
+    "min_confidence": 0.5
+  },
+  "stop_policy": {
+    "deceleration_mps2": 1.5,
+    "reaction_sec": 1.0,
+    "reference_stop_margin_m": 5.0,
+    "approach_m": 100.0
+  },
+  "stop_lines": {
+    "B219BS010140": {
+      "xy": [
+        [
+          102.03395860840101,
+          1160.8919978020713
+        ],
+        [
+          103.54695860884385,
+          1160.0199978007004
+        ],
+        [
+          105.0569586121128,
+          1159.1489978032187
+        ]
+      ],
+      "directed_link_pair": [
+        "A219BS010395",
+        "A219BS010656"
+      ],
+      "movement": "straight",
+      "signal_candidates": [
+        {
+          "id": "C119BS010046",
+          "link_id": "A219BS010656",
+          "xy": [
+            106.4689586146269,
+            1166.8089978005737
+          ]
+        }
+      ],
+      "signal_release_pending": false,
+      "morai_camera_crosscheck": {
+        "signal_id": "C119BS010046",
+        "red_status": 1,
+        "green_status": 16
+      },
+      "signal_visible_until_m": 2.1
+    }
+  },
+  "routes": [
+    {
+      "sha256": "0a11257144571ee2ba30db61c5450326677b0c7ec7f0a35e10cdbe065853834c",
+      "link_ids": [
+        "A219BS010395",
+        "A219BS010656"
+      ],
+      "stops": [
+        {
+          "id": "B219BS010140",
+          "link_index": 0,
+          "arc_m": 25.61709380738656,
+          "heading_rad": 1.0629598222539018
+        }
+      ]
+    }
+  ]
+}

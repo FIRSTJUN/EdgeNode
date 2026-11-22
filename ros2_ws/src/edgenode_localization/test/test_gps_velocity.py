@@ -154,6 +154,10 @@ class TestGPSVelocity(unittest.TestCase):
                 self.node.ekf = EKF()
                 self.node.latest_gps_local = None
                 self.node.latest_imu_yaw = None
+                self.node._last_imu_stamp_ns = None
+                self.node._last_imu_uses_header_stamp = None
+                self.node._imu_receive_ns = None
+                self.node._imu_input_valid = False
                 self.node._previous_gps = None
                 imu = Imu()
                 imu.orientation.z = math.sin(0.15)
@@ -187,6 +191,15 @@ class TestGPSVelocity(unittest.TestCase):
                 )
         update.assert_not_called()
         self.assertEqual(self.speeds(), [5.0] * 4)
+
+    def test_zero_header_gps_odometry_uses_effective_ros_stamp(self):
+        with patch.object(self.node, 'get_clock') as clock:
+            clock.return_value.now.return_value=Time(seconds=100)
+            self.gps(13.5,1100.,0)
+        msg=self.node.gps_odometry_publisher.publish.call_args.args[0]
+        self.assertEqual(msg.header.stamp.sec,100)
+        self.assertEqual(msg.header.stamp.nanosec,0)
+        self.assertEqual(self.node._previous_gps[2],100_000_000_000)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,69 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>K-City 경로 차선 정책 검토</title><style>
+body{margin:0;background:#101827;color:#e6edf6;font:15px system-ui}main{max-width:1450px;margin:auto;padding:24px}
+h1{font-size:24px}button,select,input{font:inherit;padding:7px;margin:4px;background:#24344c;color:white;border:1px solid #8091aa;border-radius:5px}
+.panels{display:grid;grid-template-columns:1fr 1fr;gap:16px}.panel{background:#19263a;padding:16px;border-radius:10px;min-width:0}
+svg{width:100%;height:420px;background:#0c1320}img{width:100%;max-height:420px;object-fit:contain}
+pre{white-space:pre-wrap;font-size:12px;overflow:auto}.notice{color:#ffce82}label{display:block}#checks label{display:inline-block;margin:4px}
+@media(max-width:850px){.panels{grid-template-columns:1fr}}
+</style><main><h1>K-City 경로 차선 정책 검토</h1>
+<p class="notice">기록된 기존 글로벌 경로의 검토 자료입니다. 현재 활성 경로·카메라 위치 정합은 미확인입니다. 내보내기는 DRAFT이며 자동 승인하지 않습니다.</p>
+<label>경로 링크 <select id="link"></select></label><p id="case"></p>
+<div class="panels"><section class="panel"><h2>지도 중심선과 진행 방향</h2><svg id="map" viewBox="0 0 600 420"></svg><pre id="details"></pre></section>
+<section class="panel"><h2>MORAI 도로 화면</h2><img id="camera" src="historical_camera.jpg" alt="기존 미정합 MORAI 참고 영상"><p id="imageStatus" class="notice">기존 영상은 선택 링크의 증거가 아닙니다. 동일 링크·진행 위치·시각의 화면을 확보해 직접 대응 관계를 확인하세요.</p>
+<label>검토할 실제 화면 <input id="image" type="file" accept="image/*"></label>
+<label>원본 증거 파일 경로 <input id="evidencePath" placeholder="정책 파일 기준 상대 경로"></label>
+<label>관측 시각 <input id="observed" placeholder="2026-11-11T12:00:00+09:00"></label>
+<p>현재 영상 기준 링크 위치·진행 방향, 양측 도로 끝, 중앙선/분리대, 차선 경계와 변경 허용 구간을 확인하세요. 한 장의 화면으로 전체 범위를 판단하지 마세요.</p></section></div>
+<section class="panel"><h2>사람이 확인한 범위와 판단</h2>
+<label>적용 station 시작(m) <input id="start" type="number" min="0" step="0.1"> 종료(m) <input id="end" type="number" min="0" step="0.1"></label>
+<label>실제 편도 차선 수 <input id="count" type="number" min="1" max="12" placeholder="UNKNOWN"></label>
+<label>좌 인접 링크 <input id="left" placeholder="UNKNOWN / 없음은 빈칸"> 우 인접 링크 <input id="right" placeholder="UNKNOWN / 없음은 빈칸"></label>
+<label>변경 허용 좌 <select id="pl"><option>UNKNOWN</option><option>PROHIBITED</option><option>ALLOWED</option></select> 우 <select id="pr"><option>UNKNOWN</option><option>PROHIBITED</option><option>ALLOWED</option></select></label>
+<label>교차로 <select id="intersection"><option>UNKNOWN</option><option value="false">아님</option><option value="true">맞음</option></select></label>
+<label>검토자 <input id="reviewer" placeholder="실제 검토자 이름"></label><div id="checks"></div>
+<p class="notice">GEOMETRY_ESTIMATE만으로 VERIFIED를 지정할 수 없습니다. 범위 전체의 독립 증거 파일·해시·관측 시각·주장별 확인과 검토자 확인이 필요합니다.</p>
+<button id="save">선택 링크 검토 기록 저장</button><button id="export">전체 DRAFT JSON 다운로드</button><p id="message"></p></section></main>
+<script>
+const DATA=__REVIEW_DATA__;
+const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg';
+let active=0,imageEvidence=null;const policies=structuredClone(DATA.policy);
+const claims=['lane_count','direction','station_coverage','adjacency','boundaries','intersection','permission_left','permission_right'];
+for(const c of claims){const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.id='check_'+c;label.append(input,document.createTextNode(c));$('checks').append(label)}
+DATA.inventory.links.forEach((row,i)=>{const opt=document.createElement('option');opt.value=i;opt.textContent=`${i+1}. ${row.link_id} — 추정 ${row.geometric_lane_count??'UNKNOWN'}`;$('link').append(opt)});
+function elem(tag,attrs,text){const node=document.createElementNS(NS,tag);for(const [k,v]of Object.entries(attrs))node.setAttribute(k,v);if(text)node.textContent=text;return node}
+function show(){active=Number($('link').value);imageEvidence=null;const row=DATA.inventory.links[active],p=policies.policies.find(v=>v.link_id===row.link_id);
+ $('start').value=p.s_start_m;$('end').value=p.s_end_m;$('count').value=p.same_direction_lane_count??'';
+ $('left').value=p.left_adjacent_link_id??'';$('right').value=p.right_adjacent_link_id??'';$('pl').value=p.lane_change_permission.left;$('pr').value=p.lane_change_permission.right;
+ $('intersection').value=p.is_intersection===null?'UNKNOWN':String(p.is_intersection);$('reviewer').value=p.verification.reviewer??'';
+ for(const c of claims)$('check_'+c).checked=p.verification.checks[c]===true;
+ $('image').value='';$('evidencePath').value='';$('observed').value='';$('camera').src='historical_camera.jpg';$('imageStatus').textContent='선택 링크와의 대응이 미확인인 기존 참고 영상입니다. 증거로 자동 등록하지 않습니다.';
+ const cases=DATA.inventory.review_cases.filter(v=>v.link_id===row.link_id);$('case').textContent=cases.map(v=>`검토 후보: ${v.proposed_count}차로(미확인)`).join(' ');
+ $('details').textContent=JSON.stringify({...row,points:undefined,geometry:undefined},null,2);
+ const xs=row.points.map(v=>v[0]),ys=row.points.map(v=>v[1]);const cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
+ const span=Math.max(80,Math.max(...xs)-Math.min(...xs)+30,Math.max(...ys)-Math.min(...ys)+30),scale=370/span;
+ const xy=p=>[300+(p[0]-cx)*scale,210-(p[1]-cy)*scale];$('map').replaceChildren();
+ const defs=elem('defs',{}),marker=elem('marker',{id:'arrow',viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:5,markerHeight:5,orient:'auto'});marker.append(elem('path',{d:'M0 0L10 5L0 10z',fill:'white'}));defs.append(marker);$('map').append(defs);
+ for(const boundary of DATA.boundaries.vectors){if(!boundary.points.some(p=>Math.abs(p[0]-cx)<span&&Math.abs(p[1]-cy)<span))continue;const line=elem('polyline',{points:boundary.points.map(p=>xy(p).join(',')).join(' '),fill:'none',stroke:'#a6a68e','stroke-width':.8});line.append(elem('title',{},`경계 ${boundary.id} Type=${boundary.type} Kind=${boundary.kind} (허용 의미 미해석)`));$('map').append(line)}
+ for(const [key,link]of Object.entries(DATA.links)){const pts=link.points;if(!pts.some(p=>Math.abs(p[0]-cx)<span&&Math.abs(p[1]-cy)<span))continue;
+ const color=key===row.link_id?'#38bdf8':key===row.left_candidate||key===row.right_candidate?'#fb923c':'#62728a';
+ const line=elem('polyline',{points:pts.map(p=>xy(p).join(',')).join(' '),fill:'none',stroke:color,'stroke-width':key===row.link_id?3:1.3});line.append(elem('title',{},key));$('map').append(line);
+ const j=Math.min(pts.length-2,Math.floor(pts.length/2)),a=xy(pts[j]),b=xy(pts[j+1]),d=Math.hypot(b[0]-a[0],b[1]-a[1]);if(d>0)$('map').append(elem('line',{x1:a[0],y1:a[1],x2:a[0]+8*(b[0]-a[0])/d,y2:a[1]+8*(b[1]-a[1])/d,stroke:'white','marker-end':'url(#arrow)'}));}
+ let station=0,next=0;for(let i=0;i<row.points.length-1;i++){const a=row.points[i],b=row.points[i+1],length=Math.hypot(b[0]-a[0],b[1]-a[1]);if(length===0)continue;while(next<=station+length){const t=(next-station)/length,p=xy([a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])]);$('map').append(elem('circle',{cx:p[0],cy:p[1],r:2,fill:'#67e8f9'}));$('map').append(elem('text',{x:p[0]+4,y:p[1]-4,fill:'#c5ecff','font-size':10},`${next}m`));next+=20}station+=length}
+ $('map').append(elem('text',{x:10,y:20,fill:'white','font-size':12},'파랑: 대상 링크 / 주황: 기하 후보 / 화살표: 진행 방향 / +Y 위쪽'));
+ $('map').append(elem('line',{x1:15,y1:400,x2:15+10*scale,y2:400,stroke:'white','stroke-width':2}));$('map').append(elem('text',{x:25+10*scale,y:404,fill:'white','font-size':11},'10m(지도 좌표)'));
+}
+$('link').onchange=show;
+$('image').onchange=async()=>{const file=$('image').files[0],selected=active;if(!file)return;imageEvidence=null;$('camera').src=URL.createObjectURL(file);
+ if(!crypto.subtle){$('imageStatus').textContent='SHA256을 계산할 수 없습니다. localhost에서 여세요.';return}
+ const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());if(active!==selected||$('image').files[0]!==file)return;imageEvidence={file:file.name,sha256:[...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,'0')).join('')};
+ $('evidencePath').value=file.name;$('imageStatus').textContent='선택 영상의 링크·station·시각은 사람이 확인해야 합니다. SHA256: '+imageEvidence.sha256;};
+$('save').onclick=()=>{const p=policies.policies.find(v=>v.link_id===DATA.inventory.links[active].link_id),a=Number($('start').value),b=Number($('end').value),count=$('count').value===''?null:Number($('count').value);
+ if(!Number.isFinite(a)||!Number.isFinite(b)||a<0||a>=b||b>DATA.inventory.links[active].length_xy_m||(count!==null&&(!Number.isInteger(count)||count<1||count>12))){$('message').textContent='적용 범위와 차선 수를 확인하세요.';return}
+ Object.assign(p,{s_start_m:a,s_end_m:b,same_direction_lane_count:count,left_adjacent_link_id:$('left').value||null,right_adjacent_link_id:$('right').value||null,
+ lane_change_permission:{left:$('pl').value,right:$('pr').value},is_intersection:$('intersection').value==='UNKNOWN'?null:$('intersection').value==='true'});
+ const checked=Object.fromEntries(claims.map(c=>[c,$('check_'+c).checked]));p.verification={status:'DRAFT',reviewer:$('reviewer').value||null,reviewed_at:new Date().toISOString(),checks:checked};
+ if(imageEvidence)p.evidence=[...p.evidence.filter(v=>v.kind!=='MORAI_ROAD_OBSERVATION'),{...imageEvidence,file:$('evidencePath').value,kind:'MORAI_ROAD_OBSERVATION',link_id:p.link_id,s_start_m:a,s_end_m:b,observed_at:$('observed').value,supports:claims.filter(c=>checked[c])}];
+ $('message').textContent='DRAFT로 저장했습니다. 독립 검토 전 VERIFIED로 승인하지 않습니다.';};
+$('export').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(policies,null,2)],{type:'application/json'}));a.download='lane_policy.reviewed_draft.json';a.click()};show();
+</script></html>

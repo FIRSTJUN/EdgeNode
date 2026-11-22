@@ -1,0 +1,7 @@
+route_name: kcity_alt_b140
+frame_id: map
+waypoint_node_ids:
+- A119BS010174
+- A119BS010237
+created_from:
+  mgeo_dir: /workspace/local_data/kcity_mgeo
