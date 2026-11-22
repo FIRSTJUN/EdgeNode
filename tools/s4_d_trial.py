@@ -37,8 +37,10 @@ def runtime():
             if size is None:raise RuntimeError('D fallback DDS profile has no explicit receive capacity')
             required_for_process=2*int(size.text)
         sockets=process_sockets(process['pid'],memory)
+        from s4_d_interface_guard import verify_process_ipv4
+        address_proof=verify_process_ipv4(process['pid'])
         if required_for_process is not None and not any(row['receive_bytes']>=required_for_process for row in sockets):raise RuntimeError('D process has no verified requested DDS receive socket capacity')
-        processes.append(dict(pid=process['pid'],profile=actual,expected_role_profile=expected,sockets=sockets))
+        processes.append(dict(pid=process['pid'],profile=actual,expected_role_profile=expected,sockets=sockets,interface_binding_proof=address_proof))
     data['d_transport']=dict(profile=requested,profile_sha256=hashlib.sha256(profile.read_bytes()).hexdigest()if profile else None,fallback_profile=fallback_requested,fallback_profile_sha256=hashlib.sha256(fallback_profile.read_bytes()).hexdigest()if fallback_profile else None,processes=processes,kernel_rmem_max=int(pathlib.Path('/proc/sys/net/core/rmem_max').read_text()),kernel_rmem_default=int(pathlib.Path('/proc/sys/net/core/rmem_default').read_text()))
     return data
 

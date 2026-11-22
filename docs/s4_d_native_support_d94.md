@@ -57,3 +57,7 @@ ros2 launch edgenode_bringup s4_d_overtake.launch.py \
 근거는 결과 루트의 `d94-parked-actuator-and-dds-endpoints-r2.json`, `d94-full-control-wire-command-r1.json`, `d94-auto-control-mode-reassert-stationary-r1.json`, `d94-same-ros2-network-reconnect-actuator-r1.json`, `d94-owned-stop-after-control-reconnect-r1.json`, `d94-original-user-scene-restoration-after-reconnect-r2.json`과 화면 기록이다. 첫 시험의 독립 감사는 동적 완료·추적·ray 전달 검사 실패를 포함하며 성공으로 집계하지 않는다. 미해결 원본은 삭제하지 않는다.
 
 D 전용 시험 관측기에 명시적 `--verify-actual-actuator`를 추가했다. 출발 전 실제 정지와 브레이크 ACK를 요구하고, 주행 중 실제 가속·브레이크를0.2초 간격으로 기록한다. 안정된 명령과 실제 입력의 지속 불일치가 있으면 시험을 실패시킨다. 정지 뒤 실제 브레이크 ACK가 없으면 API 제동과 정지를 별도로 확인하고 실패를 보존한다. Planning 입력·센서 안전 기준·주행 알고리즘을 변경하지 않았다. 관련 검사6개가 통과했다. 같은 D94 실행 지문으로 재연결 후 정지·실제 제어 반영·동일 배치를 다시 검증할 예정이며 D는 미완료다.
+
+## 재접속 후 상태 정정
+
+재접속 후 정지90초는 최대0.353초, 계층 진단은 결합 최대0.402초로 각각 기준 미달이었다. 이후 무선 인터페이스149와 실행 소켓의 이전 주소51 불일치를 확인했다. 고정 센서 원본을 다시 저장한 SHA는 기존 기준과 정확히 같았다. MORAI 통신 모듈 초기화를 위한 재시작 뒤 런처 로그인이 필요하다. D 스택은 종료 상태이며 실제 주행을 추가하지 않았다. 추적1159개 중1156개 READY와 종료 시 원시 Ego0.369초 보간 불가 구간을 확인했으므로, 미출발을 추적 구조 오류로 단정하지 않는다. 현재 상태와 원본 근거는 [D94 통신 복구 기록](s4_d_transport_recovery_d94.md)이 우선한다.

@@ -29,6 +29,7 @@ from s4_d_actor_identity import resolve_spawned_actor
 from s4_d_departure_admission import await_departure_admission,DepartureAdmissionError
 from s4_d_samples import finalize_samples
 from s4_d_actuator_ack import ActuatorAcknowledgement,stopped_with_brake
+from s4_d_interface_guard import verify_process_ipv4
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -452,7 +453,13 @@ try:
    actual=call('actor.Actor','GetActorState',ego['actor_info']);now=time.monotonic();actuator_next=now+.2
    row['actual_actuator']=dict(ros_ns=n.get_clock().now().nanoseconds,state=actual,command=dict(v['/ctrl_cmd']))
    reason=actuator_guard.observe(now,v['/ctrl_cmd'],actual)
-   if reason:summary['actual_actuator_failure']=row['actual_actuator'];raise RuntimeError(reason)
+   try:row['actual_actuator']['interface_binding_proof']=verify_process_ipv4(os.getpid())
+   except RuntimeError as error:reason=str(error)
+   if reason:
+    summary['actual_actuator_failure']=dict(row['actual_actuator'],reason=reason)
+    try:summary['immediate_fault_api_brake']=call('actor.Actor','ControlVehicle',dict(actor_info=ego['actor_info'],long_cmd_type='LONG_CMD_TYPE_THROTTLE',throttle=0.,brake=1.,steer=0.))
+    except Exception as error:summary['immediate_fault_api_brake_error']=str(error)
+    raise RuntimeError(reason)
   if bag is not None and bag.poll() is not None:raise RuntimeError('rosbag recorder exited during trial')
   if not phases or phases[-1]!=stage:phases.append(stage)
   for key,points in n.paths.items():
