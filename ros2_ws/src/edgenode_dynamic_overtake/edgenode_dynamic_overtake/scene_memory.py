@@ -26,8 +26,11 @@ def collision_parts(shape):
     return [shape]
 
 class SceneMemory:
-    def __init__(self,provider):
+    def __init__(self,provider,*,cached_observation_properties=False):
         self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={}
+        if cached_observation_properties:
+            from .observation_properties import CachedObservationProperties
+            self.static=CachedObservationProperties()
     @property
     def tracks(self):return self.static.tracks
     @property

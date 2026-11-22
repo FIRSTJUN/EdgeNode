@@ -30,7 +30,9 @@ from .speed_policy import entry_speed,stage_speed_cap
 from .deadline import PlanningTransactionDeferred
 
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,**kwargs):
+        if type(cached_observation_properties)is not bool:raise ValueError('D observation property reuse must be boolean')
+        self.cached_observation_properties=cached_observation_properties
         if type(refresh_prepared_geometry_during_follow)is not bool:raise ValueError('D follow geometry refresh must be boolean')
         self.refresh_prepared_geometry_during_follow=refresh_prepared_geometry_during_follow
         if not math.isfinite(native_global_handoff_m) or not 0.<=native_global_handoff_m<=12.:
@@ -52,7 +54,7 @@ class DynamicPlanner(Static20Planner):
         super().__init__(*args,**kwargs)
         self.entry_speed_kmh=entry_speed(self.config.avoid_speed_kmh,min(18.,self.config.avoid_speed_kmh) if entry_speed_kmh is None else entry_speed_kmh)
         self.normal_guard=CachedNormalSafetyPlanner.from_existing(self.normal_guard)
-        self.normal_guard.occupancy=SceneMemory(self.traffic_provider)
+        self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=self.cached_observation_properties)
         self._proposal_executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=initialize,initargs=(copy(self),));self._proposal_warmup=self._proposal_executor.submit(os.getpid)
     def close(self):
         super().close()
@@ -66,7 +68,7 @@ class DynamicPlanner(Static20Planner):
         if pending is not None:pending.cancel()
         self._proposal_future=None
         super().reset();self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
-        if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider)
+        if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False))
     def _result(self,*args,**kwargs):
         result=super()._result(*args,**kwargs)
         result.update(phase_d_implementation_sha256=implementation_sha256(),dynamic_debug=self.dynamic_debug,dynamic_completed=self.dynamic_completed,collision_solids_never_removed=True)
