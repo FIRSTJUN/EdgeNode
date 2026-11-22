@@ -1,5 +1,5 @@
 {
-  "scope": "D97 첫 실제 배치 통과, 반복·기대추종·정적 회귀 전 WIP",
+  "scope": "D97 고정 첫 배치 통과·난수 반복 첫 배치 source HOLD 실패. D 미완료",
   "D_complete": false,
   "E_started": false,
   "F_started": false,
@@ -120,6 +120,86 @@
       "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/strict-safety-d97-first-actual-r2.json",
       "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3",
       "bytes": 278
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-hold-layer-window-analysis.json",
+      "sha256": "ac7fa86e493b83cb3f2641dd20c510b97cec450f40659dc9356d54a1b1d49794",
+      "bytes": 201059
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-minimum-slack-causal-analysis.json",
+      "sha256": "5de21daa7525af5ad8f65ab9db1c42718a5ea3c871b616dc661758ad025e007a",
+      "bytes": 597
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-source-scene-memory-profile.json",
+      "sha256": "86ac19160edc427d65d03e46b65f2d272c32c9d01e8c0f8d6ec413f60b4ee566",
+      "bytes": 40119
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-source-scene-memory-profile.txt",
+      "sha256": "6485c50c84dc9dd6e4433f3ccc0f9b95f83b5e68929662dd8dddd4289f42f155",
+      "bytes": 4761
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/profile-closed-scene-memory.py",
+      "sha256": "2c887d8450adf628fe71265497d317444f782789b45d68713aeb92f7d7ad5406",
+      "bytes": 2295
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/park-and-scene-after-repeat1-failure.json",
+      "sha256": "806c2be613334f3155175e9abe683983d6b2a9b9873f2824c5d31f376be2e769",
+      "bytes": 3935
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/owned-stop-after-repeat1-failure.json",
+      "sha256": "8718ecfee54d177365b82df59c742b1984e1b1d1dc99e555c509aebf837b28e6",
+      "bytes": 6683
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-repeat-actual-progress-r2.json",
+      "sha256": "96ad72f80b85adb243415b61cfeb84419e7843522216fbb9c61180ed9023f241",
+      "bytes": 6369
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/summary.json",
+      "sha256": "a10943d8630401a4e79f8b55d1a0c126825af427d67a6c65fec00867fdebc16b",
+      "bytes": 1000633
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/original-imu-transport-audit-d97-repeat-actual-r2.json",
+      "sha256": "168d65dfd2a0058a1ab55b9c7dd579167e876cb3700521b63de5f12914b5f284",
+      "bytes": 365
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/dynamic-overtake-audit-d97-repeat-actual-r2.json",
+      "sha256": "8d4813257853f270e9a7aaa8251530305173cdde541a245837a791d9e00e2ca6",
+      "bytes": 498743
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/raw-cdr-source-audit-d97-repeat-actual-r2.json",
+      "sha256": "ad59f1d2da1f1779da5de1d90b6b596aeef5c91db07faf670880746058dbaa79",
+      "bytes": 463
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/final-mission-audit-d97-repeat-actual-r2.json",
+      "sha256": "72c00e36f009399ef16a1b3b955e3b9bc74e99df6ce7c7a88f0bfe2a5a79c364",
+      "bytes": 5195
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/whole-view-identity-audit-d97-repeat-actual-r2.json",
+      "sha256": "9c55e4ddff315a260770c90980915795288a4e56cb0ceaefd9351f28bb7358dd",
+      "bytes": 60560
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/rear-ray-transport-audit-d97-repeat-actual-r2.json",
+      "sha256": "6ee7589d4bf91434f28317ebe7bf16ee781b05348efa89d01923d21f224e8d4c",
+      "bytes": 542
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/strict-safety-d97-repeat-actual-r2.json",
+      "sha256": "59b3be6232093c224e576b7e952bc8131f8eeabf134ee2b1f8f1919f262ecfb5",
+      "bytes": 597
     }
   ]
 }
