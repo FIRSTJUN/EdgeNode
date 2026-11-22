@@ -5,6 +5,16 @@ The existing watchdog and Control expiry remain active during the idle gap.
 """
 from collections import deque
 from statistics import median
+import math
+
+
+def active_source_budget(phase,estimate,minimum_slack_s=0.):
+    """D 선택적 시작 여유. 실제 source 한도와 최종 검사는 바꾸지 않는다."""
+    if (not math.isfinite(estimate) or estimate<0. or
+            not math.isfinite(minimum_slack_s) or
+            not (minimum_slack_s==0. or .2<=minimum_slack_s<=.45)):
+        raise ValueError('D_ACTIVE_SOURCE_SLACK_INVALID')
+    return max(estimate,minimum_slack_s)if phase=='active'else estimate
 
 class ValidationBudget:
     """Recent measured cost, expiring independently of successful execution.

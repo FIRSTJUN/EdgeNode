@@ -1,0 +1,54 @@
+{
+  "scope": "D98 시작 여유 강화, 고정 회귀·단일 비활성 기동 검증. 실제 재검증 진행 중 WIP",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "implementation_sha256": "0ef911826e0eaa370a4dcfa208ba353ba44fa1808b737d81469436c4e0ba8828",
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/frozen-runtime-receipt.json",
+      "bytes": 30112,
+      "sha256": "ae554dcd58ed71acf341a01db8a67133f2df99583f22c318a38add80d022fc42"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/focused-tests.xml",
+      "bytes": 6585,
+      "sha256": "b41b4e58f7b224b2a2f26f0047336aa80954f8f3ab493360f2f94afbcd87c7bc"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/selected-regressions.xml",
+      "bytes": 181594,
+      "sha256": "afbc5cc47c8dae75fc03fa81c212f9e364c63126cd820b925d8e59460ebfd99b"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/build.log",
+      "bytes": 192,
+      "sha256": "4b5dbe18c11d0508dd167fd96085b9110c4ec7983faac25a0c74a15d3558b68a"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/preserved-19-pins.json",
+      "bytes": 3619,
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98-active-slack-r1-ready.json",
+      "bytes": 83933,
+      "sha256": "38732ef92907aa21bad481b8026cb6df8d94b06fffab006c0a4c5f971261b499"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98-active-slack-r1-startup-actuator-ack.json",
+      "bytes": 567320,
+      "sha256": "54f0f8c86577d84d2e808f4a784bce3da453d3c8a03faa11fa81edc32428ae94"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98-active-slack-r1-actual-getters-and-diagnostics.json",
+      "bytes": 84913,
+      "sha256": "d3b2a4779f01e83d5c6dbb417590d2cc4da219acda7206872bf64cfe7c4fd0a3"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-minimum-slack-causal-analysis.json",
+      "bytes": 597,
+      "sha256": "5de21daa7525af5ad8f65ab9db1c42718a5ea3c871b616dc661758ad025e007a"
+    }
+  ]
+}

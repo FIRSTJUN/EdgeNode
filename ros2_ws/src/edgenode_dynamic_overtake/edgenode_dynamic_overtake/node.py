@@ -12,7 +12,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 from edgenode_static20_experiment.static20_node import Static20PlanningNode
 from edgenode_static20_experiment.fair_schedule import run_with_gap
 from edgenode_planning.planning_node import PlanningNode
-from .deadline import should_defer,ValidationBudget,PlanningTransactionDeferred,validation_phase
+from .deadline import should_defer,ValidationBudget,PlanningTransactionDeferred,validation_phase,active_source_budget
 from .planner import DynamicPlanner
 from .paired_scene import split_frame,health_matches_snapshot
 from .rear_sensing import decode_scene
@@ -37,6 +37,9 @@ class DynamicPlanningNode(Static20PlanningNode):
         self.declare_parameter('phase_d_refresh_prepared_geometry_during_follow',False,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_native_global_handoff_m',0.,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_source_budget_retry_period_sec',0.,ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_d_active_minimum_source_slack_sec',0.,ParameterDescriptor(read_only=True))
+        self._d_active_minimum_source_slack_s=self.get_parameter('phase_d_active_minimum_source_slack_sec').value
+        active_source_budget('active',.2,self._d_active_minimum_source_slack_s)
         self._d_source_retry_period_s=self.get_parameter('phase_d_source_budget_retry_period_sec').value
         if not (self._d_source_retry_period_s==0. or .02<=self._d_source_retry_period_s<=self._phase_b_period_s):
             raise ValueError('D_SOURCE_RETRY_PERIOD_INVALID')
@@ -78,7 +81,9 @@ class DynamicPlanningNode(Static20PlanningNode):
         dynamic=(getattr(planner,'dynamic',None) is not None or any(t.get('motion') in ('MOVING','UNKNOWN') for t in self.traffic.get('tracks',[])));follow_fallback=False;completed=False
         forced_follow=phase!='active' and getattr(self,'_d_follow_before_optional',False)
         if dynamic and planner.state!='BLOCKED' and self.get_parameter('enable_drive').value:
-            budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic());defer,remaining=should_defer(self,now,budget)
+            budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic())
+            budget=active_source_budget(phase,budget,getattr(self,'_d_active_minimum_source_slack_s',0.))
+            defer,remaining=should_defer(self,now,budget)
             self._d_deadline_state=dict(remaining_source_deadline_s=remaining,required_validation_budget_s=budget,deferred=defer,now_ns=now)
             matched=self.sensor_guard.matched
             self._d_deadline_state['input_sources_ns']=dict(main=matched[0]['source_stamp_ns'] if matched else None,pose=self.latest_pose_stamp_ns,traffic=self.traffic.get('source_stamp_ns'),auxiliary=self.rear.get('auxiliary_source_ns'),rays=[(r['name'],r['ray'].source_ns) for r in self.rear.get('rear_sensors',[])])
@@ -211,7 +216,7 @@ class DynamicPlanningNode(Static20PlanningNode):
     def runtime(self):
         coverage=self.coverage();rear={k:v for k,v in coverage.items() if k not in ('rear_sensors','auxiliary_groups')}
         rear['sensors']=[{k:v for k,v in row.items() if k!='ray'}|dict(source_ns=row['ray'].source_ns) for row in coverage['rear_sensors']];rear['current_rear_footprints']=len(coverage['auxiliary_groups'])
-        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,actor_api_used=False))))
+        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),active_minimum_source_slack_sec=getattr(self,'_d_active_minimum_source_slack_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,actor_api_used=False))))
 
 def main(args=None):
     import faulthandler,signal
