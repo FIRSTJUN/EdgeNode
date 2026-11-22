@@ -30,7 +30,9 @@ from .speed_policy import entry_speed,stage_speed_cap
 from .deadline import PlanningTransactionDeferred
 
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,**kwargs):
+        if type(refresh_prepared_geometry_during_follow)is not bool:raise ValueError('D follow geometry refresh must be boolean')
+        self.refresh_prepared_geometry_during_follow=refresh_prepared_geometry_during_follow
         if not math.isfinite(native_global_handoff_m) or not 0.<=native_global_handoff_m<=12.:
             raise ValueError('D native Global Path handoff support invalid')
         self.native_global_handoff_m=native_global_handoff_m
@@ -303,8 +305,15 @@ class DynamicPlanner(Static20Planner):
         if not self.lateral_admission_allowed:
             self.dynamic_debug['lateral_admission_deferred_for_safe_follow']=True
             if value is not None and lead is not None:
-                self._refresh_normal_bank(kwargs)
-                self._prepare_proposal_if_idle(reference,groups,pose,lead,value,kwargs)
+                if getattr(self,'refresh_prepared_geometry_during_follow',False):
+                    # Geometry can expire while optional admission is deferred.
+                    # Apply the existing identity/remaining-distance checks;
+                    # every live admission gate still runs after this branch.
+                    self._prepare_during_warmup(reference,groups,pose,lead,value,kwargs)
+                    self.dynamic_debug['follow_geometry_grants_no_permission']=True
+                else:
+                    self._refresh_normal_bank(kwargs)
+                    self._prepare_proposal_if_idle(reference,groups,pose,lead,value,kwargs)
             return False
         self._refresh_normal_bank(kwargs)
         pending=self._proposal_future

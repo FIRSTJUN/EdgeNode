@@ -34,6 +34,7 @@ class DynamicPlanningNode(Static20PlanningNode):
         self.declare_parameter('phase_d_lane_clearance_maximum_offset_m',.6,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_cancel_expired_normal_for_queued_source',False,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_independent_warmup_geometry',False,ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_d_refresh_prepared_geometry_during_follow',False,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_native_global_handoff_m',0.,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_source_budget_retry_period_sec',0.,ParameterDescriptor(read_only=True))
         self._d_source_retry_period_s=self.get_parameter('phase_d_source_budget_retry_period_sec').value
@@ -48,7 +49,7 @@ class DynamicPlanningNode(Static20PlanningNode):
         self.declare_parameter('phase_d_snapshot_wire_format','json',ParameterDescriptor(read_only=True))
         self.d_snapshot_wire_format=self.get_parameter('phase_d_snapshot_wire_format').value
         if self.d_snapshot_wire_format not in ('json',WIRE_BASIS):raise ValueError('Unsupported D atomic snapshot wire format')
-        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value,maximum_clearance_offset_m=self.get_parameter('phase_d_lane_clearance_maximum_offset_m').value,independent_warmup_geometry=self.get_parameter('phase_d_independent_warmup_geometry').value,native_global_handoff_m=self.get_parameter('phase_d_native_global_handoff_m').value)
+        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value,maximum_clearance_offset_m=self.get_parameter('phase_d_lane_clearance_maximum_offset_m').value,independent_warmup_geometry=self.get_parameter('phase_d_independent_warmup_geometry').value,native_global_handoff_m=self.get_parameter('phase_d_native_global_handoff_m').value,refresh_prepared_geometry_during_follow=self.get_parameter('phase_d_refresh_prepared_geometry_during_follow').value)
         self.d_input_group=MutuallyExclusiveCallbackGroup()
         self.destroy_subscription(self.sensor_status_sub)
         self.sensor_status_sub=self.create_subscription(String,'/dynamic_overtake/tracked_main_frame',self.sensor_frame_callback,1)
