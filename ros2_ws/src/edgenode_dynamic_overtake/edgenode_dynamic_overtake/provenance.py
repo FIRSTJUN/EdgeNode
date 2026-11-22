@@ -11,6 +11,10 @@ def _loaded_manifest():
     bounds_spec=importlib.util.find_spec('edgenode_dynamic_overtake._bounds_native')
     if bounds.exists():files['native_bounds_source']=hashlib.sha256(bounds.read_bytes()).hexdigest()
     if bounds_spec is not None and bounds_spec.origin:files['native_bounds_binary']=hashlib.sha256(Path(bounds_spec.origin).read_bytes()).hexdigest()
+    ground=Path(__file__).resolve().with_name('_ground_native.cpp')
+    ground_spec=importlib.util.find_spec('edgenode_dynamic_overtake._ground_native')
+    if ground.exists():files['native_ground_source']=hashlib.sha256(ground.read_bytes()).hexdigest()
+    if ground_spec is not None and ground_spec.origin:files['native_ground_binary']=hashlib.sha256(Path(ground_spec.origin).read_bytes()).hexdigest()
     return files
 def manifest():return dict(_loaded_manifest())
 @lru_cache(maxsize=1)

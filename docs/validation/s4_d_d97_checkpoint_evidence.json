@@ -1,0 +1,125 @@
+{
+  "scope": "D97 첫 실제 배치 통과, 반복·기대추종·정적 회귀 전 WIP",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "base_commit": "33245e1155e84129e13aa9ec55efc6740c0b6462",
+  "implementation_sha256": "924b4023b1702ad590c9bdc0b23e3f4fee6308c223b6b158209d74c60db87871",
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/frozen-runtime-receipt.json",
+      "sha256": "4dc82a444ad8734d42a72838659bb7a23fde70d3660c296ef71bae24faa7f170",
+      "bytes": 30358
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/focused-tests.xml",
+      "sha256": "a3d58a44948b8c03d4fa91c5a0ea1fcf379fbe5e39758ff1613b94ce9d52bdbb",
+      "bytes": 9422
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/selected-regressions.xml",
+      "sha256": "d46d81d142cd33956ea997c89345881c3e82c7848d343463e9571d167df3d6dc",
+      "bytes": 179300
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/build.log",
+      "sha256": "36e3af09e2f4e5f6090b40f4778c1c881926acf35be60bd56ea4292ec2e743f1",
+      "bytes": 192
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/preserved-19-pins.json",
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/unchanged-shadow-core-reuse.json",
+      "sha256": "52d728c3280b7711f735c64ac3dcafca9b6f2df0a7b0dd37ec3b31dcace22f87",
+      "bytes": 597
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/entry-window-shadow.json",
+      "sha256": "f4a849c56ef9dc3c75fb9313ade40ef28e0537618d0bf20ae99395ef948ae5a7",
+      "bytes": 9607
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/failure-window-shadow.json",
+      "sha256": "b64384a9ed9449f2997fe5ab2d4ccf79ed3ad242477ab194c63b3c683c997dfa",
+      "bytes": 9612
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/selected-regressions.xml",
+      "sha256": "da4ef085961ff87eed81fd96740b3649d93685381238a64e92bbe0352c624360",
+      "bytes": 206085
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/prelaunch-regression-blocked-no-driving.json",
+      "sha256": "e8ce5a00133e8a2544c3733c71ace3460fdcbb4d2026eedd06767d2e5479d554",
+      "bytes": 517
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-ready.json",
+      "sha256": "27cd9d19bf815d6f03a7a581ea593c8af83450b7f657d31b2ba0d2ec5d48e130",
+      "bytes": 84426
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-passive90.json",
+      "sha256": "5a82d7d5089d39176b1cded167247af7474f0907609e2d2b273c5d6e48d88263",
+      "bytes": 4919596
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-actual-getters-and-diagnostics.json",
+      "sha256": "fd0f46d7e0219480695601119a28d1e031fb5106a3316ebd8940b6d19e324099",
+      "bytes": 85185
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-startup-actuator-ack.json",
+      "sha256": "5b5218ee0d4f6201416e8c1037a01111e19c643ecda82c4930ff8498494042ce",
+      "bytes": 528389
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/first-qualified-speed-and-source-metrics.json",
+      "sha256": "755d4972658424880783608cf18424bb7fa8a822752183b47925e191518ae127",
+      "bytes": 1184
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/summary.json",
+      "sha256": "b1ed1255aa0cee28c1cf040c51a1f146a024b9a81a015563a3bae2eff3f99008",
+      "bytes": 966258
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/original-imu-transport-audit-d97-first-actual-r2.json",
+      "sha256": "0bb49d5037fb6e6a6c70bfc80888e83db2d24594ef6724f85b62a85147545ddc",
+      "bytes": 365
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/raw-cdr-source-audit-d97-first-actual-r2.json",
+      "sha256": "221ac84db09d2a123ea554f29225fcb784d5da69aa0e9452f499bf6b86ad402b",
+      "bytes": 463
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/dynamic-overtake-audit-d97-first-actual-r2.json",
+      "sha256": "97a9a96c2b553be996008d6a900635d6ff2a9d0fa7a9c1e4031292362745bd91",
+      "bytes": 522815
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/rear-ray-transport-audit-d97-first-actual-r2.json",
+      "sha256": "eeacdb417333cb8aa713c6d2c6fd35abf420b355d802b203325ee427a03a064d",
+      "bytes": 550
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/whole-view-identity-audit-d97-first-actual-r2.json",
+      "sha256": "abc4a401fce55e00a941e48a60c5fabbd5dfb06873e169dbac083ab3191f2e97",
+      "bytes": 61957
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/final-mission-audit-d97-first-actual-r2.json",
+      "sha256": "ff0d99cebd3e7ff1a5fd04ac9866a070d98ef3e72abf62fd1b6294f286bf0345",
+      "bytes": 4906
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/strict-safety-d97-first-actual-r2.json",
+      "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3",
+      "bytes": 278
+    }
+  ]
+}

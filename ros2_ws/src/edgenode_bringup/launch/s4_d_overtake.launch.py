@@ -7,7 +7,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     env={'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1'}
     reference_options={'d_original_reference_depth':ParameterValue(LaunchConfiguration('coordinated_reference_depth'),value_type=int)}
-    detector_options=dict(reference_options,d_native_support_bounds=ParameterValue(LaunchConfiguration('native_support_bounds'),value_type=bool))
+    detector_options=dict(reference_options,d_native_support_bounds=ParameterValue(LaunchConfiguration('native_support_bounds'),value_type=bool),d_native_ground_neighbors=ParameterValue(LaunchConfiguration('native_ground_neighbors'),value_type=bool))
     fallback_env=dict(env,FASTRTPS_DEFAULT_PROFILES_FILE=LaunchConfiguration('fallback_transport_profile_file'))
     return LaunchDescription([
         DeclareLaunchArgument('enable_drive',default_value='false'),
@@ -17,6 +17,7 @@ def generate_launch_description():
         DeclareLaunchArgument('perception_input_scheduling',default_value='independent',choices=['independent','serialized_drain','serialized_drain_fast_ground']),
         DeclareLaunchArgument('coordinated_reference_depth',default_value='1',choices=['1','2']),
         DeclareLaunchArgument('native_support_bounds',default_value='false',choices=['false','true']),
+        DeclareLaunchArgument('native_ground_neighbors',default_value='false',choices=['false','true']),
         DeclareLaunchArgument('fallback_transport_profile_file',default_value=EnvironmentVariable('EDGENODE_D_FALLBACK_DDS_PROFILE',default_value=EnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE',default_value=''))),
         Node(package='edgenode_static20_experiment',executable='static20_localization_node',parameters=['/workspace/config/s4_d/localization_source_time.yaml'],additional_env=env,output='screen'),
         Node(package='edgenode_dynamic_overtake',executable=PythonExpression(["'serialized_main_perception_node' if '",LaunchConfiguration('perception_input_scheduling'),"' in ['serialized_drain','serialized_drain_fast_ground'] else 'coordinated_main_perception_node'"]),name='lidar_obstacle_node',parameters=['/workspace/config/s4_d/perception.yaml',detector_options],additional_env=env,output='screen'),

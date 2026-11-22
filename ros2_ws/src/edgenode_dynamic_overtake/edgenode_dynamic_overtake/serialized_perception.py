@@ -44,6 +44,16 @@ class OriginalInputDrain:
             from .native_support_bounds import detector_variant
             from edgenode_perception import lidar_obstacle_node as detector
             detector.detect_clusters=detector_variant(detector.detect_clusters)
+        ground_selected=self.declare_parameter('d_native_ground_neighbors',False,
+            ParameterDescriptor(read_only=True)).value
+        ground_expected='ALL_ORIGINAL_GROUND_SEEDS_EXACT_RADIUS_V1'if ground_selected else'ORIGINAL'
+        if self.declare_parameter('d_ground_neighbors_backend',ground_expected,
+                ParameterDescriptor(read_only=True)).value!=ground_expected:
+            raise ValueError('D_GROUND_NEIGHBORS_BACKEND_SELECTION_MISMATCH')
+        if ground_selected:
+            from .ground_neighbors import detector_variant
+            from edgenode_perception import lidar_obstacle_node as detector
+            detector.detect_clusters=detector_variant(detector.detect_clusters)
 
     def original_imu(self, message):
         self.imu_callback(decode(json.loads(message.data)))
