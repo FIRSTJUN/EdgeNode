@@ -1,0 +1,125 @@
+{
+  "scope": "D95 새 계정 환경 복구 및 실패 보존; D 완료 아님",
+  "base_sha": "05d147bb296f9b6a38cd2c979b4a9c949fb45720",
+  "implementation_sha256": "430108a48169303bae72d50cbd91bd02d12759bdf94de5cee6785de160a19f89",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r1/actual-active-sensor-full-native-comparison.json",
+      "bytes": 489,
+      "sha256": "063cb65d09d261619a9f0a395d37346d447085c6791eaed0b9b630a7934ba024"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r1/d95-new-account-r1-passive90.json",
+      "bytes": 4950452,
+      "sha256": "2f5ecf185796eae4683262d49037eb0deccdac664293ed257be3fa2a42514f22"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r1/imu-relay-versus-localization-after-source-interruption.json",
+      "bytes": 2695,
+      "sha256": "43e85d6a2cc31145cc295b7b318a016e2c986c1536abf68d84a7ed896be9ac99"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95-new-account-r2-passive90.json",
+      "bytes": 4988155,
+      "sha256": "16abba70abd1523edafc7aca8429179eabb7386e2252e8f6ba8dce8799bffd89"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95-new-account-r2-actual-getters-and-diagnostics.json",
+      "bytes": 84842,
+      "sha256": "4b82257617775169e6ee7ab8c9605c15c7c9eb3ff96a5d3906d300a69b532d3f"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95-new-account-r2-startup-actuator-ack.json",
+      "bytes": 539891,
+      "sha256": "68fdfcb8aad5826e7c34164ea63a86deb03ac85449fae43923d9dc0d5767b66f"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/direct-dds-versus-ros-original-cdr-proof-r1.json",
+      "bytes": 1348,
+      "sha256": "145b1da2154807ee1a13d23b6f72ded418d2bcb84454af2e79dc691f070289bf"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/native-dds-sequence-full-run-analysis.json",
+      "bytes": 740,
+      "sha256": "4c31eb945b43c4ef1ba0f7ce16c7774bb65a53faedf649539fd5d5ca326c740b"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/first-actual-admission-bottleneck-analysis-r1.json",
+      "bytes": 3853,
+      "sha256": "5ec89ce1551ce246740b6d0c03e89e40bf28c2c91d07cfdfca16c04da3ff1024"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95-owned-stop-after-first-actual.json",
+      "bytes": 6693,
+      "sha256": "7ce2e9c3285a327dbfdabf41e3d014bd9aa5340e513fd8325649a27ee82eb5bb"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/post-summary-safe-edit-admission.json",
+      "bytes": 1916,
+      "sha256": "a7c7c981e33af40d210887402509e66f8123386ab715826fc3681010659e2630"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/summary.json",
+      "bytes": 940780,
+      "sha256": "3195099c82995bf99d0738edab19f352544be216aed17fdf4af670ef348ec310"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/all-road-unproven-frames-d95-first-actual-r2.json",
+      "bytes": 3,
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/rear-ray-transport-audit-d95-first-actual-r2.json",
+      "bytes": 550,
+      "sha256": "c532f01a2dcd3844f501014629c16ea1b9f0fe6397d3ab48f62a984e826d2bcd"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/dynamic-overtake-audit-d95-first-actual-r2.json",
+      "bytes": 929993,
+      "sha256": "a8642e068c980c2b1311e071c6fa90bcd191dbb7a6c3c28e52ae4cb99158207f"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/whole-view-identity-audit-d95-first-actual-r2.json",
+      "bytes": 106502,
+      "sha256": "293811c0721ae75a41f9e24ff237a487a1e68bc2dbaf4a58b1acbe1959ad9b5a"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/all-boundary-contact-frames-d95-first-actual-r2.json",
+      "bytes": 3,
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/tracking-analysis-d95-first-actual-r2.json",
+      "bytes": 445977,
+      "sha256": "7ef028997f88c98322d1c8748ac9ed8a215cf9196c303e1d4c28188e3722ed04"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/strict-safety-d95-first-actual-r2.json",
+      "bytes": 278,
+      "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/final-mission-audit-d95-first-actual-r2.json",
+      "bytes": 4910,
+      "sha256": "42dcec7f5ace3391c555a31f92c2b4e2ecc676ed62832e78ba9c1f37fc32e760"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/closed-independent-audit-exits-d95-first-actual-r2.json",
+      "bytes": 2824,
+      "sha256": "f9a7204692e90061749702f70f7cc30fafc725528067bf5c4e4f7c658035ad37"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/original-imu-transport-audit-d95-first-actual-r2.json",
+      "bytes": 365,
+      "sha256": "bb2feda8766bb42e1771cfde93b98f49fa72d212e1bbb5c7bcff75c8edd9ed6b"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d95_new_account_recovery_r2/d95_native_fixed_start5_npc25_k5_pass20_r2/raw-cdr-source-audit-d95-first-actual-r2.json",
+      "bytes": 463,
+      "sha256": "cf14d1ff8bc4a686a317d570902041ff2f81080c34d1300981ba72cbec1aab68"
+    }
+  ]
+}
