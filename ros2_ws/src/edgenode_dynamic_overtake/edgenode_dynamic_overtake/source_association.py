@@ -14,7 +14,7 @@ from edgenode_dynamic_tracking.kinematics import Observation
 BASIS = 'SAME_SOURCE_OVERLAP_AND_CONTAINED_PARTS_V1'
 
 
-def merge_overlapping_views(observations, owners, ego, matcher, predicted, length, width):
+def merge_overlapping_views(observations, owners, ego, matcher, predicted, length, width, *, return_owners=False):
     from .vehicle_observation import vehicle_observation
     from .view_tracker import joint_surface_support
     merged=[]; identities=[]; shapes=[]; evidence=[]
@@ -39,7 +39,7 @@ def merge_overlapping_views(observations, owners, ego, matcher, predicted, lengt
         identities[i]=identities[i] if identities[i] is not None else owner
         evidence.append(dict(kind='POSITIVE_OVERLAPPING_SAME_SOURCE_SURFACES',owner=identities[i],
                              original_collision_parts_preserved=True))
-    return merged,evidence
+    return (merged,evidence,identities) if return_owners else (merged,evidence)
 
 
 def attach_unmatched_body_part(observation, tracks, stamp, heading_provider, process_modes):

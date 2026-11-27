@@ -1,0 +1,46 @@
+{
+  "original_trial": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/actual_stop_output/random_route_2026112206_02",
+  "original_error": "live topic freshness failed after latest DDS admission",
+  "original_source_ns": 1795493945825000000,
+  "original_tracking_value": {
+    "ready": true,
+    "source_stamp_ns": 1795493945825000000,
+    "kinematic_time": null,
+    "tracker_session_id": "c6730baf2c2443819d1f44556e8c3f8f"
+  },
+  "recorded_time_model_rejection": {
+    "basis": "ROS_EGO_POSITION_REPORTED_SPEED_INTEGRAL_V1",
+    "first_source_ns": 1795493944025000000,
+    "last_source_ns": 1795493945825000000,
+    "first_source_bracket_ns": [
+      1795493944025000000,
+      1795493944025000000
+    ],
+    "last_source_bracket_ns": [
+      1795493945823000000,
+      1795493945938000000
+    ],
+    "source_duration_s": 1.8,
+    "position_arc_m": 7.377069821424191,
+    "reported_speed_source_integral_m": 10.04898541620089,
+    "rate": 0.7341109092994543,
+    "reported_ego_speed_mps_at_source": 5.580406250597436,
+    "rate_std": 0.217446669596525,
+    "kinematic_duration_s": 1.3213996367390177,
+    "source_segments": 37,
+    "source_timestamps_unchanged": true,
+    "uncertainty_model": "SHARED_POSITION_ENDPOINT_LAG1_WITH_FORECAST_FLOOR_V1",
+    "legacy_increment_scatter_std": 0.11407236312484277,
+    "future_rate_std": 0.217446669596525,
+    "shared_endpoint_sampling_std": 0.0835150371242077,
+    "half_window_rate_contrast": 0.12652266763016307,
+    "quantization_rate_bound": 0.007408964842154224,
+    "phase_time_bound_s": 0.20463473485901906,
+    "observed_rate_change_per_source_s": 0.2811614836225846,
+    "original_increment_sources_preserved": true
+  },
+  "original_rejection": "LONG_CURRENT_RATE_PRECISION_ABOVE_UNCHANGED_0_15",
+  "original_cpu_reservation_s": 0.4,
+  "original_remaining_deadline_s": 0.228133535,
+  "original_limits_unchanged": true
+}

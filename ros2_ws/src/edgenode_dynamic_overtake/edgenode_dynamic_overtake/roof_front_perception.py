@@ -29,9 +29,11 @@ class RoofFrontPerceptionNode(LidarObstacleNode):
         self.destroy_subscription(self.lidar_sub)
         self.lidar_sub=self.create_subscription(String,'/dynamic_overtake/rear_raw_cloud',self.raw_reference,1)
     def publish_detector_runtime(self):
+        pose_history=getattr(self,'_d_bounded_pose_history',None)
         self.detector_runtime.publish(String(data=json.dumps(dict(node=self.get_name(),implementation_sha256=implementation_sha256(),
             backend=self.get_parameter('d_radius_component_backend').value,native_binary_sha256=manifest().get('native_radius_binary'),
-            original_points_filters_transforms_and_source_clocks_unchanged=True))))
+            original_points_filters_transforms_and_source_clocks_unchanged=True,
+            d_bounded_past_pose=pose_history.snapshot()if pose_history is not None else dict(enabled=False)))))
     def raw_reference(self,message):
         cloud=read_cloud(json.loads(message.data))
         if cloud.header.frame_id!='d_roof_lidar':raise ValueError('User-fixed HDL64 source frame changed')

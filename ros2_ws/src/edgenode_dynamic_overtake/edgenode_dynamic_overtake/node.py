@@ -1,13 +1,14 @@
 """D integration: independent rear evidence, preserved A/B/C source modules."""
 import json
+import math
 import threading
 import time
 from collections import deque
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile,ReliabilityPolicy
-from std_msgs.msg import String
+from nav_msgs.msg import Path
+from std_msgs.msg import String,Float32
 from rcl_interfaces.msg import ParameterDescriptor
 from edgenode_static20_experiment.static20_node import Static20PlanningNode
 from edgenode_static20_experiment.fair_schedule import run_with_gap
@@ -19,16 +20,45 @@ from .rear_sensing import decode_scene
 from .rear_history import RearHistory
 from .provenance import implementation_sha256,manifest
 from .snapshot_wire import BASIS as WIRE_BASIS,decode_snapshot
+from .stop_output import StopBeforeEmptyPathPublisher
+from .active_rejection import active_time_rejection
+from .identity_hold import (FLAG_KEY,IdentityHoldOutputs,IdentityHoldState,
+    active_maneuver,health_identity_matches,identity_owner_id,
+    validate_identity_flag)
+from .tracking_hold import TrackingHoldOutputs,TrackingHoldState
+from .completed_provenance_cache import install_completed_planning_provenance_cache
 
 class DynamicPlanningNode(Static20PlanningNode):
+    def lane_candidate_visualization_allowed(self):
+        """Keep the optional candidate view out of an armed D control cycle.
+
+        Candidate geometry and every safety decision remain in the planner,
+        avoidance debug and recorded selected paths.  The JSON view is still
+        published while disarmed for preflight inspection, but its potentially
+        expensive construction cannot delay target-speed/FSM renewal in motion.
+        """
+        return not self.get_parameter('enable_drive').value
+
     def __init__(self):
+        # A/B are completed packages.  Freeze their source identities before
+        # the inherited constructors create any hot-path planner objects.
+        self._d_completed_provenance=install_completed_planning_provenance_cache()
         self._d_timing_trace=None
+        self._d_source_wakeup=None
         self._d_normal_transaction=False;self._d_pending_original=None;self._d_cancel_queued_original=False
         self._d_plan_costs={'normal':ValidationBudget(.27,.25),'admission':ValidationBudget(.18,.14),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
         self._d_follow_before_optional=False;self._d_cancel_events=deque(maxlen=16)
         self._coherent_snapshot={};self._d_health_ns=0
+        self._d_identity_hold=IdentityHoldState()
         self.traffic={};self.rear={};self.rear_history=RearHistory();self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
+        self._d_tracking_hold=TrackingHoldState()
         super().__init__();old=self.avoidance_planner;old.close()
+        self.declare_parameter('d_bounded_past_pose_support',False,
+            ParameterDescriptor(read_only=True))
+        bounded_pose=self.get_parameter('d_bounded_past_pose_support').value
+        from .bounded_past_pose import padding_contract
+        self._d_bounded_past_pose_contract=padding_contract(
+            bounded_pose,old.config.observation_padding_m)
         self.declare_parameter('phase_d_timing_trace_file','',ParameterDescriptor(read_only=True))
         trace_file=self.get_parameter('phase_d_timing_trace_file').value
         if trace_file:
@@ -45,6 +75,7 @@ class DynamicPlanningNode(Static20PlanningNode):
         self.declare_parameter('phase_d_cached_observation_properties',False,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_native_global_handoff_m',0.,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_source_budget_retry_period_sec',0.,ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_d_source_ready_wakeup',False,ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_active_minimum_source_slack_sec',0.,ParameterDescriptor(read_only=True))
         self._d_active_minimum_source_slack_s=self.get_parameter('phase_d_active_minimum_source_slack_sec').value
         active_source_budget('active',.2,self._d_active_minimum_source_slack_s)
@@ -52,22 +83,40 @@ class DynamicPlanningNode(Static20PlanningNode):
         if not (self._d_source_retry_period_s==0. or .02<=self._d_source_retry_period_s<=self._phase_b_period_s):
             raise ValueError('D_SOURCE_RETRY_PERIOD_INVALID')
         self._d_cancel_queued_original=self.get_parameter('phase_d_cancel_expired_normal_for_queued_source').value
+        self.local_path_pub=StopBeforeEmptyPathPublisher(self.local_path_pub,self.target_speed_pub)
         if self._d_cancel_queued_original:
             from .queued_source import NormalOutputs
             self._d_normal_outputs=NormalOutputs(self.local_path_pub,self.target_speed_pub,self)
             self.local_path_pub=self._d_normal_outputs.path;self.target_speed_pub=self._d_normal_outputs.speed
+        # Keep this outermost.  A plan which began before the callback may
+        # finish late; every motion output must still cross this shared lock.
+        self._d_identity_outputs=IdentityHoldOutputs(
+            self.local_path_pub,self.target_speed_pub,self._d_identity_hold)
+        self.local_path_pub=self._d_identity_outputs.path
+        self.target_speed_pub=self._d_identity_outputs.speed
+        self._d_tracking_outputs=TrackingHoldOutputs(
+            self.target_speed_pub,self._d_tracking_hold)
+        self.target_speed_pub=self._d_tracking_outputs.speed
         self.declare_parameter('phase_d_reported_motion_time_enabled',False,ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_d_prediction_time_basis','SOURCE_CLOCK_FORECAST_V1',ParameterDescriptor(read_only=True))
         self.declare_parameter('phase_d_snapshot_wire_format','json',ParameterDescriptor(read_only=True))
         self.d_snapshot_wire_format=self.get_parameter('phase_d_snapshot_wire_format').value
         if self.d_snapshot_wire_format not in ('json',WIRE_BASIS):raise ValueError('Unsupported D atomic snapshot wire format')
-        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value,maximum_clearance_offset_m=self.get_parameter('phase_d_lane_clearance_maximum_offset_m').value,independent_warmup_geometry=self.get_parameter('phase_d_independent_warmup_geometry').value,native_global_handoff_m=self.get_parameter('phase_d_native_global_handoff_m').value,refresh_prepared_geometry_during_follow=self.get_parameter('phase_d_refresh_prepared_geometry_during_follow').value,cached_observation_properties=self.get_parameter('phase_d_cached_observation_properties').value)
-        self.d_input_group=MutuallyExclusiveCallbackGroup()
+        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=self.drain_d_inputs,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,prediction_time_basis=self.get_parameter('phase_d_prediction_time_basis').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value,maximum_clearance_offset_m=self.get_parameter('phase_d_lane_clearance_maximum_offset_m').value,independent_warmup_geometry=self.get_parameter('phase_d_independent_warmup_geometry').value,native_global_handoff_m=self.get_parameter('phase_d_native_global_handoff_m').value,refresh_prepared_geometry_during_follow=self.get_parameter('phase_d_refresh_prepared_geometry_during_follow').value,cached_observation_properties=self.get_parameter('phase_d_cached_observation_properties').value)
         if self._d_timing_trace is not None:self._d_timing_trace.install_methods()
         self.destroy_subscription(self.sensor_status_sub)
         self.sensor_status_sub=self.create_subscription(String,'/dynamic_overtake/tracked_main_frame',self.sensor_frame_callback,1)
         self.d_tracks_sub=self.create_subscription(String,'/dynamic_overtake/tracking_health',self.tracks,1)
         self.d_rear_sub=self.create_subscription(String,'/dynamic_overtake/rear_scene',self.rear_scene,QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
-        self.runtime_pub=self.create_publisher(String,'/planning/phase_d_runtime',1);self.create_timer(1.,self.runtime,callback_group=self.d_input_group)
+        wakeup=self.get_parameter('phase_d_source_ready_wakeup').value
+        if type(wakeup)is not bool:raise ValueError('D_SOURCE_READY_WAKEUP_REQUIRES_BOOLEAN')
+        if wakeup:
+            from .source_wakeup import SourceReadyWakeup
+            self._d_source_wakeup=SourceReadyWakeup(self,self.plan,
+                lambda:getattr(self,'_d_waiting_for_validation_source',False))
+        # 리셋 중 NORMAL 메모리가 D 메모리로 교체되기 전의 상태를 읽지 않는다.
+        # 기존 D 직렬 admission이 진단과 Planning·리셋에 함께 적용된다.
+        self.runtime_pub=self.create_publisher(String,'/planning/phase_d_runtime',1);self.create_timer(1.,self.runtime)
         self.declare_parameter('d_planning_callback_scheduling','legacy',ParameterDescriptor(read_only=True))
         self.d_callback_admission=None
         scheduling=self.get_parameter('d_planning_callback_scheduling').value
@@ -80,6 +129,149 @@ class DynamicPlanningNode(Static20PlanningNode):
         finally:
             trace=getattr(self,'_d_timing_trace',None)
             if trace is not None:trace.close()
+    def _cancel_identity_work_locked(self):
+        """Invalidate optional NORMAL work without changing the preserved FSM."""
+        self._d_normal_transaction=False;self._d_pending_original=None
+        self._d_follow_before_optional=False
+        outputs=getattr(self,'_d_normal_outputs',None)
+        if outputs is not None:outputs.discard()
+        planner=getattr(self,'avoidance_planner',None)
+        if planner is None:return
+        planner._proposal_generation=getattr(planner,'_proposal_generation',0)+1
+        pending=getattr(planner,'_proposal_future',None)
+        if pending is not None:pending.cancel()
+        planner._proposal_future=None
+        if getattr(planner,'state',None)=='NORMAL':
+            clear=getattr(planner,'_clear_proposed_selection',None)
+            if clear is not None:clear()
+    def _identity_hold_result_locked(self,reason='D_IDENTITY_AMBIGUOUS_HOLD'):
+        planner=self.avoidance_planner
+        result=dict(planner._result(),state='IDENTITY_HOLD',stage='IDENTITY_HOLD',
+            blocked=True,active=False,points=(),speed_cap_kmh=0.,reason=reason,
+            nonterminal_identity_hold=True,planner_state=planner.state,
+            expected_empty_path=True)
+        stop=Path();stop.header.frame_id='map';stop.header.stamp=self.get_clock().now().to_msg()
+        # NormalOutputs must already be discarded.  The explicit target is
+        # first; StopBeforeEmptyPathPublisher repeats zero immediately before
+        # forwarding the unchanged empty Path to Control.
+        self.target_speed_pub.publish(Float32(data=0.))
+        self.local_path_pub.publish(stop)
+        return result
+    def _activate_identity_hold(self,flag,reason,snapshot=None,force_terminal=False):
+        hold=self._d_identity_hold;planner=self.avoidance_planner
+        terminal=bool(force_terminal or active_maneuver(planner))
+        with hold.lock:
+            # Publication is blocked before pending work is discarded.  Thus a
+            # publisher either completes before this critical section and is
+            # followed by STOP, or waits and is suppressed after activation.
+            hold.activate(flag,reason,terminal=terminal,
+                expected_owner_id=identity_owner_id(snapshot or {}),
+                restart_required=bool(force_terminal))
+            terminal=terminal or hold.terminal
+            self._cancel_identity_work_locked()
+            if terminal:
+                stop_reason=(reason if force_terminal else
+                    'D_IDENTITY_AMBIGUITY_'+planner.state)
+                result=self.stop_for_safety(stop_reason)
+            else:
+                result=self._identity_hold_result_locked()
+            self.publish_avoidance(result)
+            return result
+    def _repeat_identity_hold(self):
+        hold=self._d_identity_hold
+        with hold.lock:
+            if not hold.active:return None
+            if hold.terminal or active_maneuver(self.avoidance_planner):
+                result=self.stop_for_safety(
+                    self.avoidance_planner.reason or 'D_IDENTITY_AMBIGUITY_ACTIVE')
+            else:result=self._identity_hold_result_locked()
+            self.publish_avoidance(result)
+            return result
+    def _publish_tracking_hold_zero(self,value,origin):
+        """Hold motion without mislabelling a fresh raw frame as a raw fault.
+
+        Tracking readiness cannot renew or replace an original sensor clock.
+        Conversely, a real same-source raw frame must not disappear merely
+        because its derived motion estimate was conservatively rejected.  Zero
+        is therefore published before that raw frame enters Planning; the
+        existing planner keeps ``ready=False`` and grants no positive motion.
+        """
+        if not isinstance(value,dict) or value.get('ready') is True:return False
+        state=self._d_tracking_hold;now=self.get_clock().now().nanoseconds
+        with state.lock:
+            # Close the outer publication gate before discarding pending work.
+            # A publication either completed first and is followed by this
+            # zero, or reaches the gate afterwards and is clamped to zero.
+            state.activate(value,origin,now)
+            self._d_normal_transaction=False;self._d_pending_original=None
+            outputs=getattr(self,'_d_normal_outputs',None)
+            if outputs is not None:outputs.discard()
+            self.target_speed_pub.publish(Float32(data=0.))
+        return True
+    def _begin_tracking_hold_validation(self,value):
+        # A light health message can never release this gate.  The exact raw
+        # frame has already entered SensorReadiness when this method is called;
+        # the first complete plan stays clamped and only validates recovery.
+        state=getattr(self,'_d_tracking_hold',None)
+        return state.begin_atomic_validation(value) if state is not None else False
+    def _advance_identity_recovery(self,tracks):
+        hold=self._d_identity_hold
+        if not hold.active:return
+        guard=getattr(self,'sensor_guard',None);now=self.get_clock().now().nanoseconds
+        matched=guard.matched if guard is not None else None
+        source=tracks.get('source_stamp_ns') if isinstance(tracks,dict) else None
+        fresh=(matched is not None and tracks.get('ready') is True
+            and matched[0].get('source_stamp_ns')==source
+            and not guard.reason(now) and -.05<=(now-source)/1e9<=.6)
+        speed=getattr(self,'latest_speed_kmh',None)
+        stationary=(isinstance(speed,(int,float)) and not isinstance(speed,bool)
+                    and math.isfinite(speed) and abs(speed)<=.2)
+        if getattr(self,'_use_ego_status',False):
+            receipt=getattr(self,'_ego_status_received_ns',None)
+            timeout=min(getattr(guard,'timeout_ns',600_000_000),600_000_000)
+            stationary=(stationary and type(receipt)is int
+                        and 0<=now-receipt<=timeout)
+        with hold.lock:
+            released=hold.observe_clean(source,tracks,
+                stationary=bool(fresh and stationary))
+            if hold.terminal and self.avoidance_planner.state!='BLOCKED':
+                result=self.stop_for_safety(hold.reason or
+                    'D_IDENTITY_RECOVERY_TERMINAL')
+                self.publish_avoidance(result)
+                return
+            if released:
+                # The outer publisher remains closed through the preserved
+                # three-fresh-pose validation.  Its first successful cycle is
+                # deliberately still suppressed; only the next plan can move.
+                self._sensor_resume_validation=True
+                self._validation_pending_stamp_ns=self.latest_pose_stamp_ns
+                self._validation_fresh_stamps.clear()
+    def reset_avoidance(self,request,response):
+        hold=getattr(self,'_d_identity_hold',None)
+        if hold is None:return super().reset_avoidance(request,response)
+        with hold.lock:
+            if hold.restart_required:
+                response.success=False
+                response.message='identity integrity fault requires D stack restart with drive disabled'
+                return response
+            if hold.validation_required:
+                response.success=False
+                response.message='identity recovery validation still required'
+                return response
+            if hold.active and (not hold.terminal or not hold.recovery_ready):
+                response.success=False
+                response.message='fresh single-owner identity recovery required before reset'
+                return response
+            terminal=hold.active and hold.terminal
+            result=super().reset_avoidance(request,response)
+            if result.success:
+                if terminal:
+                    hold.release_terminal_for_reset()
+                    self._sensor_resume_validation=True
+                    self._validation_pending_stamp_ns=self.latest_pose_stamp_ns
+                    self._validation_fresh_stamps.clear()
+                else:hold.reset()
+            return result
     def plan(self):
         if getattr(self,'_d_source_retry_period_s',0.):
             from .source_retry import run_with_source_retry
@@ -90,15 +282,70 @@ class DynamicPlanningNode(Static20PlanningNode):
     def plan_with_deadline(self):
         self._d_waiting_for_validation_source=False
         PlanningNode.drain_atomic_vehicle_state(self);PlanningNode.drain_atomic_sensor(self);self.drain_d_inputs()
+        # Reassert STOP immediately after all queues are drained.  HOLD cannot
+        # be postponed by CPU reservation, optional work or source deferral.
+        hold=getattr(self,'_d_identity_hold',None)
+        if hold is not None and hold.active:
+            return self._repeat_identity_hold()
+        tracking_hold=getattr(self,'_d_tracking_hold',None)
+        if tracking_hold is not None and tracking_hold.active:
+            with tracking_hold.lock:
+                self.target_speed_pub.publish(Float32(data=0.))
+                self._d_deadline_state=dict(
+                    tracking_source_hold=True,
+                    source_ns=tracking_hold.last_source_ns,
+                    reason=tracking_hold.last_reason,
+                    no_positive_permission=True)
+            # Continue through the preserved planner.  Its ready=False branch
+            # refreshes the committed/reference path at speed 0 without
+            # advancing ENTRY/HOLD/RETURN; Control must not depend on an old
+            # path merely because derived tracking is temporarily unusable.
+        if tracking_hold is not None and tracking_hold.validation_required:
+            # The recovery plan below executes every preserved safety check,
+            # but its path and positive target remain closed.  Motion can be
+            # considered only by the following full plan.
+            self.target_speed_pub.publish(Float32(data=0.))
         now=self.get_clock().now().nanoseconds;planner=self.avoidance_planner
         phase=validation_phase(planner);costs=self._d_plan_costs[phase]
         dynamic=(getattr(planner,'dynamic',None) is not None or any(t.get('motion') in ('MOVING','UNKNOWN') for t in self.traffic.get('tracks',[])));follow_fallback=False;completed=False
         forced_follow=phase!='active' and getattr(self,'_d_follow_before_optional',False)
         if dynamic and planner.state!='BLOCKED' and self.get_parameter('enable_drive').value:
-            budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic())
-            budget=active_source_budget(phase,budget,getattr(self,'_d_active_minimum_source_slack_s',0.))
-            defer,remaining=should_defer(self,now,budget)
+            # An expensive positive validation may wait for its original CPU
+            # reserve. An already invalid current motion-time gate must STOP
+            # before that wait; it cannot keep an old motion command alive.
+            if (phase=='active' and getattr(planner,'reported_time_enabled',False)
+                    and not self.sensor_reason(now) and self._sensor_pause is None):
+                matched=self.sensor_guard.matched
+                reason=active_time_rejection(planner,self.traffic,
+                    matched[0]['source_stamp_ns']if matched else None)
+                time_hold_cycle=False
+                if reason:
+                    planner.begin_time_uncertainty_hold(reason,
+                        self.traffic.get('source_stamp_ns'),
+                        self.traffic.get('tracker_session_id'))
+                    self.target_speed_pub.publish(Float32(data=0.))
+                    time_hold_cycle=True
+                    self._d_deadline_state=dict(
+                        negative_time_gate_before_cpu_reservation=True,
+                        now_ns=now,source_ns=self.traffic.get('source_stamp_ns'),
+                        reason=reason,no_positive_permission=True)
+                elif planner._time_uncertainty_hold_active:
+                    self.target_speed_pub.publish(Float32(data=0.))
+                    time_hold_cycle=not planner.validate_time_uncertainty_recovery(
+                        self.traffic.get('source_stamp_ns'),
+                        self.traffic.get('tracker_session_id'))
+            else:time_hold_cycle=False
+            if time_hold_cycle:
+                budget=0.;defer=False;remaining=0.
+            else:
+                budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic())
+                budget=active_source_budget(phase,budget,getattr(self,'_d_active_minimum_source_slack_s',0.))
+                defer,remaining=should_defer(self,now,budget)
             self._d_deadline_state=dict(remaining_source_deadline_s=remaining,required_validation_budget_s=budget,deferred=defer,now_ns=now)
+            if time_hold_cycle:self._d_deadline_state.update(
+                negative_time_gate_before_cpu_reservation=True,
+                kinematic_time_hold=planner.time_uncertainty_hold_snapshot(),
+                no_positive_permission=True)
             matched=self.sensor_guard.matched
             self._d_deadline_state['input_sources_ns']=dict(main=matched[0]['source_stamp_ns'] if matched else None,pose=self.latest_pose_stamp_ns,traffic=self.traffic.get('source_stamp_ns'),auxiliary=self.rear.get('auxiliary_source_ns'),rays=[(r['name'],r['ray'].source_ns) for r in self.rear.get('rear_sensors',[])])
             if forced_follow:
@@ -109,7 +356,10 @@ class DynamicPlanningNode(Static20PlanningNode):
             elif defer:
                 self._d_waiting_for_validation_source=True
                 self._d_deadline_deferrals+=1
-                if phase=='active':return
+                if phase=='active':
+                    trace=getattr(self,'_d_timing_trace',None)
+                    if trace is not None:trace.mark('active_validation_deferred',**self._d_deadline_state)
+                    return
                 # A costly optional lateral admission must not starve the
                 # current lane's fully checked normal following command.
                 follow_budget=self._d_plan_costs['follow'].estimate(time.monotonic())
@@ -125,7 +375,27 @@ class DynamicPlanningNode(Static20PlanningNode):
         outputs=getattr(self,'_d_normal_outputs',None)
         if outputs is not None:outputs.discard()
         try:
-            result=PlanningNode.plan(self);completed=True;return result
+            result=PlanningNode.plan(self);completed=True
+            if (hold is not None and hold.validation_required
+                    and not self._sensor_resume_validation
+                    and self._validation_pending_stamp_ns is None):
+                # Outputs from this completing validation cycle were still
+                # clamped/dropped.  The next full plan is the first one that
+                # may publish motion, excluding an old in-flight result.
+                hold.finish_validation()
+            if (tracking_hold is not None
+                    and tracking_hold.validation_required
+                    and planner.state!='BLOCKED'
+                    and not self._sensor_resume_validation
+                    and self._validation_pending_stamp_ns is None):
+                matched=self.sensor_guard.matched
+                source=self.traffic.get('source_stamp_ns')
+                session=self.traffic.get('tracker_session_id')
+                if (self.traffic.get('ready') is True and matched is not None
+                        and matched[0].get('source_stamp_ns')==source
+                        and not self.sensor_reason(self.get_clock().now().nanoseconds)):
+                    tracking_hold.finish_validation(source,session)
+            return result
         except PlanningTransactionDeferred as deferred:
             self._d_waiting_for_validation_source=True
             self._d_normal_transaction=False
@@ -154,7 +424,10 @@ class DynamicPlanningNode(Static20PlanningNode):
         if (not getattr(self,'_d_cancel_queued_original',False)
                 or not getattr(self,'_d_normal_transaction',False)
                 or getattr(self,'_d_transaction_path_published',False)
-                or reason not in ('SENSOR_SOURCE_STALE','SENSOR_STATUS_STALE')
+                # 원래 가드는 source age보다 frame_received_ns를 먼저 검사한다.
+                # 같은 낡은 계산에서 INPUT_TIMEOUT이 먼저 나와도, 실제 연속
+                # 원본이 큐에 있을 때만 계산을 폐기한다. 새 허가는 발행하지 않는다.
+                or reason not in ('SENSOR_SOURCE_STALE','SENSOR_STATUS_STALE','SENSOR_INPUT_TIMEOUT')
                 or planner is None or planner.state!='NORMAL' or getattr(planner,'dynamic',None) is not None):
             return reason
         sub=self.sensor_status_sub
@@ -190,11 +463,104 @@ class DynamicPlanningNode(Static20PlanningNode):
             envelope=json.loads(decode_snapshot(msg.data,expected=getattr(self,'d_snapshot_wire_format','json')));original,tracks=split_frame(envelope)
         except (ValueError,TypeError,KeyError):
             self.traffic={};self.stop_for_sensor('D_FRAME_TRACK_SNAPSHOT_INVALID');return
-        self._coherent_snapshot=tracks or {};self.traffic=self._coherent_snapshot
+        flag=None;flag_error=None
+        if tracks is not None:
+            try:flag=validate_identity_flag(tracks,original['status']['source_stamp_ns'],original['status'])
+            except (ValueError,TypeError,KeyError) as error:flag_error=error
+        # Install the output gate under its lock before the original sensor
+        # callback, wakeup, planner or health path can observe this source.
+        if flag_error is not None:
+            self._activate_identity_hold(None,'D_IDENTITY_FLAG_INVALID',tracks,
+                force_terminal=True)
+        elif flag is not None:
+            self._activate_identity_hold(flag,'D_IDENTITY_AMBIGUOUS_HOLD',tracks)
+        status=original.get('status',{})
+        producer_fault=None
+        if tracks is None and status.get('state') not in (None,'READY_EMPTY','READY_OBSTACLES'):
+            # The tracking producer forwards the ORIGINAL perception fault even
+            # when its transient-history guard still has an older usable pair.
+            # Convert only its control permission into the existing outer HOLD;
+            # source/status clocks below remain the untouched original frame.
+            producer_fault=dict(
+                source_stamp_ns=status.get('source_stamp_ns'),
+                tracker_session_id='perception:'+str(status.get('session_id','')),
+                published_ns=status.get('published_ns'),ready=False,
+                reason='D_PERCEPTION_'+str(status.get('state')),
+                original_sensor_state=status.get('state'),
+                original_sensor_session_id=status.get('session_id'))
+        previous_snapshot=getattr(self,'_coherent_snapshot',{})
+        previous_session=(previous_snapshot.get('tracker_session_id')
+            if isinstance(previous_snapshot,dict) and
+            previous_snapshot.get('ready') is True else None)
+        next_session=(tracks.get('tracker_session_id')
+            if isinstance(tracks,dict) and tracks.get('ready') is True else None)
+        tracking_gate=getattr(self,'_d_tracking_hold',None)
+        tracking_permission_open=False
+        if tracking_gate is not None:
+            with tracking_gate.lock:
+                tracking_permission_open=not tracking_gate.publication_blocked
+        tracker_session_changed=bool(
+            tracking_permission_open
+            and isinstance(previous_session,str) and previous_session
+            and isinstance(next_session,str) and next_session
+            and previous_session!=next_session)
+        self._coherent_snapshot=tracks or producer_fault or {};self.traffic=self._coherent_snapshot
+        if tracks is not None:
+            hold_zero=getattr(self,'_publish_tracking_hold_zero',None)
+            if hold_zero is not None:
+                if tracker_session_changed:
+                    # A ready result from a new tracker process cannot inherit
+                    # the previous process' positive motion permission.  Close
+                    # the outer gate before admitting this raw frame, then let
+                    # a strictly newer same-session atomic frame start the
+                    # existing full-plan validation cycle.
+                    hold_zero(dict(tracks,ready=False,
+                        reason='D_TRACKER_SESSION_CHANGED'),
+                        'atomic_session_change')
+                else:hold_zero(tracks,'atomic')
+        elif producer_fault is not None:
+            hold_zero=getattr(self,'_publish_tracking_hold_zero',None)
+            if hold_zero is not None:hold_zero(producer_fault,'perception')
         PlanningNode.sensor_frame_callback(self,String(data=json.dumps(original,separators=(',',':'))))
         guard=getattr(self,'sensor_guard',None)
-        if tracks is None and original.get('status',{}).get('state','').startswith('READY') and (guard is None or not guard.reason(self.get_clock().now().nanoseconds)):
+        now=(self.get_clock().now().nanoseconds if guard is not None else None)
+        if (tracks is not None and tracks.get('ready') is True
+                and guard is not None and guard.matched is not None
+                and guard.matched[0].get('source_stamp_ns')==tracks.get('source_stamp_ns')
+                and not guard.reason(now)):
+            begin=getattr(self,'_begin_tracking_hold_validation',None)
+            if begin is not None:begin(tracks)
+            tracking_hold=getattr(self,'_d_tracking_hold',None)
+            candidate=(tracking_hold.validation_source_ns
+                if tracking_hold is not None else None)
+            track_source=tracks.get('source_stamp_ns')
+            superseded_validation=(tracking_hold is not None
+                and tracking_hold.validation_required and candidate is not None
+                and (type(track_source)is not int or track_source<candidate
+                     or tracks.get('tracker_session_id')!=
+                        tracking_hold.validation_session))
+            if (tracking_hold is not None
+                    and (tracking_hold.active or superseded_validation)):
+                # This exact raw frame may legitimately advance freshness, but
+                # a ready result below a newer unready-health watermark cannot
+                # advance ENTRY/HOLD/RETURN or restore motion permission.
+                self.traffic=dict(self.traffic,ready=False,
+                    reason=('D_TRACKING_READY_BELOW_VALIDATION_WATERMARK'
+                        if superseded_validation else
+                        'D_TRACKING_READY_BELOW_HOLD_WATERMARK'))
+        if tracks is None and original.get('status',{}).get('state','').startswith('READY') and (guard is None or not guard.reason(now)):
             self.stop_for_sensor('D_FRAME_TRACK_SNAPSHOT_MISSING')
+        elif tracks is not None and flag is None and flag_error is None:
+            advance=getattr(self,'_advance_identity_recovery',None)
+            if advance is not None:advance(tracks)
+        wakeup=getattr(self,'_d_source_wakeup',None)
+        if (wakeup is not None and getattr(self,'_d_waiting_for_validation_source',False)
+                and tracks is not None and tracks.get('ready') is True
+                and guard is not None and guard.matched is not None
+                and not guard.reason(self.get_clock().now().nanoseconds)):
+            source=guard.matched[0]['source_stamp_ns']
+            if wakeup.notify(source) and self._d_timing_trace is not None:
+                self._d_timing_trace.mark('source_ready_wakeup_requested',message_source_ns=source)
     def tracks(self,msg):
         with self._d_input_lock:
             try:
@@ -202,9 +568,38 @@ class DynamicPlanningNode(Static20PlanningNode):
                 if value.get('implementation_sha256')!=implementation_sha256():raise ValueError('D tracking implementation mismatch')
                 if value.get('published_ns',0)<=self._d_health_ns:return
                 self._d_health_ns=value['published_ns'];matched=self.sensor_guard.matched
-                if matched is not None and health_matches_snapshot(matched[0],self._coherent_snapshot,value):self.traffic=self._coherent_snapshot
+                identity_related=(FLAG_KEY in self._coherent_snapshot or FLAG_KEY in value)
+                same_atomic_source=(value.get('source_stamp_ns')==
+                    self._coherent_snapshot.get('source_stamp_ns') and matched is not None
+                    and matched[0].get('source_stamp_ns')==value.get('source_stamp_ns'))
+                # DDS does not order health and atomic topics against each
+                # other.  A health row for a newer source waits for its atomic
+                # snapshot; only a same-source disagreement is corruption.
+                if (same_atomic_source and identity_related
+                        and not health_identity_matches(self._coherent_snapshot,value)):
+                    self._activate_identity_hold(None,'D_IDENTITY_HEALTH_MISMATCH',
+                        self._coherent_snapshot,force_terminal=True)
+                tracking_hold=getattr(self,'_d_tracking_hold',None)
+                health_source=value.get('source_stamp_ns')
+                coherent_source=self._coherent_snapshot.get('source_stamp_ns')
+                same_session=(value.get('tracker_session_id')==
+                    self._coherent_snapshot.get('tracker_session_id'))
+                older_health=(not value.get('ready') and same_session
+                    and type(health_source)is int and type(coherent_source)is int
+                    and health_source<coherent_source)
+                if older_health:
+                    if tracking_hold is not None:
+                        tracking_hold.note_stale_health(health_source)
+                    return
+                if (matched is not None
+                        and health_matches_snapshot(matched[0],self._coherent_snapshot,value)
+                        and not (tracking_hold is not None
+                                 and tracking_hold.publication_blocked)):
+                    self.traffic=self._coherent_snapshot
                 elif not value.get('ready'):
                     self.traffic=dict(self.traffic,ready=False,reason=value.get('reason','D_TRACKING_HEALTH_UNAVAILABLE'))
+                    hold_zero=getattr(self,'_publish_tracking_hold_zero',None)
+                    if hold_zero is not None:hold_zero(value,'health')
             except (ValueError,TypeError):self.traffic={}
     def rear_scene(self,msg):
         with self._d_input_lock:
@@ -229,13 +624,14 @@ class DynamicPlanningNode(Static20PlanningNode):
         return value
     def runtime(self):
         memory_backend=type(self.avoidance_planner.normal_guard.occupancy.static).__name__
+        prediction_basis=self.get_parameter('phase_d_prediction_time_basis').value
         bounds_backend='ORIGINAL_ENVELOPE_BOUNDS'
         if self.get_parameter('phase_d_cached_observation_properties').value:
             from .geometry_bounds import BASIS
             bounds_backend=BASIS
         coverage=self.coverage();rear={k:v for k,v in coverage.items() if k not in ('rear_sensors','auxiliary_groups')}
         rear['sensors']=[{k:v for k,v in row.items() if k!='ray'}|dict(source_ns=row['ray'].source_ns) for row in coverage['rear_sensors']];rear['current_rear_footprints']=len(coverage['auxiliary_groups'])
-        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),active_minimum_source_slack_sec=getattr(self,'_d_active_minimum_source_slack_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,timing_trace_file=self._d_timing_trace.path if self._d_timing_trace is not None else '',timing_trace_error=self._d_timing_trace.error if self._d_timing_trace is not None else None,observation_memory_backend=memory_backend,observation_bounds_backend=bounds_backend,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,actor_api_used=False))))
+        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_ready_wakeup=self._d_source_wakeup.snapshot() if self._d_source_wakeup is not None else None,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),active_minimum_source_slack_sec=getattr(self,'_d_active_minimum_source_slack_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),identity_hold=self._d_identity_hold.snapshot(),tracking_hold=self._d_tracking_hold.snapshot(),kinematic_time_hold=self.avoidance_planner.time_uncertainty_hold_snapshot(),bounded_past_pose=self._d_bounded_past_pose_contract,follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,timing_trace_file=self._d_timing_trace.path if self._d_timing_trace is not None else '',timing_trace_error=self._d_timing_trace.error if self._d_timing_trace is not None else None,observation_memory_backend=memory_backend,observation_bounds_backend=bounds_backend,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,prediction_time_basis=prediction_basis,actor_api_used=False))))
 
 def main(args=None):
     import faulthandler,signal

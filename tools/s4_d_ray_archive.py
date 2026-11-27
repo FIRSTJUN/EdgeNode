@@ -9,10 +9,11 @@ import hashlib,json,os,shutil,signal,struct,time
 from pathlib import Path
 
 class RayArchive:
-    def __init__(self,directory,compact=False):
+    def __init__(self,directory,compact=False,require_authoritative_raw=False):
         self.directory=directory;directory.mkdir(exist_ok=False)
         self.compact=compact;self.records={'files':[],'raw_cloud_cdr_files':[],'main_raw_cloud_cdr_files':[]}
-        self.seen=set();self.errors=[];self.oldest_mtime=time.time()-.6
+        self.require_authoritative_raw=require_authoritative_raw;self.seen=set();self.errors=[];self.oldest_mtime=time.time()-.6
+        self._last_status_counts=None;self._last_status_time=0.
     def save(self,source,destination,group):
         if self.compact:
             from s4_d_cas_evidence import put
@@ -28,6 +29,11 @@ class RayArchive:
             destination.parent.mkdir(parents=True,exist_ok=True)
             try:os.link(source,destination)
             except OSError:shutil.copyfile(source,destination)
+            if self.require_authoritative_raw and group!='files':
+                from edgenode_dynamic_overtake.raw_cloud_transport import source_stamp
+                data=destination.read_bytes();stamp=source_stamp(data)
+                self.records[group].append(dict(path=str(destination.relative_to(self.directory)),
+                    source_ns=stamp,sha256=hashlib.sha256(data).hexdigest(),bytes=len(data)))
     def capture(self):
         for source in Path('/tmp/edgenode_d_ray_frames').glob('*/*.bin'):
             key=(source.parent.name,source.name)
@@ -60,6 +66,14 @@ class RayArchive:
                 self.save(source,destination,'main_raw_cloud_cdr_files')
             except FileNotFoundError:continue
             self.seen.add(key)
+        if self.require_authoritative_raw:
+            counts=tuple(len(self.records[name])for name in ('raw_cloud_cdr_files','main_raw_cloud_cdr_files'))
+            now=time.time()
+            if counts!=self._last_status_counts or now-self._last_status_time>=.2:
+                from s4_d_authoritative_raw import write_live_status
+                write_live_status(self.directory,self.records,self.errors,time.time_ns(),
+                    'native_cas'if self.compact else'exact_files')
+                self._last_status_counts=counts;self._last_status_time=now
     def finalize(self):
         self.capture();rows=[]
         if self.compact:
@@ -68,6 +82,8 @@ class RayArchive:
                 for record in records:get(self.directory,record)
             value=dict(self.records,storage_format=FORMAT,scope='NEW_RECORDING_EXACT_SOURCE_BYTES_ALL_LOGICAL_PATHS_TIMES_SHA_PRESERVED',errors=self.errors,restore_command=f'python3 /workspace/tools/s4_d_cas_evidence.py {self.directory} --output NEW_EMPTY_DIRECTORY')
             with (self.directory/'manifest.json').open('x')as stream:json.dump(value,stream,indent=2);stream.flush();os.fsync(stream.fileno())
+            if self.require_authoritative_raw and (self.errors or not self.records['raw_cloud_cdr_files'] or not self.records['main_raw_cloud_cdr_files']):
+                raise RuntimeError('Required authoritative original CDR streams were not preserved')
             return len(self.records['files'])
         for filename in sorted(self.directory.glob('*/*.bin')):
             data=filename.read_bytes();magic,source_ns=struct.unpack_from('<8sQ',data)
@@ -85,8 +101,8 @@ class RayArchive:
 
 def main():
     import argparse
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('output',type=Path);parser.add_argument('--compact',action='store_true');a=parser.parse_args()
-    observer=RayArchive(a.output,a.compact);running=True
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('output',type=Path);parser.add_argument('--compact',action='store_true');parser.add_argument('--require-authoritative-raw',action='store_true');a=parser.parse_args()
+    observer=RayArchive(a.output,a.compact,a.require_authoritative_raw);running=True
     def stop(*args):
         nonlocal running
         running=False

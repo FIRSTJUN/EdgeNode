@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "phase": "D",
+  "status": "PAUSED_INCOMPLETE",
+  "checkpoint_is_phase_completion": false,
+  "branch": "s4-finish",
+  "base_head": "ca5e06742c4b348b13fe4361dd4fae3b3dc4e4b3",
+  "implementation_sha256": "eeea1607312b6fdbc4c59ac71239995a6b8709e2f010687d4f83e94425e32d6d",
+  "regression": {
+    "tests": 1784,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "local_receipt": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/selected-regressions-runtime-load-r3.json",
+    "local_pin": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/selected-regressions-runtime-load-r3-pin.json"
+  },
+  "build": {
+    "exit_code": 0,
+    "packages_finished": 3,
+    "packages": [
+      "edgenode_planning",
+      "edgenode_dynamic_overtake",
+      "edgenode_bringup"
+    ],
+    "local_receipt": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/build-runtime-load-r3.json",
+    "local_pin": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/build-runtime-load-r3-pin.json"
+  },
+  "safety_contract": {
+    "kinematic_time_limit_s": 0.15,
+    "r31_production_applied": false,
+    "safety_thresholds_relaxed": false,
+    "sensor_configuration_changed": false,
+    "completed_A_B_C_changed": false
+  },
+  "latest_case2": {
+    "result": "FAILED_SAFE_STOP",
+    "states": ["NORMAL", "AVOID_ENTRY", "AVOID_HOLD", "BLOCKED"],
+    "reason": "D_KINEMATIC_TIME_UNPROVEN_DURING_MANEUVER",
+    "unexpected_empty_path": "intentional fail-closed output in the old build",
+    "control_path_frozen": false,
+    "recorder_cpu_contention_excluded": true
+  },
+  "r7_change": {
+    "uncertain_motion_permission_granted": false,
+    "committed_path_preserved_at_zero_speed": true,
+    "newer_valid_sources_required": 3,
+    "same_tracker_session_required": true,
+    "full_planning_revalidation_required": true
+  },
+  "current_external_blocker": {
+    "host_wifi_ipv4": "192.168.0.51",
+    "simulator_pid": 3453932,
+    "simulator_start_utc": "2026-11-27T15:42:27.480000+00:00",
+    "stale_simulator_socket": "192.168.0.149:53312",
+    "dds_listeners": ["0.0.0.0:7400", "0.0.0.0:7410", "0.0.0.0:7411"],
+    "dds_socket_drops": 0,
+    "required_action": "Recreate the user-owned Simulator ROS2 connection after the Wi-Fi move; do not alter sensor settings."
+  },
+  "shutdown": {
+    "owned_stack_stopped": true,
+    "control_publishers": 0,
+    "recorders_running": 0,
+    "enable_drive": false,
+    "actual_gear": "GEAR_MODE_P",
+    "actual_brake": 0.65,
+    "actual_speed_mps_below": 0.00001,
+    "user_morai_signalled": false,
+    "user_host_terminal_signalled": false,
+    "local_stop_receipt": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/d100-runtime-load-r7-final-safe-stop.json"
+  },
+  "resume_state": "local_data/s4_d_fixed_sensor_20261120/RESUME_STATE.json",
+  "free_bytes": 123681992704,
+  "E_started": false,
+  "F_started": false,
+  "created_utc": "2026-11-27T18:06:44Z"
+}

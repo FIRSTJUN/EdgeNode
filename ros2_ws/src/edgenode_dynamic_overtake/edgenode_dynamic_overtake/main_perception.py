@@ -20,7 +20,8 @@ class MainPerceptionNode(LidarObstacleNode):
         self.lidar_sub=self.create_subscription(String,'/dynamic_overtake/paired_main_raw_cloud',self.reference,1)
     def reference(self,msg):self.lidar_callback(read_main_cloud(json.loads(msg.data)))
     def runtime(self):
-        self.runtime_pub.publish(String(data=json.dumps(dict(implementation_sha256=implementation_sha256(),source_ingress=self.get_parameter('d_source_ingress').value,detector='ORIGINAL_UNCHANGED',all_original_message_fields_preserved=True))))
+        pose_history=getattr(self,'_d_bounded_pose_history',None)
+        self.runtime_pub.publish(String(data=json.dumps(dict(implementation_sha256=implementation_sha256(),source_ingress=self.get_parameter('d_source_ingress').value,detector='ORIGINAL_UNCHANGED',all_original_message_fields_preserved=True,d_bounded_past_pose=pose_history.snapshot()if pose_history is not None else dict(enabled=False)))))
 
 def main(args=None):
     rclpy.init(args=args);node=MainPerceptionNode();executor=MultiThreadedExecutor(num_threads=2)

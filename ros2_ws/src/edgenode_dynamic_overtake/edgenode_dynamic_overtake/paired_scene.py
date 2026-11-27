@@ -5,6 +5,7 @@ The standard sensor guard still admits the original frame; track metadata
 cannot renew its receipt, producer or source timestamp.
 """
 from .provenance import implementation_sha256
+from .identity_hold import health_identity_matches,validate_identity_flag
 
 def pair_frame(frame,tracks):
     if frame is None:return None
@@ -12,6 +13,7 @@ def pair_frame(frame,tracks):
         raise ValueError('D_FRAME_TRACK_SOURCE_MISMATCH')
     if tracks.get('implementation_sha256')!=implementation_sha256():
         raise ValueError('D_FRAME_TRACK_IMPLEMENTATION_MISMATCH')
+    validate_identity_flag(tracks,frame['status']['source_stamp_ns'],frame['status'])
     original={k:v for k,v in frame.items() if k not in ('d_roof_source_frame','d_rear_source_frame')}
     return dict(original,d_tracking_snapshot=tracks)
 
@@ -50,4 +52,5 @@ def tracks_match_original_status(status,tracks):
 def health_matches_snapshot(status,snapshot,health):
     return bool(health.get('ready') is True and health.get('source_stamp_ns')==snapshot.get('source_stamp_ns')==status.get('source_stamp_ns')
         and health.get('tracker_session_id')==snapshot.get('tracker_session_id')
-        and health.get('main_observation_digest')==status.get('obstacle_digest'))
+        and health.get('main_observation_digest')==status.get('obstacle_digest')
+        and health_identity_matches(snapshot,health))

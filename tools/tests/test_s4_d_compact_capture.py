@@ -14,7 +14,7 @@ import s4_d_cas_evidence as cas
 import s4_d_failed_archive_cas as repack
 import s4_d_closed_ray_preservation as old
 from s4_zstd_stream import decode
-from s4_native_bag import recorder_environment
+from s4_native_bag import recorder_environment,preserved_original
 
 
 def test_new_source_cas_deduplicates_only_identical_complete_bytes_and_restores(tmp_path):
@@ -82,3 +82,17 @@ def test_native_removal_hook_requires_original_complete_byte_match_only_in_owned
     assert remove(bad)=='-1'and bad.read_bytes()==b'original remains'
     rows=[json.loads(line)for line in journal.read_text().splitlines()]
     assert [row['success']for row in rows]==[True,False]
+
+
+def test_rejected_native_archive_keeps_auditable_original_with_exact_journal(tmp_path):
+    root=tmp_path/'bag';root.mkdir();original=root/'bag_0.db3'
+    data=b'unchanged original SQLite bytes';original.write_bytes(data)
+    archive=root/'bag_0.db3.zstd';archive.write_bytes(b'failed archive remains')
+    row=dict(archive=archive.name,source_bytes=len(data),source_sha256=hashlib.sha256(data).hexdigest(),success=False)
+    journal=tmp_path/'native-sqlite-byte-verification.jsonl';journal.write_text(json.dumps(row)+'\n')
+    assert preserved_original(root,archive.name)==original.resolve()
+    assert archive.read_bytes()==b'failed archive remains'
+    original.write_bytes(data+b'changed')
+    with pytest.raises(ValueError,match='full-byte mismatch'):preserved_original(root,archive.name)
+    assert preserved_original(root,'missing.db3.zstd') is None
+    with pytest.raises(ValueError,match='path'):preserved_original(root,'../bag_0.db3.zstd')

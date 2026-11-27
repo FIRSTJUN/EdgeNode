@@ -81,6 +81,62 @@ def test_actual_adapter_discards_expired_result_before_queued_message_is_admitte
     assert value._d_pending_original is message and handle.takes==1 and received==[]
 
 
+def test_real_guard_input_timeout_precedes_source_stale_at_recorded_r6_boundary(monkeypatch):
+    from edgenode_planning.sensor_readiness import SensorReadiness,footprint_digest
+    now=1795372172679220478;source=1795372172025000000
+    receipt=now-262761566;steady=[receipt]
+    guard=SensorReadiness(steady_time_ns=lambda:steady[0])
+    def status(stamp,seq,received,published):
+        return dict(schema_version=1,clock='ros',session_id='a'*32,
+                    status_seq=seq,frame_seq=seq,fault_seq=0,state='READY_EMPTY',
+                    source_stamp_ns=stamp,frame_received_ns=received,published_ns=published,
+                    cluster_count=0,obstacle_digest=footprint_digest('map',stamp,[]))
+    original=status(source,1,now-619975912,now-528324453)
+    assert not guard.frame(json.dumps(dict(schema_version=1,frame_id='map',status=original,points=[])),receipt)
+    steady[0]=now
+    assert guard.reason(now)=='SENSOR_INPUT_TIMEOUT'
+    assert now-source>600_000_000 and now-receipt<600_000_000
+    newer=1795372172293000000
+    content=dict(schema_version=1,frame_id='map',points=[],
+                 status=status(newer,2,newer+30_000_000,1795372172563640811),
+                 d_tracking_snapshot=dict(ready=True,source_stamp_ns=newer,implementation_sha256='fp'))
+    message=String(data=json.dumps(content));handle=Handle(message);received=[]
+    value=SimpleNamespace(_d_cancel_queued_original=True,_d_normal_transaction=True,
+        _d_transaction_path_published=False,_d_pending_original=None,
+        avoidance_planner=SimpleNamespace(state='NORMAL',dynamic=None),
+        sensor_status_sub=SimpleNamespace(handle=handle,msg_type=String,raw=False),
+        sensor_guard=guard,d_snapshot_wire_format='json',sensor_frame_callback=received.append,
+        stop_for_sensor=received.append)
+    monkeypatch.setattr('edgenode_dynamic_overtake.node.implementation_sha256',lambda:'fp')
+    with pytest.raises(PlanningTransactionDeferred,match='D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL'):
+        DynamicPlanningNode.sensor_reason(value,now)
+    assert value._d_pending_original is message and received==[] and handle.takes==1
+    # 취소만 했으므로 이전 가드의 age·프레임은 그대로다. 새 허가가 아니다.
+    assert guard.reason(now)=='SENSOR_INPUT_TIMEOUT' and guard.matched[0]['source_stamp_ns']==source
+
+
+@pytest.mark.parametrize('fault',['SENSOR_INPUT_TIMEOUT','SENSOR_STATUS_TIMEOUT','OBSTACLE_FRAME_TIMEOUT','INPUT_TIMEOUT'])
+def test_input_timeout_without_queued_original_and_other_faults_keep_stop(monkeypatch,fault):
+    value,handle,received=owner(monkeypatch,None)
+    monkeypatch.setattr(PlanningNode,'sensor_reason',lambda self,now:fault)
+    assert DynamicPlanningNode.sensor_reason(value,NOW)==fault
+    assert value._d_pending_original is None and received==[]
+
+
+@pytest.mark.parametrize('case',['fault','gap','old','active','published'])
+def test_input_timeout_never_cancels_for_fault_gap_stale_or_committed_work(monkeypatch,case):
+    content=frame()
+    if case=='fault':content['status']['state']='INPUT_TIMEOUT'
+    if case=='gap':content['status']['source_stamp_ns']=9_900_000_000
+    if case=='old':content['status']['source_stamp_ns']=9_490_000_000
+    value,handle,received=owner(monkeypatch,String(data=json.dumps(content)))
+    monkeypatch.setattr(PlanningNode,'sensor_reason',lambda self,now:'SENSOR_INPUT_TIMEOUT')
+    if case=='active':value.avoidance_planner.dynamic=object()
+    if case=='published':value._d_transaction_path_published=True
+    assert DynamicPlanningNode.sensor_reason(value,NOW)=='SENSOR_INPUT_TIMEOUT'
+    assert value._d_pending_original is None
+
+
 @pytest.mark.parametrize('case',['disabled','active','published','blocked'])
 def test_committed_published_or_default_work_keeps_original_stop_without_taking_frame(monkeypatch,case):
     value,handle,received=owner(monkeypatch,String(data=json.dumps(frame())))

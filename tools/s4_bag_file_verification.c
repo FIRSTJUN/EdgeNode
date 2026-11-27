@@ -51,7 +51,7 @@ static int decoded_hash(const char *path,uint64_t bound,char hex[65],uint64_t *s
             if(ZSTD_isError(remaining)){ok=0;break;}
             *size+=out.pos;
             if(*size>bound || EVP_DigestUpdate(ctx,output,out.pos)!=1){ok=0;break;}
-            if(in.pos==in.size && out.pos<out.size)break;
+            if(in.pos==in.size && (remaining==0 || out.pos<out.size))break;
             if(in.pos==before && out.pos==0){ok=0;break;}
         }
     }

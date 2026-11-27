@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>edgenode_d_capture_zstd</name><version>0.1.0</version>
+  <description>D recorder only: always finalize every independent zstd file frame.</description>
+  <maintainer email="dev@example.invalid">dev</maintainer><license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>pluginlib</depend><depend>rosbag2_compression</depend><depend>rosbag2_compression_zstd</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

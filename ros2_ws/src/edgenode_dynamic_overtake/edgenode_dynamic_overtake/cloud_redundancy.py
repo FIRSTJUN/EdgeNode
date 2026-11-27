@@ -9,7 +9,11 @@ from std_msgs.msg import String
 
 class OriginalSourceLedger:
     def __init__(self):
-        self.sources=OrderedDict();self.latest=0;self.duplicates=0;self.accepted={'primary':0,'fallback':0};self.integrity_fault=False
+        self.sources=OrderedDict();self.accepted_roles={};self.latest=0;self.duplicates=0;self.accepted={'primary':0,'fallback':0};self.integrity_fault=False
+    def matches_accepted_primary(self,reference):
+        source=reference['source_ns'];identity=(reference['bytes'],reference['sha256'])
+        return (self.accepted_roles.get(source)=='primary'
+                and self.sources.get(source)==identity)
     def admit(self,reference,now,role):
         if self.integrity_fault:return False
         source=reference['source_ns'];identity=(reference['bytes'],reference['sha256'])
@@ -20,9 +24,11 @@ class OriginalSourceLedger:
                 self.integrity_fault=True;raise ValueError('Same original cloud source has different bytes')
             self.duplicates+=1;return False
         self.sources[source]=identity
-        while len(self.sources)>64:self.sources.popitem(last=False)
+        while len(self.sources)>64:
+            expired,_=self.sources.popitem(last=False)
+            self.accepted_roles.pop(expired,None)
         if source<=self.latest:return False
-        self.latest=source;self.accepted[role]+=1;return True
+        self.latest=source;self.accepted[role]+=1;self.accepted_roles[source]=role;return True
 
 def verified_original_reference(reference):
     from .raw_cloud_transport import ROOT,source_stamp

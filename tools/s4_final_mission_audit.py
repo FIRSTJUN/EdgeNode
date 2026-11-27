@@ -41,6 +41,38 @@ def unexpected_empty_stamps(events,zero_targets,window_ns=20_000_000):
     return unexpected
 
 
+def recorded_goal_stop_ready(*,goal,fsm,drive_status,target_speed,control,sensor,
+                             speed_kmh,position_error_m,heading_error_rad):
+    """Validate one recorded Ego frame against the production terminal contract.
+
+    Goal phase and path FSM are separate production topics.  A completed goal
+    can intentionally leave the path FSM at WAIT_FOR_LOCAL_PATH/NOT_READY after
+    the terminal local path is removed.  Require the explicit goal state plus
+    every recorded physical/control/sensor gate; never infer arrival from the
+    path FSM alone.
+    """
+    values=(speed_kmh,position_error_m,heading_error_rad,target_speed,
+            control.get('accel'),control.get('brake'))
+    return bool(
+        all(type(value) in (int,float) and math.isfinite(value) for value in values)
+        and goal.get('phase')=='GOAL_REACHED'
+        and goal.get('reached') is True
+        and (fsm,drive_status) in (
+            ('WAIT_FOR_LOCAL_PATH','NOT_READY'),
+            ('GOAL_REACHED','NOT_READY'),
+            ('GOAL_REACHED','ACTIVE'),
+        )
+        and 0.<=speed_kmh<=.15
+        and 0.<=position_error_m<=.8
+        and 0.<=heading_error_rad<=math.radians(8.)
+        and target_speed==0.
+        and control.get('accel')==0.
+        and control.get('brake',0.)>=.6
+        and sensor.get('ready') is True
+        and not sensor.get('latched_reason')
+    )
+
+
 def audit(directory,resources=None,*,road_override=None,audit_tag='v5'):
     output=directory/('final-mission-audit-'+audit_tag+'.json')
     if output.exists():raise ValueError('audit output already exists: '+str(output))
@@ -90,7 +122,8 @@ def audit(directory,resources=None,*,road_override=None,audit_tag='v5'):
     goal_xy=final_path[-1][:2];q=next(p for p in reversed(final_path[:-1]) if math.dist(p[:2],goal_xy)>1e-6)
     goal_yaw=math.atan2(goal_xy[1]-q[1],goal_xy[0]-q[0]);goal_actual=[]
     road_unknown=Counter();raw_contacts=Counter();contact_rows=defaultdict(list)
-    collisions=holds=empty_paths=0;fsm='';debug={};sensor_age=[];planning_ms=[];goals=[];hold_events={}
+    collisions=holds=empty_paths=0;fsm='';drive_status='';debug={};sensor_age=[];planning_ms=[];goals=[];hold_events={}
+    goal={};target_speed=None;control={};sensor_state={}
     empty_events=[];zero_targets=[]
     armed_end=summary.get('supervisor_stop_requested_ros_ns',end)
     unproven_rows=[]
@@ -108,14 +141,16 @@ def audit(directory,resources=None,*,road_override=None,audit_tag='v5'):
     if summary.get('obstacle_state',{}).get('bounding_box'):boxes.append(summary['obstacle_state']['bounding_box'])
     topics=('/ego_vehicle_status','/localization/grid_convergence_deg','/collision_data',
         '/planning/s4_sensor_state','/planning/goal_state','/planning/current_link',
-        '/planning/fsm_state','/planning/local_path','/planning/avoidance_debug',
+        '/planning/fsm_state','/planning/drive_status','/planning/local_path','/planning/avoidance_debug',
         '/planning/diagnostics','/planning/target_speed','/control/path_error','/ctrl_cmd')
     for name,ns,msg in messages(directory,topics,start,end):
         if name=='/localization/grid_convergence_deg':convergence=msg.data;continue
         if name=='/collision_data':collisions+=bool(msg.collision_object);continue
         if name=='/planning/fsm_state':fsm=msg.data;continue
+        if name=='/planning/drive_status':drive_status=msg.data;continue
         if name=='/planning/current_link':link=msg.data;continue
         if name=='/planning/target_speed':
+            target_speed=msg.data
             if msg.data==0.:zero_targets.append(ns)
             continue
         if name=='/planning/avoidance_debug':
@@ -127,7 +162,7 @@ def audit(directory,resources=None,*,road_override=None,audit_tag='v5'):
                     debug.get('state') not in ('VALIDATING','SENSOR_HOLD','BLOCKED')))
             continue
         if name=='/planning/s4_sensor_state':
-            value=json.loads(msg.data);age=value.get('matched_source_age_sec')
+            value=json.loads(msg.data);sensor_state=value;age=value.get('matched_source_age_sec')
             if age is not None:sensor_age.append(age)
             event=value.get('last_hold_event')
             if event and start<=event['ros_ns']<=armed_end:hold_events[event['ros_ns']]=event
@@ -136,17 +171,27 @@ def audit(directory,resources=None,*,road_override=None,audit_tag='v5'):
             value=json.loads(msg.data)
             if value.get('planning_elapsed_ms') is not None:planning_ms.append(value['planning_elapsed_ms'])
             continue
-        if name=='/planning/goal_state':goals.append(json.loads(msg.data));continue
+        if name=='/planning/goal_state':goal=json.loads(msg.data);goals.append(goal);continue
         if name=='/control/path_error':max_error=max(max_error,abs(msg.data));continue
-        if name=='/ctrl_cmd':max_steer=max(max_steer,abs(msg.front_steer));continue
+        if name=='/ctrl_cmd':
+            max_steer=max(max_steer,abs(msg.front_steer))
+            control=dict(accel=msg.accel,brake=msg.brake,steer=msg.front_steer)
+            continue
         if convergence is None:continue
         if body is None:body=measured_body_for_audit(summary,convergence)
         if body is None:raise ValueError('recorded collider geometry unavailable')
         speed=math.hypot(msg.velocity.x,msg.velocity.y,msg.velocity.z)*3.6;max_speed=max(max_speed,speed)
         pose=(msg.position.x,msg.position.y,math.radians(msg.heading+convergence))
-        if fsm=='GOAL_REACHED':
-            goal_actual.append(dict(ns=ns,speed_kmh=speed,position_error_m=math.dist(pose[:2],goal_xy),
-                heading_error_rad=abs(math.atan2(math.sin(pose[2]-goal_yaw),math.cos(pose[2]-goal_yaw)))))
+        goal_position_error=math.dist(pose[:2],goal_xy)
+        goal_heading_error=abs(math.atan2(math.sin(pose[2]-goal_yaw),math.cos(pose[2]-goal_yaw)))
+        if recorded_goal_stop_ready(goal=goal,fsm=fsm,drive_status=drive_status,
+                target_speed=target_speed,control=control,sensor=sensor_state,
+                speed_kmh=speed,position_error_m=goal_position_error,
+                heading_error_rad=goal_heading_error):
+            goal_actual.append(dict(ns=ns,speed_kmh=speed,
+                position_error_m=goal_position_error,heading_error_rad=goal_heading_error,
+                goal_phase=goal.get('phase'),fsm=fsm,drive_status=drive_status,
+                target_speed=target_speed,control=control,sensor_ready=sensor_state.get('ready')))
         actual.append(pose);speeds.append(speed);polygon=swept_body(body,previous or pose,pose);previous=pose;checked+=1
         shape=Polygon(polygon)
         x0,y0,x1,y1=shape.bounds;indices=set()
@@ -212,7 +257,9 @@ def audit(directory,resources=None,*,road_override=None,audit_tag='v5'):
             hold_s=(goal_actual[-1]['ns']-goal_actual[0]['ns'])/1e9 if goal_actual else 0.,
             max_speed_kmh=max((s['speed_kmh'] for s in goal_actual),default=None),
             max_position_error_m=max((s['position_error_m'] for s in goal_actual),default=None),
-            max_heading_error_rad=max((s['heading_error_rad'] for s in goal_actual),default=None)),
+            max_heading_error_rad=max((s['heading_error_rad'] for s in goal_actual),default=None),
+            contract=('RECORDED_GOAL_STATE_AND_ALLOWED_PATH_FSM_DRIVE_PAIR_PLUS_'
+                'ACTUAL_EGO_GEOMETRY_SPEED_ZERO_TARGET_BRAKE_AND_READY_SENSOR')),
         runtime_fingerprint=summary.get('runtime_implementation_sha256'))
     output.write_text(json.dumps(result,indent=2,allow_nan=False)+'\n')
     (directory/('all-boundary-contact-frames-'+audit_tag+'.json')).write_text(json.dumps(contact_rows,indent=2)+'\n')

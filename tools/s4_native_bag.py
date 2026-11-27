@@ -33,7 +33,27 @@ def recorder_environment(directory,journal):
 
 def native_info(directory):
     value=yaml.safe_load((Path(directory)/'metadata.yaml').read_text())['rosbag2_bagfile_information']
-    return value if value.get('compression_format')=='zstd'and str(value.get('compression_mode')).lower()=='file'else None
+    return value if value.get('compression_format')in ('zstd','edgenode_d_zstd')and str(value.get('compression_mode')).lower()=='file'else None
+
+
+def preserved_original(directory,name):
+    """Read a hook-rejected SQLite only with its original full-byte journal.
+
+    This grants audit access, never a successful compressed recording seal.
+    A failed archive and its original are both retained unchanged.
+    """
+    directory=Path(directory)
+    if not name.endswith('.db3.zstd'):raise ValueError('Invalid native bag name')
+    original=(directory/name.removesuffix('.zstd')).resolve()
+    if not original.is_relative_to(directory.resolve()):raise ValueError('Invalid native original path')
+    if not original.exists():return None
+    journal=directory.parent/'native-sqlite-byte-verification.jsonl'
+    rows=[r for r in map(json.loads,journal.read_text().splitlines()) if r['archive']==name]
+    if len(rows)!=1:raise ValueError('Preserved original journal coverage mismatch')
+    row=rows[0]
+    if original.stat().st_size!=row['source_bytes'] or sha(original)!=row['source_sha256']:
+        raise ValueError('Preserved original full-byte mismatch')
+    return original
 
 
 @contextlib.contextmanager
@@ -46,6 +66,10 @@ def databases(directory):
             for name in info['relative_file_paths']:
                 source=(directory/name).resolve()
                 if not source.is_relative_to(directory.resolve())or not name.endswith('.db3.zstd'):raise ValueError('Invalid native bag path')
+                original=preserved_original(directory,name)
+                if original is not None:
+                    yield original
+                    continue
                 target=Path(tmp)/'source.db3';decode(source,target,maximum_bytes=MAXIMUM_SQLITE_BYTES)
                 try:yield target
                 finally:target.unlink(missing_ok=True)

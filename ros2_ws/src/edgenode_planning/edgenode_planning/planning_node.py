@@ -853,6 +853,15 @@ class PlanningNode(Node):
             return self.stop_for_safety('S4_DISTANCE_' + reason)
         return None
 
+    def lane_candidate_visualization_allowed(self):
+        """Return whether the optional lane-candidate diagnostic may run now.
+
+        The default keeps the completed A/B/C behaviour unchanged.  A derived
+        runtime may suppress this diagnostic while its control loop is armed;
+        the view is not a Planning input or a motion permission.
+        """
+        return True
+
     def publish_avoidance(self, result):
         stamp = self.get_clock().now().to_msg()
         stage=result.get('stage',result['state'])
@@ -876,6 +885,7 @@ class PlanningNode(Node):
         view=getattr(self.avoidance_planner,'lane_candidates_view',None)
         now=time.monotonic()
         if (view is not None and self.lane_candidates_pub is not None and self.latest_pose is not None and
+                self.lane_candidate_visualization_allowed() and
                 now>=self._lane_candidates_next_publish):
             self.lane_candidates_pub.publish(String(data=json.dumps(view(self.latest_pose),allow_nan=False)))
             self._lane_candidates_next_publish=now+.5

@@ -11,6 +11,7 @@ import numpy as np
 from shapely.geometry import Polygon
 
 from .traffic import rectangle
+from .source_body_prior import observed_body_priors
 
 BASIS = 'SOURCE_CONTAINED_MOVING_BODY_ANCILLARY_V1'
 MAXIMUM_FRAGMENT_EXTENT_M = .75
@@ -42,7 +43,8 @@ def add_source_body_parts(value):
             continue
         forward=np.array((math.cos(yaw),math.sin(yaw)))
         left=np.array((-forward[1],forward[0]))
-        eligible.append((track,Polygon(rectangle(center,yaw,length,width)),forward,left))
+        priors=[(Polygon(rectangle(center,yaw,length,width)),None)]+observed_body_priors(value,track)
+        eligible.append((track,priors,forward,left))
     accepted=0;ambiguous=0;points=scene.get('points',[])
     for first in range(0,len(points),8):
         piece=points[first:first+8]
@@ -66,15 +68,15 @@ def add_source_body_parts(value):
         if not shape.is_valid or shape.is_empty or shape.area<=0:
             continue
         owners=[]
-        for track,body,forward,left in eligible:
+        for track,priors,forward,left in eligible:
             if (float(np.ptp(vertices@forward))<=MAXIMUM_FRAGMENT_EXTENT_M and
-                    float(np.ptp(vertices@left))<=MAXIMUM_FRAGMENT_EXTENT_M and
-                    body.covers(shape)):
-                owners.append(track)
+                    float(np.ptp(vertices@left))<=MAXIMUM_FRAGMENT_EXTENT_M):
+                contained=next(((body,proof) for body,proof in priors if body.covers(shape)),None)
+                if contained is not None:owners.append((track,contained[1]))
         if len(owners)!=1:
             ambiguous+=int(len(owners)>1)
             continue
-        owner=owners[0]
+        owner,source_prior=owners[0]
         owner.setdefault('base_source_footprints_raw',list(owner['source_footprints_raw']))
         owner['source_footprints_raw']=list(owner['source_footprints_raw'])+[piece]
         owner.setdefault('source_body_part_evidence',[]).append(dict(
@@ -82,7 +84,7 @@ def add_source_body_parts(value):
             physical_role=role,scene_point_offset=first,
             scene_main_points=scene.get('supplemental_start_index'),
             strict_prior_containment=True,prior_expansion_m=0.,
-            position_velocity_covariance_unchanged=True))
+            position_velocity_covariance_unchanged=True,observed_body_prior=source_prior))
         owned.add(key(piece));accepted+=1
     value['source_body_part_ownership']=dict(
         basis=BASIS,source_ns=source,accepted_fragments=accepted,

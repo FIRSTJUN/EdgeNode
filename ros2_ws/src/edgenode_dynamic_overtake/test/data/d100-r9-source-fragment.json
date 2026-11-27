@@ -1,0 +1,4446 @@
+{
+  "scope": "Original ROS tracking sources only; no Actor truth or control inputs",
+  "rows": [
+    {
+      "t": 29.558962554030586,
+      "value": {
+        "schema_version": 1,
+        "mode": "D_ANISOTROPIC_LANE_FOLLOWING_TRACKING",
+        "tracker_session_id": "554f534d59714692b1384969655b2ff5",
+        "ready": true,
+        "reason": "",
+        "source_stamp_ns": 1795376614924000000,
+        "published_ns": 1795376615085652958,
+        "source_age_s": 0.161652958,
+        "ego_source_pose": [
+          [
+            204.97197531764758,
+            1690.5034609545326,
+            -1.5654873015727957
+          ],
+          2.172757879354746
+        ],
+        "tracks": [
+          {
+            "id": 1,
+            "center_xy": [
+              205.0090589693827,
+              1674.119849119779
+            ],
+            "velocity_xy_mps": [
+              -0.001129909643782191,
+              -1.838114756006244
+            ],
+            "speed_mps": 1.838115103290242,
+            "relative_velocity_xy_mps": [
+              -0.012025860890794857,
+              0.33461580265595603
+            ],
+            "relative_forward_mps": -0.3346749322674162,
+            "relative_left_mps": -0.010249216021474074,
+            "heading_rad": -1.5714110378719774,
+            "heading_source": "LIDAR_WORLD_VELOCITY",
+            "lane": {
+              "link_id": "A219BS010311",
+              "distance": 0.024450120275148386,
+              "link_heading": -89.66859127587244,
+              "heading_diff": 0.3666290744642424,
+              "score": -0.36638415286324555
+            },
+            "lane_membership_verified": false,
+            "motion": "MOVING",
+            "motion_sigma_mps": 0.05474809047381193,
+            "position_reference": "SOURCE_TIME_VISIBLE_FACE_PASSENGER_RECTANGLE_PRIOR",
+            "covariance": [
+              [
+                0.010998950020806001,
+                -0.002385207501544102,
+                0.005499335270824063,
+                -0.002178582322705235
+              ],
+              [
+                -0.0023852075015441013,
+                0.4149844292815674,
+                -0.002168561730617104,
+                0.3736092770700939
+              ],
+              [
+                0.005499335270824061,
+                -0.0021685617306171044,
+                0.005684684716582693,
+                -0.002728156880720754
+              ],
+              [
+                -0.002178582322705235,
+                0.373609277070094,
+                -0.002728156880720754,
+                0.4698714830798137
+              ]
+            ],
+            "footprints": [
+              [
+                [
+                  205.94049891088576,
+                  1675.5703012788008
+                ],
+                [
+                  205.94563335073542,
+                  1676.072180489376
+                ],
+                [
+                  205.73523685273634,
+                  1676.2869263765474
+                ],
+                [
+                  204.390256832352,
+                  1676.3006860997398
+                ],
+                [
+                  204.1807334472819,
+                  1676.0954063290847
+                ],
+                [
+                  204.17546016571288,
+                  1675.5799556726313
+                ],
+                [
+                  204.2908539895914,
+                  1675.462176387717
+                ],
+                [
+                  205.81423184047492,
+                  1675.4465915781077
+                ]
+              ],
+              [
+                [
+                  205.95722784557296,
+                  1675.0194515639093
+                ],
+                [
+                  205.97139598265596,
+                  1676.083562768028
+                ],
+                [
+                  205.66269338425616,
+                  1676.400596752899
+                ],
+                [
+                  204.4730409778366,
+                  1676.4164364116773
+                ],
+                [
+                  204.171190858924,
+                  1676.122518660009
+                ],
+                [
+                  204.15718896178288,
+                  1675.0708930624085
+                ],
+                [
+                  204.66390504810326,
+                  1674.5505015241547
+                ],
+                [
+                  205.46467201973732,
+                  1674.539839690897
+                ]
+              ],
+              [
+                [
+                  204.14358848360268,
+                  1673.3242211732231
+                ],
+                [
+                  204.3941866104009,
+                  1673.4589818249985
+                ],
+                [
+                  204.6447847371991,
+                  1673.593742476774
+                ],
+                [
+                  204.67305386302857,
+                  1673.6877859268652
+                ],
+                [
+                  204.6493729601564,
+                  1673.7318224451103
+                ],
+                [
+                  204.34443888408498,
+                  1673.5678423094048
+                ],
+                [
+                  204.03950480801353,
+                  1673.4038621736993
+                ],
+                [
+                  204.0705210672871,
+                  1673.34618497808
+                ]
+              ]
+            ],
+            "observed_surface_center_xy": [
+              204.7522648606213,
+              1674.8008989214923
+            ],
+            "vehicle_length_model_m": 4.93,
+            "vehicle_width_model_m": 2.12,
+            "vehicle_size_is_a_prior_not_actor_truth": true,
+            "stationary_partial_view_hypothesis": false,
+            "stationary_support_tolerance_m": null,
+            "velocity_valid": true,
+            "observed_ns": 1795376614924000000,
+            "state_source_ns": 1795376614924000000,
+            "age_s": 0.161652958,
+            "missed": false,
+            "visibility": "OBSERVED",
+            "frames": 245,
+            "confidence_score": 0.531545200420396,
+            "confidence_is_calibrated_probability": false,
+            "usable": true,
+            "expires_ns": 1795376616124000000,
+            "future": [
+              {
+                "seconds": 1.0,
+                "center_xy": [
+                  205.0079290597389,
+                  1672.2817343637728
+                ],
+                "covariance_xy": [
+                  [
+                    0.5901823052790368,
+                    -0.009460508435587194
+                  ],
+                  [
+                    -0.009460508435587194,
+                    2.194574466501569
+                  ]
+                ]
+              },
+              {
+                "seconds": 2.0,
+                "center_xy": [
+                  205.00679915009513,
+                  1670.4436196077665
+                ],
+                "covariance_xy": [
+                  [
+                    9.055735029970434,
+                    -0.021992123131071795
+                  ],
+                  [
+                    -0.021992123131071795,
+                    12.788907469881199
+                  ]
+                ]
+              },
+              {
+                "seconds": 3.0,
+                "center_xy": [
+                  205.00566924045134,
+                  1668.6055048517603
+                ],
+                "covariance_xy": [
+                  [
+                    45.657657124094996,
+                    -0.0399800515879979
+                  ],
+                  [
+                    -0.0399800515879979,
+                    52.447983439420454
+                  ]
+                ]
+              }
+            ],
+            "road_motion_conditioned": true,
+            "source_footprints_raw": [
+              [
+                [
+                  205.9096738517248,
+                  1675.5701041717343
+                ],
+                [
+                  205.91480829157445,
+                  1676.0719833823096
+                ],
+                [
+                  205.70441179357536,
+                  1676.286729269481
+                ],
+                [
+                  204.35943177319103,
+                  1676.3004889926733
+                ],
+                [
+                  204.14990838812093,
+                  1676.0952092220182
+                ],
+                [
+                  204.1446351065519,
+                  1675.5797585655648
+                ],
+                [
+                  204.26002893043042,
+                  1675.4619792806504
+                ],
+                [
+                  205.78340678131394,
+                  1675.4463944710412
+                ]
+              ],
+              [
+                [
+                  205.92640278641198,
+                  1675.0192544568429
+                ],
+                [
+                  205.940570923495,
+                  1676.0833656609616
+                ],
+                [
+                  205.63186832509518,
+                  1676.4003996458325
+                ],
+                [
+                  204.44221591867563,
+                  1676.4162393046108
+                ],
+                [
+                  204.14036579976303,
+                  1676.1223215529426
+                ],
+                [
+                  204.1263639026219,
+                  1675.070695955342
+                ],
+                [
+                  204.63307998894228,
+                  1674.5503044170882
+                ],
+                [
+                  205.43384696057635,
+                  1674.5396425838305
+                ]
+              ],
+              [
+                [
+                  204.1127634244417,
+                  1673.3240240661567
+                ],
+                [
+                  204.36336155123993,
+                  1673.458784717932
+                ],
+                [
+                  204.61395967803813,
+                  1673.5935453697075
+                ],
+                [
+                  204.6422288038676,
+                  1673.6875888197987
+                ],
+                [
+                  204.61854790099542,
+                  1673.7316253380438
+                ],
+                [
+                  204.313613824924,
+                  1673.5676452023383
+                ],
+                [
+                  204.00867974885256,
+                  1673.4036650666328
+                ],
+                [
+                  204.03969600812613,
+                  1673.3459878710134
+                ]
+              ]
+            ],
+            "observed_axis_motion_evidence": {
+              "basis": "OBSERVED_POSITION_AXIS_DISPLACEMENT_NOT_FULL_2D_POINT",
+              "axis": [
+                0.003460710686063524,
+                -0.999994011722844
+              ],
+              "sources": 20,
+              "span_s": 4.17,
+              "speed_component_mps": 1.9167739274335363,
+              "sigma_mps": 0.0547585979281845,
+              "unobserved_axis_can_never_prove_static": true
+            }
+          }
+        ],
+        "nontraffic_components": [
+          {
+            "reason": "NO_NEAR_NATIVE_TRAFFIC_LINK",
+            "center_xy": [
+              214.14990516902697,
+              1702.8168501757384
+            ]
+          },
+          {
+            "reason": "NO_NEAR_NATIVE_TRAFFIC_LINK",
+            "center_xy": [
+              214.17738426475717,
+              1696.3745676313072
+            ]
+          },
+          {
+            "reason": "INSUFFICIENT_VEHICLE_SURFACE_SUPPORT",
+            "center_xy": [
+              205.96796161322555,
+              1673.377029935634
+            ]
+          },
+          {
+            "reason": "NO_NEAR_NATIVE_TRAFFIC_LINK",
+            "center_xy": [
+              213.94617432425704,
+              1747.521459850715
+            ]
+          }
+        ],
+        "observation_models": [
+          {
+            "reason": "D_EGO_VIEW_CONSISTENT_PASSENGER_FACE_PRIOR",
+            "native_link": "A219BS010311",
+            "raw_center_xy": [
+              205.03346741305845,
+              1675.4779409442208
+            ],
+            "fitted_center_xy": [
+              205.04318172551243,
+              1673.9547938247085
+            ],
+            "length_prior_m": 4.93,
+            "width_prior_m": 2.12,
+            "observed_span_m": [
+              1.8825010741309143,
+              1.8202384746977032
+            ],
+            "base_reason": "PASSENGER_RECTANGLE_VISIBLE_FACE_MODEL",
+            "view_constraints": [
+              {
+                "axis": "longitudinal",
+                "kind": "LOW_VISIBLE_FACE",
+                "observed_bounds": [
+                  -1675.161959909823,
+                  -1673.2794588356921
+                ],
+                "ego_projection": -1689.2457567321119,
+                "sensor_origin_projections": [
+                  -1688.0557570065312,
+                  -1688.8147568315023
+                ]
+              },
+              {
+                "axis": "lateral",
+                "kind": "FULL_SPAN_MIDPOINT",
+                "observed_bounds": [
+                  214.15321666461142,
+                  215.97345513930912
+                ],
+                "ego_projection": 215.09122605867805,
+                "sensor_origin_projections": [
+                  215.09041790175857,
+                  215.09093335646602
+                ]
+              }
+            ],
+            "view_correction_m": 2.2914314707516465e-13,
+            "raw_collision_solids_unchanged": true,
+            "observed_position_axes": 2,
+            "unobserved_position_intervals": 0,
+            "native_heading_rad": -1.5648081780588232,
+            "raw_support_owner": 1
+          },
+          {
+            "reason": "D_EGO_VIEW_CONSISTENT_PASSENGER_FACE_PRIOR",
+            "native_link": "A219BS010311",
+            "raw_center_xy": [
+              204.7522648606213,
+              1674.8008989214923
+            ],
+            "fitted_center_xy": [
+              204.97823391022172,
+              1674.1196520127125
+            ],
+            "length_prior_m": 4.93,
+            "width_prior_m": 2.12,
+            "observed_span_m": [
+              3.090257911268509,
+              1.9473586239021472
+            ],
+            "base_reason": "PASSENGER_RECTANGLE_VISIBLE_FACE_MODEL",
+            "view_constraints": [
+              {
+                "axis": "longitudinal",
+                "kind": "VISIBLE_SUPPORT_INTERVAL",
+                "observed_bounds": [
+                  -1675.2056731026128,
+                  -1672.1154151913443
+                ],
+                "ego_projection": -1689.2895948943444,
+                "sensor_origin_projections": [
+                  -1688.0995950286751,
+                  -1688.8585949429971
+                ]
+              },
+              {
+                "axis": "lateral",
+                "kind": "FULL_SPAN_MIDPOINT",
+                "observed_bounds": [
+                  213.68447003787855,
+                  215.6318286617807
+                ],
+                "ego_projection": 214.74665712548975,
+                "sensor_origin_projections": [
+                  214.74609169917235,
+                  214.74645233663026
+                ]
+              }
+            ],
+            "view_correction_m": 0.1653507223435897,
+            "raw_collision_solids_unchanged": true,
+            "observed_position_axes": 1,
+            "unobserved_position_intervals": 1,
+            "native_heading_rad": -1.565012153389037,
+            "raw_support_owner": 1,
+            "merged_disconnected_surfaces_of_prior_track": 1,
+            "joint_surface_bounded_by_one_passenger_body": true
+          }
+        ],
+        "native_reference_evidence": "ORIGINAL_HD_MAP_A2_CENTERLINE_ALIGNMENT_WITHIN_0.05M",
+        "raw_collision_solids_unchanged": true,
+        "implementation_sha256": "da67851ec51d2856d37946b5838adf630ddd8e1f5de52095f9d41aa338bfd3aa",
+        "files": {
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/adaptive_ego_velocity.py": "487f60b8a548d44b41dd73858447991dd3a45cafe3a417de2ccedac9e98ccf1d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ancillary_surfaces.py": "17fb42a59260a8c34da40ec7e55acc3aae6f0337d3f9216f301e88f3695db3e0",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/auxiliary_frame.py": "fd744e2f4bbdd747256b043f8d8607835d4529cd612aad53d53374047b5d3f69",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/cached_normal.py": "f1448248aa1e359739c18f4a1442b2c337f5bd23d20c9b90298939f974136ea4",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/cloud_coordinator.py": "5568089b371b8164dd8859fdf163997fcda7be6dd71e36fb6e614d23823c3011",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/cloud_redundancy.py": "5242221bc3ef62cd188dd42cf709bf06a899c10bbb3f8bc0e5148440839d62a9",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/command_envelope.py": "d7f6380a13bc2b01f047d21fce93a787c976e5c1b677ffe50668628b6facba06",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/completion_space.py": "2f0c49f1ba302c2eced8c4ccb8119e8fa106656422fd43c82c2b0d17ee0dcfc3",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/coverage.py": "cb524fec9c437e1d63e98d2d242f32c5c32aca8e647e0e91fbf1e14a3945baf7",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/deadline.py": "75b16cde1730b5d07c8290dce55cbe1e9a153d45612149874cc84123d3065508",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/dynamic_rollout.py": "a86bf638da572fb725cfc9a741731d9247d11542e94c35b757d306568a1faf8d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ego_ingress.py": "47f2a4e89cd26ffdb80e6b61905f28da36d3bc240a38345496e4888c8c63de26",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/epoch_ingress.py": "1f6653c1c45b1a1e1969f5f13ac65edf8551e2b1c2e37081824dc0bf0d430f64",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/fixed_sensor_calibration.py": "bef240c01487a5dd54b91ee342e17466b8ac2c52830609177a54e073c2dac947",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/geometry_bounds.py": "dbbac3c7d39e69dd62b0fd086af9696c3f2d82659ab349e7b1e9d9cee57b44e6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/geometry_ops.py": "60e1ccdc9b65194b249dac9f4338275c3d75853e9cd6e88af9ab5627973e83ae",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ground_neighbors.py": "ae5cbf7b8b21a27dd6464c9535007af88a0db489f498e7ff8890eada9c59cf0f",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/guarded_control.py": "e2fc1a7d147d16b2615f4a2fde82ece21c331bf4516161569b2f3b1716af8ae8",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/imu_transport.py": "ff28cc1a4e29625acf40e577547f008960b33262392645122413ea61314c930c",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/kinematic_time.py": "5d265ec003553fdbe75c477cb97e95d4e7e057c0db0430d6989abca546c115ec",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/lane_clearance.py": "a531239283d0e0f9cc7f86b33f3dcd855f378cc5a0f4eff4da1bd45ed816160a",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/main_perception.py": "f3b99c314cd026e05dac6bd0237ee2b2ff9faaade0ba055848fbae9b43d128ad",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/motion_occupancy.py": "cd44ba39961009946456adaca09b1f520c61ec13768e2fc23d643fc5617427e3",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/native_handoff.py": "c5814f2041c7d85667d7585c85f075fd587b3fdaa8d8739ef06da83f195f6d80",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/native_section.py": "e304d0b8262b8cb27d6e552e0020a34aaf261069f4f0453faf49b10942a4cbd6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/native_support_bounds.py": "26fedcd95cfddf6cbcca3570bec818483dbc43a18f702eada1c4a9cf611563d8",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/node.py": "822d6b810865c4e9548b4fd5873e6e467f18bb7f717f4bdd66f1ddb684a5afcc",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/observation_properties.py": "a806ac64ba3f4448433b1068cc2fff5a495828c5c0df4916ff362fecf964b551",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/paired_clouds.py": "3cb7d73914e4ba4685804188317f332dfa6b203c8689abeb153279d98c4ef292",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/paired_scene.py": "0a916d3d86478b765f9f005a693c83ae8aff03fd9c2471f2eca6ddbf4c0b22d6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/planner.py": "1ca63c5cd72de75be40cdd732891da3a9ba11f5354b9d2065c21f588f3f285ab",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/preparation.py": "118b7b66ebfd78c7f1d7222c69d82bc1611736f48d00f6fe272b840d00899d26",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/prepared_pp.py": "40fc9d06a1fefc6f6bc7639d54e4b1e80c7871ba6d0c2d7e5e51324904d03749",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/provenance.py": "b46304aca5f85759809e0f8a63fe0abe85d09a506db424472de89101e82cfb1d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/queued_source.py": "ce68ece17a851925a7d9b69893a5e1af8d42ba100fa5fd7b2414f907e6f74ad2",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/radius_components.py": "f1cfb10fe593f23894bbcc04555c71d4fcb071a10b61c92054fa1de7c47c73e2",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/raw_cloud_transport.py": "b99d240d706eb0348487f41d3628cfe82794576645016fca0fbbafa8d1fe6fab",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ray_transport.py": "9d8b6e73c94e1a37c1339f5a0b3209d9031578c6d7b1d411ffcbc592aa76be79",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_cloud_coordinator.py": "415ea24961f4e0a46483851622914df2b3c0a5a17c6e6aea614ea2053dede5cf",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_history.py": "e4c535185a86b458357a86fe2e120ea06b00cb319a58bfbebc17bbc990a07f79",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_sensing.py": "c7ed3c86dbdd4b989e51cf8647b6637e9da21a72b919a91a5e09066fdc0f3b49",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_tracking.py": "39d798fb9e970bbaed67bcd21d28e435da30c6cad97d9a91e9fe1f31acb71c06",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_view_pairs.py": "e698651872a78f013928d29838ef9af7604610be625cb015682ada656a992444",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/reported_time.py": "cf3b5f54ed652ee75d29cc310f132efd390448dfc01344424655a1b2a38b2a6d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/return_safety.py": "c062062375ba0258881cf7877ca8037d787a15f6b2adcccf17b574e7f75a5f7c",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/road_kinematics.py": "e465dcf3de0691e3e3aa8908c7397b18720ea375973c86995e6d10ced2abaa01",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/roof_front_perception.py": "0ed85af6385e6de111a8c252717d10272abbf561b1aa07aba6500a0b03c52e52",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/scene_memory.py": "35ce280bb815efe7608ed0d61a86308cf217ed492d90427b225f7a328dbdf950",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/serialized_perception.py": "ddaed570ef5f35fc3d1320f09ebbfd4210366da13a29ae9f1e910c5f338184e4",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/serialized_roof_perception.py": "e57bd2e5779bfd37dfb710e44964f94aaea277f6d8f04b37efbabd4f9063b425",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/serialized_rpc.py": "762057da6f2c02af44185a5f30047ef5f449907e7cf397164ff4037b87acc8b1",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/shared_view.py": "05ca504a4c9e35773d668005fe65ea96cca931d5ac22b43d371f39248f6c7798",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/snapshot_wire.py": "5f6ca6f06d3cae155c8d570a69231b117f263c5e32346b9b443ea413875cfe7d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_association.py": "2b8650dd1cbf7b88f6bc0c7e1d851328f933d32efffe8e9bc0aae43b663fa567",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_ego_speed.py": "1399888545cb6dc3e9949859aebfb3f98aca604ab96cf4f8e8e3b1be2737f9f0",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_retry.py": "31163298600f2aa1acfdce0366f83202d4482a0ba7af3f0582b9cbc7b3bb4207",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_wakeup.py": "4cfd92901ef824f925b2c85503ee2ae5076d5e7f64bdd65946b616cce350f6fa",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/speed_policy.py": "bf916e0b4fdc9a84019404dd20979b6c5409ed6ef0bf5691f467965333abe133",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/static_memory.py": "9b07d3fe828be28f68bbe658b418801b739c530e6d5211c1cac8e6f9b1e0ddbb",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/surface_join.py": "2e570dc6cf17780de139a3fe9a6646f7391ffa6dd3447c3625e7983a4a5525c6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/surface_owner.py": "712c53c765fe4f784eb6096945a34c336b2682b43a8bde45d77cf4e196f4e9db",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/throughput_roof.py": "f7f0ba73ea9ccb435e21821d1fea3c31d74636d94cf30a32b7a905ca576345df",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/throughput_roof_node.py": "9cb9b9870ab02b586c2c23ec3303749e1a3853d2d27f65c3b32e635ab9ea7f80",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/timing_trace.py": "0c7567dc11441b0e49bb037cb94bff8313f6624605cf5f09e89eff6908b39f76",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/tracking_node.py": "985311b54debd053630aa57afd0216c2de3e7f89a5131c75390a53f4ff442fc0",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/traffic.py": "19f7a89586c23ebc166958570693743423d3fccdc5de3d2d7f687d91a019acb8",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/trajectory.py": "fcdf82176a28c6b93f6c12caf7309396befa5fa1a5bb778890d7cf2ba91f1e44",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/vector_pp.py": "1ac32224b9ec08d39a8c5ab27840476327f5ef112698934d4f25509b7b5f68e3",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/vehicle_observation.py": "ad8a474d6268d4e30d9558a8240a07151bc83b1e9a8597940e945296e70b77a4",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/view_tracker.py": "92a92591a0f098f8fb444193452735944cf9e7fbfdae045201d2528e48d36fc7",
+          "native_radius_source": "f1edadee8248bad1b05c492ac1a0f47c7f12440987b5e7dca6b8301a5d360e59",
+          "native_radius_binary": "551b9e158908874c9451f64c26154abd5bcc87ad7df2a1c0bfd024f8fcbb2f24",
+          "native_bounds_source": "d22fcddb0c57332d50889431ab0f239690fbb35111ea098b72a794bf26e377f2",
+          "native_bounds_binary": "eafe49304d4c2c29eb49596617af8bceac5124b5ae5b626c58cf1f2abb3affe2",
+          "native_ground_source": "09bd4c626bdee9465399415a0aabb27a56f63215e8da62330203424dfbafb7c2",
+          "native_ground_binary": "0581989a0abf204adb3290acdb5bf8f1c48c33a06e33d6f5c78c301cdb19b36d"
+        },
+        "errors": 0,
+        "actor_api_used": false,
+        "vehicle_commands_published": false,
+        "base_tracking_files": {
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/ego_history.py": "0820f7c5472f661aae7173e0335d43ae25afabf4bed63d2698ffcb5153c333c1",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/kinematics.py": "99b75b60f5bb12c551f820209358025632e4988a26f74a938ef9c6d0f386a070",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/node.py": "585b535a8d567cc2418ae0bd15cce52ca21782138b733d4589acbf04c2c69b4c",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/normal_node.py": "65c76c70d4bbc04d31b2652d348163ec99d214d81e8a42e7a8739a1d690f276c",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/provenance.py": "a7769db4bc3553b902a319bc05565bdae8fbdb9b028adc38f34d308c89ea51d6",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/stationary_hypothesis.py": "b800871a70b9d7443ad9aa5c32ca869feb9c14ba4c11805c057f98a90951f325",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/tracker.py": "4916c275b69980e6996b1eb6f0d6f65ba0447d2ce78443c42148384a87086d7f",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/vehicle_observation.py": "1e227f8f9704060959e02af68e66e1d4f5c2f2942fdcaf766d84e056d7df3974"
+        },
+        "base_tracking_implementation_sha256": "6aa36ba2836584ea398c7fa056bca06c8785d94c9d179af6ea35be654957718d",
+        "process_assumption": {
+          "longitudinal_acceleration_std_mps2": 1.5,
+          "lateral_acceleration_std_mps2": 0.15,
+          "isotropic_when_unaligned": true,
+          "visible_face_hypothesis": "EGO_VIEW_CONSISTENT_D_PRIOR"
+        },
+        "localization_source_ego_speed_mps": 2.9972088924216695,
+        "source_ego_speed": {
+          "speed_mps": 2.172757879354746,
+          "velocity_xy_mps": [
+            0.010895951247012666,
+            -2.1727305586622
+          ],
+          "source_bracket_ns": [
+            1795376614624000000,
+            1795376614924000000
+          ],
+          "basis": "SOURCE_RAW_EGO_POSITION_DISPLACEMENT_SAME_CLOCK_AS_TRACKS_NO_EXTRAPOLATION"
+        },
+        "source_ego_ingress": {
+          "basis": "ORIGINAL_EGO_POSITION_QUEUE_DRAIN_V1",
+          "depth": 64,
+          "requested_source_ns": 1795376614924000000,
+          "source_clock_unchanged": true,
+          "drained_this_lookup": 0,
+          "total_drained": 1195,
+          "history_rows": 500,
+          "latest_source_ns": 1795376615003000000,
+          "interpolation_max_gap_ns": 250000000,
+          "original_ego_single_subscription": true,
+          "kinematic_history_rows": 498,
+          "latest_kinematic_source_ns": 1795376615003000000,
+          "ready_sample": true
+        },
+        "observation_scene": {
+          "source_ns": 1795376614924000000,
+          "points": [
+            [
+              205.9096738517248,
+              1675.5701041717343
+            ],
+            [
+              205.91480829157445,
+              1676.0719833823096
+            ],
+            [
+              205.70441179357536,
+              1676.286729269481
+            ],
+            [
+              204.35943177319103,
+              1676.3004889926733
+            ],
+            [
+              204.14990838812093,
+              1676.0952092220182
+            ],
+            [
+              204.1446351065519,
+              1675.5797585655648
+            ],
+            [
+              204.26002893043042,
+              1675.4619792806504
+            ],
+            [
+              205.78340678131394,
+              1675.4463944710412
+            ],
+            [
+              214.28503162326496,
+              1715.9521556883394
+            ],
+            [
+              214.33503162326463,
+              1715.9521556883394
+            ],
+            [
+              214.33503162426476,
+              1715.9521556893396
+            ],
+            [
+              214.3350316242648,
+              1716.0021556893396
+            ],
+            [
+              214.33503162326483,
+              1716.0021556903396
+            ],
+            [
+              214.28503162326479,
+              1716.0021556903396
+            ],
+            [
+              214.2850316222648,
+              1716.0021556893396
+            ],
+            [
+              214.2850316222648,
+              1715.9521556893396
+            ],
+            [
+              214.03887702725333,
+              1716.097925865478
+            ],
+            [
+              214.20250371393666,
+              1716.1018542347506
+            ],
+            [
+              214.30562450134803,
+              1716.2100482945573
+            ],
+            [
+              214.27558561016488,
+              1717.461245393083
+            ],
+            [
+              214.24554671898173,
+              1718.7124424916085
+            ],
+            [
+              214.0209832609648,
+              1718.9264760592175
+            ],
+            [
+              213.9709976634855,
+              1718.925275998951
+            ],
+            [
+              214.0049373453694,
+              1717.5116009322146
+            ],
+            [
+              213.94041964385906,
+              1719.2738131075137
+            ],
+            [
+              213.99040256905798,
+              1719.2751197783055
+            ],
+            [
+              213.97304408086052,
+              1719.939118715515
+            ],
+            [
+              213.95568559266303,
+              1720.6031176527244
+            ],
+            [
+              213.93832710446557,
+              1721.267116589934
+            ],
+            [
+              213.92096861626808,
+              1721.9311155271434
+            ],
+            [
+              213.87098569106917,
+              1721.9298088563517
+            ],
+            [
+              213.90570266746414,
+              1720.6018109819327
+            ],
+            [
+              213.89569192026,
+              1722.3395827936804
+            ],
+            [
+              213.91425430183386,
+              1722.9936786044016
+            ],
+            [
+              213.9328166834078,
+              1723.647774415123
+            ],
+            [
+              213.95137906498167,
+              1724.3018702258441
+            ],
+            [
+              213.96994144655557,
+              1724.9559660365655
+            ],
+            [
+              213.91996156615318,
+              1724.9573844000467
+            ],
+            [
+              213.8828368030054,
+              1723.6491927786042
+            ],
+            [
+              213.8457120398576,
+              1722.3410011571616
+            ],
+            [
+              213.9479048592499,
+              1725.4983970342962
+            ],
+            [
+              213.95674628705953,
+              1726.09252392546
+            ],
+            [
+              213.96558771486917,
+              1726.6866508166236
+            ],
+            [
+              213.97442914267882,
+              1727.2807777077876
+            ],
+            [
+              213.98327057048846,
+              1727.8749045989512
+            ],
+            [
+              213.93327610395576,
+              1727.8756485855865
+            ],
+            [
+              213.91559324833648,
+              1726.687394803259
+            ],
+            [
+              213.8979103927172,
+              1725.4991410209316
+            ],
+            [
+              213.98519487421495,
+              1728.5395392314877
+            ],
+            [
+              213.99420046834945,
+              1729.0738984989348
+            ],
+            [
+              214.00320606248394,
+              1729.608257766382
+            ],
+            [
+              214.01221165661843,
+              1730.1426170338289
+            ],
+            [
+              214.02121725075293,
+              1730.676976301276
+            ],
+            [
+              213.9712243478902,
+              1730.677818835167
+            ],
+            [
+              213.9532131596212,
+              1729.6091003002728
+            ],
+            [
+              213.93520197135223,
+              1728.5403817653787
+            ],
+            [
+              214.02912229322527,
+              1731.4436398007067
+            ],
+            [
+              214.0333250771205,
+              1732.0177905686826
+            ],
+            [
+              214.03752786101577,
+              1732.5919413366582
+            ],
+            [
+              214.041730644911,
+              1733.166092104634
+            ],
+            [
+              214.04593342880625,
+              1733.7402428726098
+            ],
+            [
+              213.99593476631264,
+              1733.740608862843
+            ],
+            [
+              213.98752919852214,
+              1732.5923073268914
+            ],
+            [
+              213.97912363073166,
+              1731.4440057909399
+            ],
+            [
+              213.9892333358821,
+              1734.5134365217193
+            ],
+            [
+              214.03923333588216,
+              1734.5134365217193
+            ],
+            [
+              214.03923333688212,
+              1734.5134365227193
+            ],
+            [
+              214.03923333688212,
+              1734.5634365227195
+            ],
+            [
+              214.03923333588193,
+              1734.5634365237195
+            ],
+            [
+              213.98923333588232,
+              1734.5634365237195
+            ],
+            [
+              213.98923333488213,
+              1734.5634365227193
+            ],
+            [
+              213.98923333488213,
+              1734.5134365227193
+            ],
+            [
+              214.15137891734406,
+              1698.2143869008528
+            ],
+            [
+              214.2107235083127,
+              1698.214449734965
+            ],
+            [
+              214.36656897458633,
+              1698.3706255697039
+            ],
+            [
+              214.36389965095807,
+              1700.8917070861082
+            ],
+            [
+              214.25923625498078,
+              1700.9961490810886
+            ],
+            [
+              214.15923631103328,
+              1700.996043201048
+            ],
+            [
+              214.1484451467906,
+              1700.9852291611937
+            ],
+            [
+              214.14991203206733,
+              1699.5998080310233
+            ],
+            [
+              214.1249747067984,
+              1701.0025805102741
+            ],
+            [
+              214.19871457360486,
+              1701.0035811253965
+            ],
+            [
+              214.2134999728781,
+              1701.0187733062564
+            ],
+            [
+              214.19338876913648,
+              1702.5008591271162
+            ],
+            [
+              214.1732775653948,
+              1703.9829449479762
+            ],
+            [
+              214.0845489085218,
+              1703.9817409420605
+            ],
+            [
+              214.09465535809096,
+              1703.236950834114
+            ],
+            [
+              214.1047618076601,
+              1702.4921607261674
+            ],
+            [
+              214.17026982948153,
+              1704.0864593989552
+            ],
+            [
+              214.17364455990213,
+              1704.8096490757573
+            ],
+            [
+              214.17701929032276,
+              1705.5328387525594
+            ],
+            [
+              214.1803940207434,
+              1706.2560284293615
+            ],
+            [
+              214.183768751164,
+              1706.9792181061637
+            ],
+            [
+              214.0870487174957,
+              1706.979669445626
+            ],
+            [
+              214.08029925665446,
+              1705.5332900920218
+            ],
+            [
+              214.0735497958132,
+              1704.0869107384176
+            ],
+            [
+              214.0938907545207,
+              1707.1253781276316
+            ],
+            [
+              214.17227606631232,
+              1707.1255223354678
+            ],
+            [
+              214.17198718761452,
+              1707.2825446400923
+            ],
+            [
+              214.1716983089167,
+              1707.4395669447172
+            ],
+            [
+              214.17112055152108,
+              1707.7536115539663
+            ],
+            [
+              214.09273523972945,
+              1707.75346734613
+            ],
+            [
+              214.09302411842725,
+              1707.5964450415054
+            ],
+            [
+              214.09331299712508,
+              1707.4394227368807
+            ],
+            [
+              214.19496160094945,
+              1696.0227747363979
+            ],
+            [
+              214.1976029235118,
+              1696.200360292169
+            ],
+            [
+              214.2002442460741,
+              1696.37794584794
+            ],
+            [
+              214.20288556863642,
+              1696.555531403711
+            ],
+            [
+              214.20552689119876,
+              1696.7331169594822
+            ],
+            [
+              214.1555324188225,
+              1696.7338605533366
+            ],
+            [
+              214.15024977369785,
+              1696.3786894417944
+            ],
+            [
+              214.1449671285732,
+              1696.0235183302523
+            ],
+            [
+              214.491625802086,
+              1647.2345639310263
+            ],
+            [
+              214.49288612069262,
+              1647.8728929322065
+            ],
+            [
+              214.49414643929924,
+              1648.5112219333867
+            ],
+            [
+              214.49540675790587,
+              1649.1495509345668
+            ],
+            [
+              214.4966670765125,
+              1649.7878799357472
+            ],
+            [
+              214.4466671719689,
+              1649.7879786557019
+            ],
+            [
+              214.44414653475565,
+              1648.5113206533415
+            ],
+            [
+              214.4416258975424,
+              1647.234662650981
+            ],
+            [
+              214.48909069295254,
+              1650.4176259008793
+            ],
+            [
+              214.49073036223442,
+              1650.9690313020376
+            ],
+            [
+              214.49237003151632,
+              1651.5204367031959
+            ],
+            [
+              214.49564937008003,
+              1652.6232475055122
+            ],
+            [
+              214.44564958913875,
+              1652.6233961857838
+            ],
+            [
+              214.442370250575,
+              1651.5205853834675
+            ],
+            [
+              214.44073058129314,
+              1650.969179982309
+            ],
+            [
+              214.43909091201127,
+              1650.417774581151
+            ],
+            [
+              214.46543053092032,
+              1653.1361043956301
+            ],
+            [
+              214.51540670964758,
+              1653.1376476907478
+            ],
+            [
+              214.49502286278894,
+              1653.797733219466
+            ],
+            [
+              214.47463901593025,
+              1654.457818748184
+            ],
+            [
+              214.45425516907162,
+              1655.1179042769024
+            ],
+            [
+              214.43387132221295,
+              1655.7779898056206
+            ],
+            [
+              214.3838951434857,
+              1655.7764465105029
+            ],
+            [
+              214.424662837203,
+              1654.4562754530666
+            ],
+            [
+              214.4091399869909,
+              1656.21217845865
+            ],
+            [
+              214.45912965018266,
+              1656.2131952054112
+            ],
+            [
+              214.44667571667958,
+              1656.8255088758028
+            ],
+            [
+              214.4342217831765,
+              1657.4378225461944
+            ],
+            [
+              214.42176784967342,
+              1658.050136216586
+            ],
+            [
+              214.40931391617033,
+              1658.6624498869776
+            ],
+            [
+              214.35932425297858,
+              1658.6614331402163
+            ],
+            [
+              214.38423211998474,
+              1657.4368057994332
+            ],
+            [
+              214.39929728525502,
+              1659.0333381803337
+            ],
+            [
+              214.4492953017757,
+              1659.0337837630957
+            ],
+            [
+              214.43718011455442,
+              1660.3932064842018
+            ],
+            [
+              214.42506492733315,
+              1661.7526292053078
+            ],
+            [
+              214.37506691081248,
+              1661.7521836225458
+            ],
+            [
+              214.38112450442313,
+              1661.0724722619927
+            ],
+            [
+              214.38718209803375,
+              1660.3927609014397
+            ],
+            [
+              214.39323969164437,
+              1659.7130495408867
+            ],
+            [
+              214.42834532013305,
+              1662.0614410944172
+            ],
+            [
+              214.4311470307267,
+              1663.4785074670676
+            ],
+            [
+              214.43254788602354,
+              1664.1870406533928
+            ],
+            [
+              214.43394874132034,
+              1664.895573839718
+            ],
+            [
+              214.38394883704515,
+              1664.8956726955403
+            ],
+            [
+              214.38254798174833,
+              1664.187139509215
+            ],
+            [
+              214.3811471264515,
+              1663.4786063228898
+            ],
+            [
+              214.37834541585786,
+              1662.0615399502394
+            ],
+            [
+              214.41868137395682,
+              1665.1466009865808
+            ],
+            [
+              214.4191021050107,
+              1665.8158535544917
+            ],
+            [
+              214.41952283606457,
+              1666.4851061224026
+            ],
+            [
+              214.41994356711848,
+              1667.1543586903135
+            ],
+            [
+              214.42036429817236,
+              1667.8236112582244
+            ],
+            [
+              214.37036430605264,
+              1667.8236426911249
+            ],
+            [
+              214.36952284394485,
+              1666.485137555303
+            ],
+            [
+              214.36868138183706,
+              1665.1466324194812
+            ],
+            [
+              214.42537500210906,
+              1668.0266095337388
+            ],
+            [
+              214.42907022438084,
+              1668.7488240408316
+            ],
+            [
+              214.43276544665255,
+              1669.4710385479243
+            ],
+            [
+              214.44015589119607,
+              1670.9154675621098
+            ],
+            [
+              214.3901565436517,
+              1670.915723384585
+            ],
+            [
+              214.38646132137995,
+              1670.1935088774921
+            ],
+            [
+              214.38276609910818,
+              1669.4712943703994
+            ],
+            [
+              214.3753756545647,
+              1668.0268653562139
+            ],
+            [
+              214.347074452661,
+              1671.072221181675
+            ],
+            [
+              214.42320297122296,
+              1671.0733881212275
+            ],
+            [
+              214.40082907198752,
+              1672.53301111498
+            ],
+            [
+              214.3896421223698,
+              1673.2628226118563
+            ],
+            [
+              214.37845517275207,
+              1673.9926341087325
+            ],
+            [
+              214.2855493652673,
+              1673.991209997723
+            ],
+            [
+              214.3077946787743,
+              1672.539975648432
+            ],
+            [
+              214.33003999228129,
+              1671.0887412991408
+            ],
+            [
+              214.27104322377141,
+              1674.102688093468
+            ],
+            [
+              214.37169756502055,
+              1674.103937604039
+            ],
+            [
+              214.36291686575623,
+              1674.811266954251
+            ],
+            [
+              214.35413616649194,
+              1675.5185963044632
+            ],
+            [
+              214.3365747679633,
+              1676.9332550048875
+            ],
+            [
+              214.2375000669077,
+              1676.9320251037752
+            ],
+            [
+              214.23594003617256,
+              1676.9304258541233
+            ],
+            [
+              214.253491629972,
+              1675.5165569737956
+            ],
+            [
+              214.36504186567103,
+              1677.0118308156111
+            ],
+            [
+              214.36808460738038,
+              1678.4993553691327
+            ],
+            [
+              214.36960597823506,
+              1679.2431176458936
+            ],
+            [
+              214.37112734908973,
+              1679.9868799226545
+            ],
+            [
+              214.28308964533232,
+              1679.9870600043832
+            ],
+            [
+              214.28156827447768,
+              1679.2432977276223
+            ],
+            [
+              214.280046903623,
+              1678.4995354508615
+            ],
+            [
+              214.27700416191365,
+              1677.01201089734
+            ],
+            [
+              214.46687184048767,
+              1680.1266751113335
+            ],
+            [
+              214.51143573735018,
+              1682.786462263793
+            ],
+            [
+              214.30677651305152,
+              1682.9980963515525
+            ],
+            [
+              214.23386193079506,
+              1682.9993180124363
+            ],
+            [
+              214.20951675754367,
+              1681.546281280971
+            ],
+            [
+              214.18517158429225,
+              1680.093244549506
+            ],
+            [
+              214.23803302132438,
+              1680.0385815747863
+            ],
+            [
+              214.37343019341614,
+              1680.0363130377693
+            ],
+            [
+              214.2220920857851,
+              1683.0165403204674
+            ],
+            [
+              214.2923841215425,
+              1683.0173244645305
+            ],
+            [
+              214.27577486827732,
+              1684.5062067746862
+            ],
+            [
+              214.25916561501214,
+              1685.995089084842
+            ],
+            [
+              214.2091687248615,
+              1685.994531343639
+            ],
+            [
+              214.18140533049484,
+              1685.9661415311682
+            ],
+            [
+              214.19781457613806,
+              1684.4951882516277
+            ],
+            [
+              214.21422382178127,
+              1683.0242349720872
+            ],
+            [
+              214.25711881574568,
+              1686.0320209402382
+            ],
+            [
+              214.30710867512352,
+              1686.0330279950435
+            ],
+            [
+              214.27746490531726,
+              1687.504534685754
+            ],
+            [
+              214.24782113551103,
+              1688.9760413764643
+            ],
+            [
+              214.19783127613314,
+              1688.975034321659
+            ],
+            [
+              214.2126531610363,
+              1688.239280976304
+            ],
+            [
+              214.2274750459394,
+              1687.5035276309486
+            ],
+            [
+              214.24229693084254,
+              1686.7677742855933
+            ],
+            [
+              214.21302675916263,
+              1689.0077198714384
+            ],
+            [
+              214.26302136363697,
+              1689.0084545301715
+            ],
+            [
+              214.25548613153728,
+              1689.5212381281472
+            ],
+            [
+              214.24795089943763,
+              1690.0340217261225
+            ],
+            [
+              214.24041566733794,
+              1690.5468053240982
+            ],
+            [
+              214.2328804352383,
+              1691.0595889220738
+            ],
+            [
+              214.18288583076395,
+              1691.0588542633407
+            ],
+            [
+              214.1979562949633,
+              1690.0332870673897
+            ],
+            [
+              205.92640278641198,
+              1675.0192544568429
+            ],
+            [
+              205.940570923495,
+              1676.0833656609616
+            ],
+            [
+              205.63186832509518,
+              1676.4003996458325
+            ],
+            [
+              204.44221591867563,
+              1676.4162393046108
+            ],
+            [
+              204.14036579976303,
+              1676.1223215529426
+            ],
+            [
+              204.1263639026219,
+              1675.070695955342
+            ],
+            [
+              204.63307998894228,
+              1674.5503044170882
+            ],
+            [
+              205.43384696057635,
+              1674.5396425838305
+            ],
+            [
+              204.1127634244417,
+              1673.3240240661567
+            ],
+            [
+              204.36336155123993,
+              1673.458784717932
+            ],
+            [
+              204.61395967803813,
+              1673.5935453697075
+            ],
+            [
+              204.6422288038676,
+              1673.6875888197987
+            ],
+            [
+              204.61854790099542,
+              1673.7316253380438
+            ],
+            [
+              204.313613824924,
+              1673.5676452023383
+            ],
+            [
+              204.00867974885256,
+              1673.4036650666328
+            ],
+            [
+              204.03969600812613,
+              1673.3459878710134
+            ],
+            [
+              205.87673957313143,
+              1673.3183029422428
+            ],
+            [
+              205.9264342491111,
+              1673.3356374847804
+            ],
+            [
+              205.97612892509076,
+              1673.352972027318
+            ],
+            [
+              206.0258236010704,
+              1673.3703065698555
+            ],
+            [
+              206.0755182770501,
+              1673.387641112393
+            ],
+            [
+              206.0590503542191,
+              1673.4348513625264
+            ],
+            [
+              205.95966100225976,
+              1673.4001822774512
+            ],
+            [
+              205.86027165030043,
+              1673.365513192376
+            ],
+            [
+              213.86575744552914,
+              1746.1657363605655
+            ],
+            [
+              213.9157563812376,
+              1746.1660627468393
+            ],
+            [
+              214.13755797278088,
+              1746.3907791472982
+            ],
+            [
+              214.1316456886831,
+              1747.296478731694
+            ],
+            [
+              214.12573340458533,
+              1748.2021783160894
+            ],
+            [
+              213.91224058221488,
+              1748.412901911199
+            ],
+            [
+              213.85109085924543,
+              1748.4125027340976
+            ],
+            [
+              213.85842415238727,
+              1747.2891195473314
+            ],
+            [
+              214.1147195350606,
+              1693.1157559043097
+            ],
+            [
+              214.35489486147225,
+              1693.122335846312
+            ],
+            [
+              214.37667586229435,
+              1693.1453439066715
+            ],
+            [
+              214.32824011758385,
+              1694.9133033798234
+            ],
+            [
+              214.2351767432001,
+              1695.0014035239594
+            ],
+            [
+              214.08990292653738,
+              1694.997423542742
+            ],
+            [
+              214.0639205208869,
+              1694.9699773862328
+            ],
+            [
+              214.08932002797377,
+              1694.0428666452713
+            ],
+            [
+              214.1988597671201,
+              1695.0004553359897
+            ],
+            [
+              214.23835063201722,
+              1695.7476001410105
+            ],
+            [
+              214.27784149691433,
+              1696.494744946031
+            ],
+            [
+              214.35682322670857,
+              1697.9890345560723
+            ],
+            [
+              214.10602719901527,
+              1698.0022905567562
+            ],
+            [
+              214.03044903909375,
+              1696.5723945616826
+            ],
+            [
+              213.95487087917218,
+              1695.142498566609
+            ],
+            [
+              214.07685096936206,
+              1695.0069041969284
+            ],
+            [
+              214.09737955636322,
+              1697.9890407138955
+            ],
+            [
+              214.33075331815934,
+              1698.0026557958959
+            ],
+            [
+              214.24336810097088,
+              1699.5005106645178
+            ],
+            [
+              214.19967549237666,
+              1700.2494380988287
+            ],
+            [
+              214.15598288378243,
+              1700.9983655331396
+            ],
+            [
+              214.0517976818492,
+              1700.9922873431296
+            ],
+            [
+              213.93014601397658,
+              1700.8555618912765
+            ],
+            [
+              214.0137627851699,
+              1699.422301302586
+            ],
+            [
+              214.0813909541463,
+              1701.0051343852165
+            ],
+            [
+              214.1600861161274,
+              1701.0053859035256
+            ],
+            [
+              214.34401983361656,
+              1701.1904991352603
+            ],
+            [
+              214.3397982434725,
+              1702.5113521635121
+            ],
+            [
+              214.33557665332847,
+              1703.8322051917637
+            ],
+            [
+              214.1676556463772,
+              1703.9990562307935
+            ],
+            [
+              214.0718230327743,
+              1703.9987499393224
+            ],
+            [
+              214.07660699346027,
+              1702.5019421622694
+            ],
+            [
+              214.0578034305397,
+              1704.0049351761586
+            ],
+            [
+              214.1577885070593,
+              1704.0051771061785
+            ],
+            [
+              214.1541862373187,
+              1705.4939266871086
+            ],
+            [
+              214.15058396757811,
+              1706.9826762680386
+            ],
+            [
+              214.05059889105848,
+              1706.982434338019
+            ],
+            [
+              214.05240002592882,
+              1706.238059547554
+            ],
+            [
+              214.05420116079912,
+              1705.4936847570889
+            ],
+            [
+              214.0560022956694,
+              1704.7493099666237
+            ],
+            [
+              214.44967674948424,
+              1707.3028024755167
+            ],
+            [
+              214.45486675177452,
+              1709.6248875623828
+            ],
+            [
+              214.10675370664015,
+              1709.9745602012283
+            ],
+            [
+              214.02304709893713,
+              1709.9747472906197
+            ],
+            [
+              214.019769191863,
+              1708.5081623630415
+            ],
+            [
+              214.01649128478883,
+              1707.0415774354638
+            ],
+            [
+              214.0516164885311,
+              1707.006294866039
+            ],
+            [
+              214.15161623875707,
+              1707.0060713604769
+            ],
+            [
+              213.99544976953385,
+              1710.0449098263082
+            ],
+            [
+              214.13905051281642,
+              1710.0457628991433
+            ],
+            [
+              214.3143163145026,
+              1710.223123509016
+            ],
+            [
+              214.2993750333072,
+              1712.7382417933425
+            ],
+            [
+              214.08203210351334,
+              1712.953017683313
+            ],
+            [
+              213.9820338679959,
+              1712.9524236350073
+            ],
+            [
+              213.97820047304435,
+              1712.948544422634
+            ],
+            [
+              213.9868251212891,
+              1711.4967271244711
+            ],
+            [
+              213.98366140907453,
+              1713.032234155905
+            ],
+            [
+              214.1073839668986,
+              1713.0331304839815
+            ],
+            [
+              214.33846204328444,
+              1713.2675811586832
+            ],
+            [
+              214.32958122587323,
+              1714.4934240996054
+            ],
+            [
+              214.32070040846205,
+              1715.7192670405277
+            ],
+            [
+              214.0602546043567,
+              1715.9759663035688
+            ],
+            [
+              213.96234020456208,
+              1715.9752569468662
+            ],
+            [
+              213.9730008068183,
+              1714.5037455513855
+            ],
+            [
+              213.97373344600177,
+              1716.0836084757157
+            ],
+            [
+              214.0737230984157,
+              1716.0850470201788
+            ],
+            [
+              214.27003434101303,
+              1716.2870893490513
+            ],
+            [
+              214.23632475025863,
+              1718.6301592707282
+            ],
+            [
+              213.986372549873,
+              1718.8730213844321
+            ],
+            [
+              213.9278615009372,
+              1718.8721795898718
+            ],
+            [
+              213.94788021440343,
+              1717.4807285415595
+            ],
+            [
+              213.96789892786967,
+              1716.089277493247
+            ],
+            [
+              213.92210568272063,
+              1719.096977232909
+            ],
+            [
+              214.00634439693798,
+              1719.0971849462642
+            ],
+            [
+              214.0029060043275,
+              1720.4916343905968
+            ],
+            [
+              213.99946761171708,
+              1721.8860838349297
+            ],
+            [
+              213.98933626378454,
+              1721.8961653425945
+            ],
+            [
+              213.90984793365905,
+              1721.8959693425975
+            ],
+            [
+              213.9132921829485,
+              1720.4991447062189
+            ],
+            [
+              213.91673643223797,
+              1719.1023200698403
+            ],
+            [
+              213.94303848689958,
+              1722.0861543362435
+            ],
+            [
+              214.04303268995,
+              1722.0872310703044
+            ],
+            [
+              214.29484470892993,
+              1722.3445251255823
+            ],
+            [
+              214.26937299160576,
+              1724.710034090911
+            ],
+            [
+              214.03471781759393,
+              1724.9396895839932
+            ],
+            [
+              213.8960436435659,
+              1724.9381963453657
+            ],
+            [
+              213.91131226809367,
+              1723.520228811061
+            ],
+            [
+              213.92658089262142,
+              1722.1022612767565
+            ],
+            [
+              214.02309215246586,
+              1725.0351028144055
+            ],
+            [
+              214.2658329174096,
+              1725.0647375330839
+            ],
+            [
+              214.09559751010295,
+              1726.4591517483375
+            ],
+            [
+              213.92536210279627,
+              1727.8535659635909
+            ],
+            [
+              213.86844279897306,
+              1727.846617037824
+            ],
+            [
+              213.62031832392753,
+              1727.5294837369472
+            ],
+            [
+              213.7673922147742,
+              1726.3247876790947
+            ],
+            [
+              213.91446610562087,
+              1725.1200916212424
+            ],
+            [
+              213.96629383438247,
+              1728.0563957511442
+            ],
+            [
+              213.97429851968255,
+              1729.4544071541627
+            ],
+            [
+              213.9823032049826,
+              1730.8524185571812
+            ],
+            [
+              213.93230402357227,
+              1730.8527048407632
+            ],
+            [
+              213.90547604944624,
+              1730.826182338946
+            ],
+            [
+              213.8976241003004,
+              1729.454846173899
+            ],
+            [
+              213.88977215115457,
+              1728.0835100088525
+            ],
+            [
+              213.91629465297217,
+              1728.0566820347265
+            ],
+            [
+              214.08583920743607,
+              1731.2068943838863
+            ],
+            [
+              214.11876477115032,
+              1733.879101028677
+            ],
+            [
+              214.0303723023821,
+              1733.9696989251909
+            ],
+            [
+              213.9303798924719,
+              1733.9709309805298
+            ],
+            [
+              213.92236898147712,
+              1733.96311507942
+            ],
+            [
+              213.9045933158734,
+              1732.5204593923659
+            ],
+            [
+              213.8868176502697,
+              1731.0778037053115
+            ],
+            [
+              213.9526956961443,
+              1731.07699198972
+            ],
+            [
+              213.92279904140472,
+              1734.376778216408
+            ],
+            [
+              213.97279744123924,
+              1734.3771784838027
+            ],
+            [
+              213.96819530851445,
+              1734.9520423748938
+            ],
+            [
+              213.96359317578964,
+              1735.526906265985
+            ],
+            [
+              213.95438891034001,
+              1736.6766340481672
+            ],
+            [
+              213.90439051050552,
+              1736.6762337807725
+            ],
+            [
+              213.9089926432303,
+              1736.1013698896813
+            ],
+            [
+              213.91359477595512,
+              1735.5265059985902
+            ],
+            [
+              213.8648349672996,
+              1737.244884602425
+            ],
+            [
+              213.95717963254043,
+              1737.2469430231406
+            ],
+            [
+              213.9306087346198,
+              1738.438964000593
+            ],
+            [
+              213.90403783669913,
+              1739.630984978045
+            ],
+            [
+              213.85405025287633,
+              1739.6298707233361
+            ],
+            [
+              213.79104901359247,
+              1739.5639967749983
+            ],
+            [
+              213.8166556399895,
+              1738.415234850648
+            ],
+            [
+              213.84226226638654,
+              1737.2664729262976
+            ],
+            [
+              214.0380533488449,
+              1740.2056193449191
+            ],
+            [
+              214.069385142066,
+              1741.1155654831261
+            ],
+            [
+              214.10071693528715,
+              1742.025511621333
+            ],
+            [
+              213.93291582070853,
+              1742.2052804663595
+            ],
+            [
+              213.86894511795032,
+              1742.2074831427014
+            ],
+            [
+              213.83191180002314,
+              1741.1319518319017
+            ],
+            [
+              213.79487848209595,
+              1740.056420521102
+            ],
+            [
+              213.87524879927358,
+              1740.0536531637242
+            ]
+          ],
+          "supplemental_start_index": 232,
+          "supplemental_source_ns": 1795376614926000000,
+          "supplemental_frames": [
+            {
+              "role": "roof_front",
+              "source_ns": 1795376614926000000,
+              "obstacle_digest": "9a8687eb144cdb900d880b82a69448d40afdd36ce699f43235864bb10ec8fffd",
+              "point_count": 24
+            },
+            {
+              "role": "roof_rear",
+              "source_ns": 1795376614926000000,
+              "obstacle_digest": "8bd117f1250ea73d5387327ec3e30e0b04cedcbd0d32fb71fb1e126cde2e0ada",
+              "point_count": 144
+            }
+          ]
+        },
+        "source_support_association": {
+          "basis": "SAME_SOURCE_OVERLAP_AND_CONTAINED_PARTS_V1",
+          "merged_views": [],
+          "contained_parts": [],
+          "raw_collision_solids_unchanged": true
+        },
+        "rear_tracking_evidence": {
+          "accepted_components": 1,
+          "roi_clipped_components": 0,
+          "clipped_raw_points_preserved_for_collision": true,
+          "source_ns": 1795376614926000000
+        },
+        "fixed_sensor_fusion": {
+          "ready": true,
+          "main_reason": "",
+          "roof_reason": "",
+          "rear_reason": "",
+          "roof_source_ns": 1795376614926000000,
+          "rear_source_ns": 1795376614926000000,
+          "roof_source_age_s": 0.163569792,
+          "paired_sources": 2087,
+          "withheld_old_atomic_statuses": 0,
+          "pair_source_tolerance_s": 0.02,
+          "roof_front_rear_source_tolerance_s": 0.0,
+          "original_sensor_configuration_unchanged": true
+        },
+        "kinematic_time": {
+          "basis": "ROS_EGO_POSITION_REPORTED_SPEED_INTEGRAL_V1",
+          "first_source_ns": 1795376614331000000,
+          "last_source_ns": 1795376614924000000,
+          "first_source_bracket_ns": [
+            1795376614331000000,
+            1795376614331000000
+          ],
+          "last_source_bracket_ns": [
+            1795376614869000000,
+            1795376614965000000
+          ],
+          "source_duration_s": 0.593,
+          "position_arc_m": 1.2860944263951497,
+          "reported_speed_source_integral_m": 1.7665071575724327,
+          "rate": 0.7280437109366287,
+          "reported_ego_speed_mps_at_source": 2.938398273985662,
+          "rate_std": 0.05983502286340624,
+          "kinematic_duration_s": 0.43172992058542076,
+          "source_segments": 9,
+          "source_timestamps_unchanged": true
+        },
+        "source_body_part_ownership": {
+          "basis": "SOURCE_CONTAINED_MOVING_BODY_ANCILLARY_V1",
+          "source_ns": 1795376614924000000,
+          "accepted_fragments": 0,
+          "ambiguous_fragments": 0,
+          "maximum_fragment_extent_m": 0.75,
+          "all_raw_collision_points_unchanged": true,
+          "no_historical_static_record_removed": true
+        },
+        "d_last_pair_failure": null
+      }
+    },
+    {
+      "t": 29.70015118701849,
+      "value": {
+        "schema_version": 1,
+        "mode": "D_ANISOTROPIC_LANE_FOLLOWING_TRACKING",
+        "tracker_session_id": "554f534d59714692b1384969655b2ff5",
+        "ready": true,
+        "reason": "",
+        "source_stamp_ns": 1795376615053000000,
+        "published_ns": 1795376615207426694,
+        "source_age_s": 0.154426694,
+        "ego_source_pose": [
+          [
+            204.9726874244323,
+            1690.3379970980827,
+            -1.5655459174569437
+          ],
+          2.0834608335599887
+        ],
+        "tracks": [
+          {
+            "id": 1,
+            "center_xy": [
+              205.01248752718377,
+              1673.9331347565208
+            ],
+            "velocity_xy_mps": [
+              0.0005546191715647725,
+              -1.7957483672317411
+            ],
+            "speed_mps": 1.795748452879158,
+            "relative_velocity_xy_mps": [
+              -0.009787982931472507,
+              0.28768679508078465
+            ],
+            "relative_forward_mps": -0.2877342204688488,
+            "relative_left_mps": -0.008277381524619163,
+            "heading_rad": -1.5704874755304041,
+            "heading_source": "LIDAR_WORLD_VELOCITY",
+            "lane": {
+              "link_id": "A219BS010311",
+              "distance": 0.022101602060312833,
+              "link_heading": -89.66859127587244,
+              "heading_diff": 0.31371285017485206,
+              "score": -0.3700555766853159
+            },
+            "lane_membership_verified": false,
+            "motion": "MOVING",
+            "motion_sigma_mps": 0.054465108840812584,
+            "position_reference": "SOURCE_TIME_VISIBLE_FACE_PASSENGER_RECTANGLE_PRIOR",
+            "covariance": [
+              [
+                0.01098427804938551,
+                -0.0003906834897653729,
+                0.005487592893080004,
+                -0.00035361361477582884
+              ],
+              [
+                -0.0003906834897653727,
+                0.07715878797002937,
+                -0.0003496084512413078,
+                0.06487019095116535
+              ],
+              [
+                0.005487592893080002,
+                -0.00034960845124130783,
+                0.0056716987073122576,
+                -0.001104053664944788
+              ],
+              [
+                -0.0003536136147758296,
+                0.06487019095116538,
+                -0.0011040536649447878,
+                0.19475340850000883
+              ]
+            ],
+            "footprints": [
+              [
+                [
+                  205.8778479335794,
+                  1675.4534127544316
+                ],
+                [
+                  205.8799179006395,
+                  1675.9456692392769
+                ],
+                [
+                  205.67447034593206,
+                  1676.152851928083
+                ],
+                [
+                  204.3268682854674,
+                  1676.1585186728823
+                ],
+                [
+                  204.1221282857172,
+                  1675.9554933499564
+                ],
+                [
+                  204.12004138446918,
+                  1675.4592097653656
+                ],
+                [
+                  204.21157484549707,
+                  1675.3669032465632
+                ],
+                [
+                  205.78394006989967,
+                  1675.3602913596278
+                ]
+              ],
+              [
+                [
+                  204.46227438239674,
+                  1674.2338014333711
+                ],
+                [
+                  205.49506675694894,
+                  1674.4635106164576
+                ],
+                [
+                  205.97304845524113,
+                  1675.2149304507032
+                ],
+                [
+                  205.77296567332877,
+                  1676.1145199606297
+                ],
+                [
+                  205.32420453209792,
+                  1676.3999790377493
+                ],
+                [
+                  204.28263374157416,
+                  1676.1683173976044
+                ],
+                [
+                  204.0338458419486,
+                  1675.7772058488424
+                ],
+                [
+                  204.36309065361937,
+                  1674.2968926707372
+                ]
+              ]
+            ],
+            "observed_surface_center_xy": [
+              205.0314737235846,
+              1675.3258467771552
+            ],
+            "vehicle_length_model_m": 4.93,
+            "vehicle_width_model_m": 2.12,
+            "vehicle_size_is_a_prior_not_actor_truth": true,
+            "stationary_partial_view_hypothesis": false,
+            "stationary_support_tolerance_m": null,
+            "velocity_valid": true,
+            "observed_ns": 1795376615053000000,
+            "state_source_ns": 1795376615053000000,
+            "age_s": 0.154426694,
+            "missed": false,
+            "visibility": "OBSERVED",
+            "frames": 246,
+            "confidence_score": 0.6881061151869973,
+            "confidence_is_calibrated_probability": false,
+            "usable": true,
+            "expires_ns": 1795376616253000000,
+            "future": [
+              {
+                "seconds": 1.0,
+                "center_xy": [
+                  205.01304214635533,
+                  1672.137386389289
+                ],
+                "covariance_xy": [
+                  [
+                    0.5901311625428578,
+                    -0.0021979592207272977
+                  ],
+                  [
+                    -0.0021979592207272977,
+                    0.964152578372369
+                  ]
+                ]
+              },
+              {
+                "seconds": 2.0,
+                "center_xy": [
+                  205.0135967655269,
+                  1670.3416380220572
+                ],
+                "covariance_xy": [
+                  [
+                    9.055621444450955,
+                    -0.006213342281578799
+                  ],
+                  [
+                    -0.006213342281578799,
+                    10.115653185774725
+                  ]
+                ]
+              },
+              {
+                "seconds": 3.0,
+                "center_xy": [
+                  205.01415138469847,
+                  1668.5458896548255
+                ],
+                "covariance_xy": [
+                  [
+                    45.65745512377367,
+                    -0.012436832672319875
+                  ],
+                  [
+                    -0.012436832672319875,
+                    47.7816606101771
+                  ]
+                ]
+              }
+            ],
+            "road_motion_conditioned": true,
+            "source_footprints_raw": [
+              [
+                [
+                  205.90587450856916,
+                  1675.4623692960267
+                ],
+                [
+                  205.90794447562925,
+                  1675.954625780872
+                ],
+                [
+                  205.70249692092182,
+                  1676.1618084696781
+                ],
+                [
+                  204.35489486045716,
+                  1676.1674752144775
+                ],
+                [
+                  204.15015486070695,
+                  1675.9644498915516
+                ],
+                [
+                  204.14806795945893,
+                  1675.4681663069607
+                ],
+                [
+                  204.23960142048682,
+                  1675.3758597881583
+                ],
+                [
+                  205.81196664488942,
+                  1675.369247901223
+                ]
+              ],
+              [
+                [
+                  204.4903009573865,
+                  1674.2427579749663
+                ],
+                [
+                  205.5230933319387,
+                  1674.4724671580527
+                ],
+                [
+                  206.00107503023088,
+                  1675.2238869922983
+                ],
+                [
+                  205.80099224831852,
+                  1676.1234765022248
+                ],
+                [
+                  205.35223110708768,
+                  1676.4089355793444
+                ],
+                [
+                  204.3106603165639,
+                  1676.1772739391995
+                ],
+                [
+                  204.06187241693834,
+                  1675.7861623904375
+                ],
+                [
+                  204.39111722860912,
+                  1674.3058492123323
+                ]
+              ]
+            ],
+            "observed_axis_motion_evidence": {
+              "basis": "OBSERVED_POSITION_AXIS_DISPLACEMENT_NOT_FULL_2D_POINT",
+              "axis": [
+                0.003460710686063524,
+                -0.999994011722844
+              ],
+              "sources": 20,
+              "span_s": 4.835,
+              "speed_component_mps": 1.9034375286435434,
+              "sigma_mps": 0.054475561984312,
+              "unobserved_axis_can_never_prove_static": true
+            }
+          }
+        ],
+        "nontraffic_components": [
+          {
+            "reason": "NO_NEAR_NATIVE_TRAFFIC_LINK",
+            "center_xy": [
+              214.14689400391921,
+              1702.9243580056002
+            ]
+          },
+          {
+            "reason": "NO_NEAR_NATIVE_TRAFFIC_LINK",
+            "center_xy": [
+              214.17759165800763,
+              1696.2079209449387
+            ]
+          },
+          {
+            "reason": "INSUFFICIENT_VEHICLE_SURFACE_SUPPORT",
+            "center_xy": [
+              205.96542983449007,
+              1673.247122014044
+            ]
+          },
+          {
+            "reason": "D_INFERRED_VEHICLE_CENTER_HAS_NO_NATIVE_TRAFFIC_SUPPORT",
+            "native_link": "A219BS010313",
+            "raw_center_xy": [
+              213.88109203251335,
+              1741.027943132154
+            ],
+            "fitted_center_xy": [
+              214.8347209228493,
+              1741.024932992411
+            ],
+            "length_prior_m": 4.93,
+            "width_prior_m": 2.12,
+            "observed_span_m": [
+              3.8806223749243145,
+              0.3722239571352759
+            ],
+            "raw_collision_solids_unchanged": true
+          }
+        ],
+        "observation_models": [
+          {
+            "reason": "D_EGO_VIEW_CONSISTENT_PASSENGER_FACE_PRIOR",
+            "native_link": "A219BS010311",
+            "raw_center_xy": [
+              205.0314737235846,
+              1675.3258467771552
+            ],
+            "fitted_center_xy": [
+              205.04051410217352,
+              1673.9420912981159
+            ],
+            "length_prior_m": 4.93,
+            "width_prior_m": 2.12,
+            "observed_span_m": [
+              2.1611558422935104,
+              1.9359178934902843
+            ],
+            "base_reason": "PASSENGER_RECTANGLE_VISIBLE_FACE_MODEL",
+            "view_constraints": [
+              {
+                "axis": "longitudinal",
+                "kind": "LOW_VISIBLE_FACE",
+                "observed_bounds": [
+                  -1675.1931058432244,
+                  -1673.031950000931
+                ],
+                "ego_projection": -1689.124129686895,
+                "sensor_origin_projections": [
+                  -1687.934129856413,
+                  -1688.6931297482918
+                ]
+              },
+              {
+                "axis": "lateral",
+                "kind": "FULL_SPAN_MIDPOINT",
+                "observed_bounds": [
+                  213.75144251695912,
+                  215.6873604104494
+                ],
+                "ego_projection": 214.7464121540608,
+                "sensor_origin_projections": [
+                  214.74577697485017,
+                  214.74618210175845
+                ]
+              }
+            ],
+            "view_correction_m": 0.0,
+            "raw_collision_solids_unchanged": true,
+            "observed_position_axes": 2,
+            "unobserved_position_intervals": 0,
+            "native_heading_rad": -1.565012153389037,
+            "raw_support_owner": 1
+          }
+        ],
+        "native_reference_evidence": "ORIGINAL_HD_MAP_A2_CENTERLINE_ALIGNMENT_WITHIN_0.05M",
+        "raw_collision_solids_unchanged": true,
+        "implementation_sha256": "da67851ec51d2856d37946b5838adf630ddd8e1f5de52095f9d41aa338bfd3aa",
+        "files": {
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/adaptive_ego_velocity.py": "487f60b8a548d44b41dd73858447991dd3a45cafe3a417de2ccedac9e98ccf1d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ancillary_surfaces.py": "17fb42a59260a8c34da40ec7e55acc3aae6f0337d3f9216f301e88f3695db3e0",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/auxiliary_frame.py": "fd744e2f4bbdd747256b043f8d8607835d4529cd612aad53d53374047b5d3f69",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/cached_normal.py": "f1448248aa1e359739c18f4a1442b2c337f5bd23d20c9b90298939f974136ea4",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/cloud_coordinator.py": "5568089b371b8164dd8859fdf163997fcda7be6dd71e36fb6e614d23823c3011",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/cloud_redundancy.py": "5242221bc3ef62cd188dd42cf709bf06a899c10bbb3f8bc0e5148440839d62a9",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/command_envelope.py": "d7f6380a13bc2b01f047d21fce93a787c976e5c1b677ffe50668628b6facba06",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/completion_space.py": "2f0c49f1ba302c2eced8c4ccb8119e8fa106656422fd43c82c2b0d17ee0dcfc3",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/coverage.py": "cb524fec9c437e1d63e98d2d242f32c5c32aca8e647e0e91fbf1e14a3945baf7",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/deadline.py": "75b16cde1730b5d07c8290dce55cbe1e9a153d45612149874cc84123d3065508",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/dynamic_rollout.py": "a86bf638da572fb725cfc9a741731d9247d11542e94c35b757d306568a1faf8d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ego_ingress.py": "47f2a4e89cd26ffdb80e6b61905f28da36d3bc240a38345496e4888c8c63de26",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/epoch_ingress.py": "1f6653c1c45b1a1e1969f5f13ac65edf8551e2b1c2e37081824dc0bf0d430f64",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/fixed_sensor_calibration.py": "bef240c01487a5dd54b91ee342e17466b8ac2c52830609177a54e073c2dac947",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/geometry_bounds.py": "dbbac3c7d39e69dd62b0fd086af9696c3f2d82659ab349e7b1e9d9cee57b44e6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/geometry_ops.py": "60e1ccdc9b65194b249dac9f4338275c3d75853e9cd6e88af9ab5627973e83ae",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ground_neighbors.py": "ae5cbf7b8b21a27dd6464c9535007af88a0db489f498e7ff8890eada9c59cf0f",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/guarded_control.py": "e2fc1a7d147d16b2615f4a2fde82ece21c331bf4516161569b2f3b1716af8ae8",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/imu_transport.py": "ff28cc1a4e29625acf40e577547f008960b33262392645122413ea61314c930c",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/kinematic_time.py": "5d265ec003553fdbe75c477cb97e95d4e7e057c0db0430d6989abca546c115ec",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/lane_clearance.py": "a531239283d0e0f9cc7f86b33f3dcd855f378cc5a0f4eff4da1bd45ed816160a",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/main_perception.py": "f3b99c314cd026e05dac6bd0237ee2b2ff9faaade0ba055848fbae9b43d128ad",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/motion_occupancy.py": "cd44ba39961009946456adaca09b1f520c61ec13768e2fc23d643fc5617427e3",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/native_handoff.py": "c5814f2041c7d85667d7585c85f075fd587b3fdaa8d8739ef06da83f195f6d80",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/native_section.py": "e304d0b8262b8cb27d6e552e0020a34aaf261069f4f0453faf49b10942a4cbd6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/native_support_bounds.py": "26fedcd95cfddf6cbcca3570bec818483dbc43a18f702eada1c4a9cf611563d8",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/node.py": "822d6b810865c4e9548b4fd5873e6e467f18bb7f717f4bdd66f1ddb684a5afcc",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/observation_properties.py": "a806ac64ba3f4448433b1068cc2fff5a495828c5c0df4916ff362fecf964b551",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/paired_clouds.py": "3cb7d73914e4ba4685804188317f332dfa6b203c8689abeb153279d98c4ef292",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/paired_scene.py": "0a916d3d86478b765f9f005a693c83ae8aff03fd9c2471f2eca6ddbf4c0b22d6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/planner.py": "1ca63c5cd72de75be40cdd732891da3a9ba11f5354b9d2065c21f588f3f285ab",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/preparation.py": "118b7b66ebfd78c7f1d7222c69d82bc1611736f48d00f6fe272b840d00899d26",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/prepared_pp.py": "40fc9d06a1fefc6f6bc7639d54e4b1e80c7871ba6d0c2d7e5e51324904d03749",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/provenance.py": "b46304aca5f85759809e0f8a63fe0abe85d09a506db424472de89101e82cfb1d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/queued_source.py": "ce68ece17a851925a7d9b69893a5e1af8d42ba100fa5fd7b2414f907e6f74ad2",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/radius_components.py": "f1cfb10fe593f23894bbcc04555c71d4fcb071a10b61c92054fa1de7c47c73e2",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/raw_cloud_transport.py": "b99d240d706eb0348487f41d3628cfe82794576645016fca0fbbafa8d1fe6fab",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/ray_transport.py": "9d8b6e73c94e1a37c1339f5a0b3209d9031578c6d7b1d411ffcbc592aa76be79",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_cloud_coordinator.py": "415ea24961f4e0a46483851622914df2b3c0a5a17c6e6aea614ea2053dede5cf",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_history.py": "e4c535185a86b458357a86fe2e120ea06b00cb319a58bfbebc17bbc990a07f79",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_sensing.py": "c7ed3c86dbdd4b989e51cf8647b6637e9da21a72b919a91a5e09066fdc0f3b49",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_tracking.py": "39d798fb9e970bbaed67bcd21d28e435da30c6cad97d9a91e9fe1f31acb71c06",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/rear_view_pairs.py": "e698651872a78f013928d29838ef9af7604610be625cb015682ada656a992444",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/reported_time.py": "cf3b5f54ed652ee75d29cc310f132efd390448dfc01344424655a1b2a38b2a6d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/return_safety.py": "c062062375ba0258881cf7877ca8037d787a15f6b2adcccf17b574e7f75a5f7c",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/road_kinematics.py": "e465dcf3de0691e3e3aa8908c7397b18720ea375973c86995e6d10ced2abaa01",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/roof_front_perception.py": "0ed85af6385e6de111a8c252717d10272abbf561b1aa07aba6500a0b03c52e52",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/scene_memory.py": "35ce280bb815efe7608ed0d61a86308cf217ed492d90427b225f7a328dbdf950",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/serialized_perception.py": "ddaed570ef5f35fc3d1320f09ebbfd4210366da13a29ae9f1e910c5f338184e4",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/serialized_roof_perception.py": "e57bd2e5779bfd37dfb710e44964f94aaea277f6d8f04b37efbabd4f9063b425",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/serialized_rpc.py": "762057da6f2c02af44185a5f30047ef5f449907e7cf397164ff4037b87acc8b1",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/shared_view.py": "05ca504a4c9e35773d668005fe65ea96cca931d5ac22b43d371f39248f6c7798",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/snapshot_wire.py": "5f6ca6f06d3cae155c8d570a69231b117f263c5e32346b9b443ea413875cfe7d",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_association.py": "2b8650dd1cbf7b88f6bc0c7e1d851328f933d32efffe8e9bc0aae43b663fa567",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_ego_speed.py": "1399888545cb6dc3e9949859aebfb3f98aca604ab96cf4f8e8e3b1be2737f9f0",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_retry.py": "31163298600f2aa1acfdce0366f83202d4482a0ba7af3f0582b9cbc7b3bb4207",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/source_wakeup.py": "4cfd92901ef824f925b2c85503ee2ae5076d5e7f64bdd65946b616cce350f6fa",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/speed_policy.py": "bf916e0b4fdc9a84019404dd20979b6c5409ed6ef0bf5691f467965333abe133",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/static_memory.py": "9b07d3fe828be28f68bbe658b418801b739c530e6d5211c1cac8e6f9b1e0ddbb",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/surface_join.py": "2e570dc6cf17780de139a3fe9a6646f7391ffa6dd3447c3625e7983a4a5525c6",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/surface_owner.py": "712c53c765fe4f784eb6096945a34c336b2682b43a8bde45d77cf4e196f4e9db",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/throughput_roof.py": "f7f0ba73ea9ccb435e21821d1fea3c31d74636d94cf30a32b7a905ca576345df",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/throughput_roof_node.py": "9cb9b9870ab02b586c2c23ec3303749e1a3853d2d27f65c3b32e635ab9ea7f80",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/timing_trace.py": "0c7567dc11441b0e49bb037cb94bff8313f6624605cf5f09e89eff6908b39f76",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/tracking_node.py": "985311b54debd053630aa57afd0216c2de3e7f89a5131c75390a53f4ff442fc0",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/traffic.py": "19f7a89586c23ebc166958570693743423d3fccdc5de3d2d7f687d91a019acb8",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/trajectory.py": "fcdf82176a28c6b93f6c12caf7309396befa5fa1a5bb778890d7cf2ba91f1e44",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/vector_pp.py": "1ac32224b9ec08d39a8c5ab27840476327f5ef112698934d4f25509b7b5f68e3",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/vehicle_observation.py": "ad8a474d6268d4e30d9558a8240a07151bc83b1e9a8597940e945296e70b77a4",
+          "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_first_native_section_20261122_r9/runtime/edgenode_dynamic_overtake/view_tracker.py": "92a92591a0f098f8fb444193452735944cf9e7fbfdae045201d2528e48d36fc7",
+          "native_radius_source": "f1edadee8248bad1b05c492ac1a0f47c7f12440987b5e7dca6b8301a5d360e59",
+          "native_radius_binary": "551b9e158908874c9451f64c26154abd5bcc87ad7df2a1c0bfd024f8fcbb2f24",
+          "native_bounds_source": "d22fcddb0c57332d50889431ab0f239690fbb35111ea098b72a794bf26e377f2",
+          "native_bounds_binary": "eafe49304d4c2c29eb49596617af8bceac5124b5ae5b626c58cf1f2abb3affe2",
+          "native_ground_source": "09bd4c626bdee9465399415a0aabb27a56f63215e8da62330203424dfbafb7c2",
+          "native_ground_binary": "0581989a0abf204adb3290acdb5bf8f1c48c33a06e33d6f5c78c301cdb19b36d"
+        },
+        "errors": 0,
+        "actor_api_used": false,
+        "vehicle_commands_published": false,
+        "base_tracking_files": {
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/ego_history.py": "0820f7c5472f661aae7173e0335d43ae25afabf4bed63d2698ffcb5153c333c1",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/kinematics.py": "99b75b60f5bb12c551f820209358025632e4988a26f74a938ef9c6d0f386a070",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/node.py": "585b535a8d567cc2418ae0bd15cce52ca21782138b733d4589acbf04c2c69b4c",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/normal_node.py": "65c76c70d4bbc04d31b2652d348163ec99d214d81e8a42e7a8739a1d690f276c",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/provenance.py": "a7769db4bc3553b902a319bc05565bdae8fbdb9b028adc38f34d308c89ea51d6",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/stationary_hypothesis.py": "b800871a70b9d7443ad9aa5c32ca869feb9c14ba4c11805c057f98a90951f325",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/tracker.py": "4916c275b69980e6996b1eb6f0d6f65ba0447d2ce78443c42148384a87086d7f",
+          "/workspace/ros2_ws/build/edgenode_dynamic_tracking/edgenode_dynamic_tracking/vehicle_observation.py": "1e227f8f9704060959e02af68e66e1d4f5c2f2942fdcaf766d84e056d7df3974"
+        },
+        "base_tracking_implementation_sha256": "6aa36ba2836584ea398c7fa056bca06c8785d94c9d179af6ea35be654957718d",
+        "process_assumption": {
+          "longitudinal_acceleration_std_mps2": 1.5,
+          "lateral_acceleration_std_mps2": 0.15,
+          "isotropic_when_unaligned": true,
+          "visible_face_hypothesis": "EGO_VIEW_CONSISTENT_D_PRIOR"
+        },
+        "localization_source_ego_speed_mps": 2.780293220670393,
+        "source_ego_speed": {
+          "speed_mps": 2.0834608335599887,
+          "velocity_xy_mps": [
+            0.01034260210303728,
+            -2.083435162312526
+          ],
+          "source_bracket_ns": [
+            1795376614753000000,
+            1795376615053000000
+          ],
+          "basis": "SOURCE_RAW_EGO_POSITION_DISPLACEMENT_SAME_CLOCK_AS_TRACKS_NO_EXTRAPOLATION"
+        },
+        "source_ego_ingress": {
+          "basis": "ORIGINAL_EGO_POSITION_QUEUE_DRAIN_V1",
+          "depth": 64,
+          "requested_source_ns": 1795376615053000000,
+          "source_clock_unchanged": true,
+          "drained_this_lookup": 0,
+          "total_drained": 1197,
+          "history_rows": 500,
+          "latest_source_ns": 1795376615131000000,
+          "interpolation_max_gap_ns": 250000000,
+          "original_ego_single_subscription": true,
+          "kinematic_history_rows": 500,
+          "latest_kinematic_source_ns": 1795376615131000000,
+          "ready_sample": true
+        },
+        "observation_scene": {
+          "source_ns": 1795376615053000000,
+          "points": [
+            [
+              205.90587450856916,
+              1675.4623692960267
+            ],
+            [
+              205.90794447562925,
+              1675.954625780872
+            ],
+            [
+              205.70249692092182,
+              1676.1618084696781
+            ],
+            [
+              204.35489486045716,
+              1676.1674752144775
+            ],
+            [
+              204.15015486070695,
+              1675.9644498915516
+            ],
+            [
+              204.14806795945893,
+              1675.4681663069607
+            ],
+            [
+              204.23960142048682,
+              1675.3758597881583
+            ],
+            [
+              205.81196664488942,
+              1675.369247901223
+            ],
+            [
+              214.02790320105527,
+              1717.5108049087298
+            ],
+            [
+              214.2080130649862,
+              1717.5150313787701
+            ],
+            [
+              214.2951296993598,
+              1717.6063348307512
+            ],
+            [
+              214.2831758965481,
+              1718.1157428656834
+            ],
+            [
+              214.2712220937364,
+              1718.6251509006156
+            ],
+            [
+              214.04719472138765,
+              1718.8389052577968
+            ],
+            [
+              213.99676567904442,
+              1718.8377218865367
+            ],
+            [
+              214.01233444004984,
+              1718.1742633976332
+            ],
+            [
+              213.9702176256086,
+              1719.1863839297016
+            ],
+            [
+              214.02019559710016,
+              1719.1878680340071
+            ],
+            [
+              214.00047570668016,
+              1719.851945429122
+            ],
+            [
+              213.9807558162602,
+              1720.5160228242369
+            ],
+            [
+              213.94131603542021,
+              1721.8441776144666
+            ],
+            [
+              213.89133806392866,
+              1721.842693510161
+            ],
+            [
+              213.93077784476864,
+              1720.5145387199314
+            ],
+            [
+              213.9504977351886,
+              1719.8504613248165
+            ],
+            [
+              213.90955096226213,
+              1722.2452615169043
+            ],
+            [
+              213.9398121296095,
+              1723.522622111929
+            ],
+            [
+              213.97007329695685,
+              1724.7999827069536
+            ],
+            [
+              213.9200873199156,
+              1724.8011668941144
+            ],
+            [
+              213.90495673624193,
+              1724.162486596602
+            ],
+            [
+              213.88982615256825,
+              1723.5238062990895
+            ],
+            [
+              213.87469556889457,
+              1722.8851260015772
+            ],
+            [
+              213.85956498522089,
+              1722.2464457040649
+            ],
+            [
+              213.91563769868654,
+              1725.3111597625839
+            ],
+            [
+              213.96563458208135,
+              1725.3117181986202
+            ],
+            [
+              213.95286337441343,
+              1726.4551268237199
+            ],
+            [
+              213.9464777705795,
+              1727.0268311362697
+            ],
+            [
+              213.94009216674553,
+              1727.5985354488196
+            ],
+            [
+              213.89009528335072,
+              1727.5979770127833
+            ],
+            [
+              213.89648088718465,
+              1727.0262727002334
+            ],
+            [
+              213.9028664910186,
+              1726.4545683876836
+            ],
+            [
+              213.9528075072602,
+              1728.237195380907
+            ],
+            [
+              213.96094124666337,
+              1728.7563014037696
+            ],
+            [
+              213.96907498606654,
+              1729.2754074266325
+            ],
+            [
+              213.98534246487287,
+              1730.3136194723577
+            ],
+            [
+              213.9353485994817,
+              1730.3144028134382
+            ],
+            [
+              213.92721486007852,
+              1729.7952967905755
+            ],
+            [
+              213.91908112067534,
+              1729.2761907677127
+            ],
+            [
+              213.90281364186902,
+              1728.2379787219875
+            ],
+            [
+              213.99307916194812,
+              1731.0720917092824
+            ],
+            [
+              213.99619757454036,
+              1731.2681986228824
+            ],
+            [
+              213.99931598713263,
+              1731.4643055364827
+            ],
+            [
+              214.00555281231715,
+              1731.856519363683
+            ],
+            [
+              213.95555913063637,
+              1731.8573143429298
+            ],
+            [
+              213.94932230545186,
+              1731.4651005157295
+            ],
+            [
+              213.94620389285961,
+              1731.2689936021295
+            ],
+            [
+              213.94308548026734,
+              1731.0728866885293
+            ],
+            [
+              214.1476175034335,
+              1698.0468420155767
+            ],
+            [
+              214.19761352722767,
+              1698.0474727332426
+            ],
+            [
+              214.18855612855174,
+              1698.7654388599726
+            ],
+            [
+              214.17949872987577,
+              1699.4834049867027
+            ],
+            [
+              214.17044133119987,
+              1700.201371113433
+            ],
+            [
+              214.1613839325239,
+              1700.919337240163
+            ],
+            [
+              214.11138790872974,
+              1700.9187065224971
+            ],
+            [
+              214.1295027060816,
+              1699.482774269037
+            ],
+            [
+              214.12165591296366,
+              1701.0045018666929
+            ],
+            [
+              214.19903197266967,
+              1701.0051744339178
+            ],
+            [
+              214.3592185091486,
+              1701.1681701309922
+            ],
+            [
+              214.34774394850442,
+              1702.4882705709285
+            ],
+            [
+              214.33626938786026,
+              1703.8083710108651
+            ],
+            [
+              214.2139952847436,
+              1703.9285377725091
+            ],
+            [
+              214.09624854064114,
+              1703.9275142957226
+            ],
+            [
+              214.1089522268024,
+              1702.4660080812077
+            ],
+            [
+              214.170721069033,
+              1704.0340464240155
+            ],
+            [
+              214.17829705333114,
+              1705.4981056114348
+            ],
+            [
+              214.18208504548025,
+              1706.2301352051445
+            ],
+            [
+              214.1858730376293,
+              1706.962164798854
+            ],
+            [
+              214.08928410979757,
+              1706.9626646121178
+            ],
+            [
+              214.0817081254994,
+              1705.4986054246986
+            ],
+            [
+              214.07792013335035,
+              1704.766575830989
+            ],
+            [
+              214.07413214120126,
+              1704.0345462372793
+            ],
+            [
+              214.09308045917575,
+              1707.1106492753574
+            ],
+            [
+              214.17308804228483,
+              1707.1107053793849
+            ],
+            [
+              214.17280741438773,
+              1707.5108969676212
+            ],
+            [
+              214.17266710043918,
+              1707.7109927617391
+            ],
+            [
+              214.17252678649064,
+              1707.9110885558573
+            ],
+            [
+              214.09251920338156,
+              1707.91103245183
+            ],
+            [
+              214.0926595173301,
+              1707.7109366577117
+            ],
+            [
+              214.09279983127865,
+              1707.5108408635936
+            ],
+            [
+              214.19516041755435,
+              1695.8555812867037
+            ],
+            [
+              214.200494061363,
+              1696.2113511980954
+            ],
+            [
+              214.20316088326737,
+              1696.389236153791
+            ],
+            [
+              214.20582770517169,
+              1696.5671211094868
+            ],
+            [
+              214.15583332110285,
+              1696.5678706170436
+            ],
+            [
+              214.1504996772942,
+              1696.212100705652
+            ],
+            [
+              214.14783285538982,
+              1696.0342157499563
+            ],
+            [
+              214.1451660334855,
+              1695.8563307942604
+            ],
+            [
+              214.4881058152607,
+              1647.7470459698625
+            ],
+            [
+              214.48939788264403,
+              1648.218173926018
+            ],
+            [
+              214.4906899500273,
+              1648.6893018821731
+            ],
+            [
+              214.4932740847939,
+              1649.6315577944838
+            ],
+            [
+              214.4432742708252,
+              1649.6316949188636
+            ],
+            [
+              214.4419822034419,
+              1649.1605669627083
+            ],
+            [
+              214.4406901360586,
+              1648.689439006553
+            ],
+            [
+              214.438106001292,
+              1647.7471830942422
+            ],
+            [
+              214.46071385654872,
+              1650.2243761490156
+            ],
+            [
+              214.51071011806346,
+              1650.2249877326574
+            ],
+            [
+              214.5022846357166,
+              1650.9137612546294
+            ],
+            [
+              214.49385915336973,
+              1651.6025347766015
+            ],
+            [
+              214.47700818867602,
+              1652.9800818205454
+            ],
+            [
+              214.4270119271613,
+              1652.9794702369036
+            ],
+            [
+              214.443862891855,
+              1651.6019231929597
+            ],
+            [
+              214.45228837420186,
+              1650.9131496709874
+            ],
+            [
+              214.44591314151353,
+              1653.5425255372284
+            ],
+            [
+              214.4958873165751,
+              1653.5441324058957
+            ],
+            [
+              214.47918753686596,
+              1654.0635013697279
+            ],
+            [
+              214.4624877571568,
+              1654.58287033356
+            ],
+            [
+              214.44578797744765,
+              1655.1022392973923
+            ],
+            [
+              214.4290881977385,
+              1655.6216082612245
+            ],
+            [
+              214.37911402267693,
+              1655.6200013925572
+            ],
+            [
+              214.41251358209522,
+              1654.5812634648928
+            ],
+            [
+              214.42492422953526,
+              1656.055698590992
+            ],
+            [
+              214.42806893409372,
+              1656.7605037422825
+            ],
+            [
+              214.4312136386522,
+              1657.465308893573
+            ],
+            [
+              214.43435834321065,
+              1658.1701140448633
+            ],
+            [
+              214.43750304776913,
+              1658.8749191961538
+            ],
+            [
+              214.38750354345476,
+              1658.875142284292
+            ],
+            [
+              214.38121413433782,
+              1657.4655319817111
+            ],
+            [
+              214.37492472522092,
+              1656.0559216791303
+            ],
+            [
+              214.39714295750147,
+              1659.2379420503937
+            ],
+            [
+              214.44714084876,
+              1659.2384014736183
+            ],
+            [
+              214.43490670932366,
+              1660.5698125566994
+            ],
+            [
+              214.42878963960553,
+              1661.2355180982402
+            ],
+            [
+              214.42267256988734,
+              1661.9012236397807
+            ],
+            [
+              214.3726746786288,
+              1661.9007642165561
+            ],
+            [
+              214.37879174834697,
+              1661.2350586750156
+            ],
+            [
+              214.38490881806516,
+              1660.569353133475
+            ],
+            [
+              214.42631461510146,
+              1662.2040344492968
+            ],
+            [
+              214.4273698830377,
+              1662.8995593993252
+            ],
+            [
+              214.42842515097394,
+              1663.5950843493536
+            ],
+            [
+              214.43053568684638,
+              1664.98613424941
+            ],
+            [
+              214.38053574239558,
+              1664.9862101105825
+            ],
+            [
+              214.37842520652313,
+              1663.595160210526
+            ],
+            [
+              214.37736993858692,
+              1662.8996352604977
+            ],
+            [
+              214.3763146706507,
+              1662.2041103104693
+            ],
+            [
+              214.41620290003414,
+              1665.2312580829323
+            ],
+            [
+              214.4163978898777,
+              1665.8895144445935
+            ],
+            [
+              214.41659287972124,
+              1666.547770806255
+            ],
+            [
+              214.41698285940834,
+              1667.8642835295775
+            ],
+            [
+              214.36698285960202,
+              1667.8642983406644
+            ],
+            [
+              214.36678786975847,
+              1667.2060419790032
+            ],
+            [
+              214.36659287991492,
+              1666.5477856173418
+            ],
+            [
+              214.36620290022782,
+              1665.231272894019
+            ],
+            [
+              214.4274839315273,
+              1668.063366516647
+            ],
+            [
+              214.4289110444765,
+              1668.775136792321
+            ],
+            [
+              214.43033815742575,
+              1669.486907067995
+            ],
+            [
+              214.43176527037497,
+              1670.198677343669
+            ],
+            [
+              214.43319238332418,
+              1670.910447619343
+            ],
+            [
+              214.38319248182643,
+              1670.9105478700967
+            ],
+            [
+              214.380338255928,
+              1669.4870073187492
+            ],
+            [
+              214.37748403002954,
+              1668.063466767401
+            ],
+            [
+              214.3455027337078,
+              1671.062952871106
+            ],
+            [
+              214.43129814242045,
+              1671.0648210142933
+            ],
+            [
+              214.39991088094553,
+              1672.5062966702362
+            ],
+            [
+              214.38421725020808,
+              1673.2270344982078
+            ],
+            [
+              214.36852361947064,
+              1673.9477723261793
+            ],
+            [
+              214.27753649043927,
+              1673.9457911364188
+            ],
+            [
+              214.3088672286276,
+              1672.5069113406353
+            ],
+            [
+              214.34019796681594,
+              1671.0680315448517
+            ],
+            [
+              214.27545190910269,
+              1674.0559257986129
+            ],
+            [
+              214.37525796801884,
+              1674.05732328686
+            ],
+            [
+              214.3651428119954,
+              1674.7797292605635
+            ],
+            [
+              214.35502765597198,
+              1675.5021352342667
+            ],
+            [
+              214.33479734392515,
+              1676.9469471816733
+            ],
+            [
+              214.2364415361622,
+              1676.945569999898
+            ],
+            [
+              214.235011591481,
+              1676.9440994422728
+            ],
+            [
+              214.25523175029184,
+              1675.500012620443
+            ],
+            [
+              214.3641474460805,
+              1677.023426945385
+            ],
+            [
+              214.36644909645653,
+              1678.4947710086092
+            ],
+            [
+              214.36875074683255,
+              1679.9661150718332
+            ],
+            [
+              214.2806078964589,
+              1679.9662529553032
+            ],
+            [
+              214.27945707127088,
+              1679.230580923691
+            ],
+            [
+              214.27830624608288,
+              1678.494908892079
+            ],
+            [
+              214.27715542089484,
+              1677.759236860467
+            ],
+            [
+              214.27600459570684,
+              1677.0235648288547
+            ],
+            [
+              214.42393930833902,
+              1680.076994681298
+            ],
+            [
+              214.4890822785847,
+              1682.8287902634713
+            ],
+            [
+              214.3338424229453,
+              1682.991558286505
+            ],
+            [
+              214.24134637831654,
+              1682.9937479357372
+            ],
+            [
+              214.2067307677449,
+              1681.5315013742731
+            ],
+            [
+              214.17211515717324,
+              1680.0692548128088
+            ],
+            [
+              214.22126676834318,
+              1680.0177196542238
+            ],
+            [
+              214.35838638113538,
+              1680.0144736359098
+            ],
+            [
+              214.21200323465246,
+              1683.0205357585874
+            ],
+            [
+              214.29377481941503,
+              1683.0215357387517
+            ],
+            [
+              214.28474664852945,
+              1683.7597982234151
+            ],
+            [
+              214.2757184776439,
+              1684.4980607080786
+            ],
+            [
+              214.25766213587272,
+              1685.9745856774055
+            ],
+            [
+              214.20766587313045,
+              1685.9739742758877
+            ],
+            [
+              214.17627912975675,
+              1685.941810375221
+            ],
+            [
+              214.1941411822046,
+              1684.4811730669041
+            ],
+            [
+              214.2463277547178,
+              1686.0105360039095
+            ],
+            [
+              214.29632238480403,
+              1686.011268917643
+            ],
+            [
+              214.28547390881994,
+              1686.7512817172044
+            ],
+            [
+              214.27462543283588,
+              1687.491294516766
+            ],
+            [
+              214.2637769568518,
+              1688.2313073163273
+            ],
+            [
+              214.25292848086775,
+              1688.9713201158888
+            ],
+            [
+              214.2029338507815,
+              1688.9705872021552
+            ],
+            [
+              214.22463080274966,
+              1687.4905616030323
+            ],
+            [
+              214.20299593534182,
+              1689.0031438470185
+            ],
+            [
+              214.25299489517727,
+              1689.0034666710785
+            ],
+            [
+              214.2499443891785,
+              1689.4759287511579
+            ],
+            [
+              214.2468938831797,
+              1689.9483908312377
+            ],
+            [
+              214.24384337718092,
+              1690.420852911317
+            ],
+            [
+              214.24079287118212,
+              1690.8933149913967
+            ],
+            [
+              214.19079391134667,
+              1690.8929921673366
+            ],
+            [
+              214.19689492334425,
+              1689.9480680071777
+            ],
+            [
+              204.4903009573865,
+              1674.2427579749663
+            ],
+            [
+              205.5230933319387,
+              1674.4724671580527
+            ],
+            [
+              206.00107503023088,
+              1675.2238869922983
+            ],
+            [
+              205.80099224831852,
+              1676.1234765022248
+            ],
+            [
+              205.35223110708768,
+              1676.4089355793444
+            ],
+            [
+              204.3106603165639,
+              1676.1772739391995
+            ],
+            [
+              204.06187241693834,
+              1675.7861623904375
+            ],
+            [
+              204.39111722860912,
+              1674.3058492123323
+            ],
+            [
+              205.8754219117708,
+              1673.1861863535148
+            ],
+            [
+              205.92481485183816,
+              1673.2049408901325
+            ],
+            [
+              205.97420779190557,
+              1673.2236954267505
+            ],
+            [
+              206.07299367204033,
+              1673.261204499986
+            ],
+            [
+              206.05524500679326,
+              1673.3079483239837
+            ],
+            [
+              206.00585206672588,
+              1673.289193787366
+            ],
+            [
+              205.9564591266585,
+              1673.2704392507483
+            ],
+            [
+              205.85767324652372,
+              1673.2329301775126
+            ],
+            [
+              213.83027481337663,
+              1739.0788907127912
+            ],
+            [
+              213.88017489027547,
+              1739.082050226281
+            ],
+            [
+              213.8679470200903,
+              1739.2751722574255
+            ],
+            [
+              213.8557191499051,
+              1739.4682942885704
+            ],
+            [
+              213.83126340953476,
+              1739.85453835086
+            ],
+            [
+              213.78136333263592,
+              1739.8513788373702
+            ],
+            [
+              213.7935912028211,
+              1739.6582568062254
+            ],
+            [
+              213.80581907300626,
+              1739.4651347750807
+            ],
+            [
+              214.10745337273943,
+              1740.2858437923128
+            ],
+            [
+              214.13716774622944,
+              1742.7459392547723
+            ],
+            [
+              213.92972873326707,
+              1742.9584506576869
+            ],
+            [
+              213.83457536988433,
+              1742.9595999718583
+            ],
+            [
+              213.81741130094235,
+              1741.5385621655025
+            ],
+            [
+              213.8002472320004,
+              1740.117524359147
+            ],
+            [
+              213.8166126067174,
+              1740.1007588110917
+            ],
+            [
+              213.91660531295278,
+              1740.0995510447003
+            ],
+            [
+              214.1086538540026,
+              1692.9478441480858
+            ],
+            [
+              214.22511365342086,
+              1692.947909487106
+            ],
+            [
+              214.28549297421796,
+              1693.0083565967934
+            ],
+            [
+              214.2849464307321,
+              1693.9825117734522
+            ],
+            [
+              214.28439988724628,
+              1694.956666950111
+            ],
+            [
+              214.24395128713178,
+              1694.9970701888221
+            ],
+            [
+              214.10750419188412,
+              1694.9969936360585
+            ],
+            [
+              214.10807902294337,
+              1693.972418892072
+            ],
+            [
+              214.10357090276298,
+              1695.0002325223418
+            ],
+            [
+              214.20036058761707,
+              1695.0008630345594
+            ],
+            [
+              214.1954835511432,
+              1695.7495350033912
+            ],
+            [
+              214.19060651466935,
+              1696.4982069722232
+            ],
+            [
+              214.18085244172164,
+              1697.995550909887
+            ],
+            [
+              214.08406275686758,
+              1697.9949203976694
+            ],
+            [
+              214.08893979334144,
+              1697.2462484288376
+            ],
+            [
+              214.0938168298153,
+              1696.4975764600056
+            ],
+            [
+              214.0921319247467,
+              1698.0017494152025
+            ],
+            [
+              214.18679030755908,
+              1698.0030748959216
+            ],
+            [
+              214.34976323606125,
+              1698.1706767916928
+            ],
+            [
+              214.3120145295968,
+              1700.8664772329128
+            ],
+            [
+              214.17979256822318,
+              1700.9950473792
+            ],
+            [
+              214.07980237067738,
+              1700.9936472382406
+            ],
+            [
+              214.05065674295565,
+              1700.963673778817
+            ],
+            [
+              214.07139433385115,
+              1699.4827115970097
+            ],
+            [
+              214.08127055271902,
+              1701.0046881801502
+            ],
+            [
+              214.18848722969278,
+              1701.0050452103974
+            ],
+            [
+              214.35162158742006,
+              1701.1692696690534
+            ],
+            [
+              214.34274789169177,
+              1703.834052768325
+            ],
+            [
+              214.17584475925437,
+              1703.99984801914
+            ],
+            [
+              214.07319712581247,
+              1703.999506203753
+            ],
+            [
+              214.07130419022886,
+              1703.9976006191428
+            ],
+            [
+              214.07628737147394,
+              1702.5011443996466
+            ],
+            [
+              214.06932230349705,
+              1704.0094437004302
+            ],
+            [
+              214.17696005566364,
+              1704.0105496959363
+            ],
+            [
+              214.1692815404164,
+              1704.7578385561278
+            ],
+            [
+              214.16160302516911,
+              1705.5051274163195
+            ],
+            [
+              214.1462459946746,
+              1706.9997051367027
+            ],
+            [
+              214.07389304498452,
+              1706.9989616983123
+            ],
+            [
+              214.03897079962377,
+              1706.96331433872
+            ],
+            [
+              214.0541465515604,
+              1705.4863790195752
+            ],
+            [
+              214.444953163027,
+              1707.278100602895
+            ],
+            [
+              214.45921470761704,
+              1709.5810843155068
+            ],
+            [
+              214.09928966425855,
+              1709.9454949072874
+            ],
+            [
+              214.024662494523,
+              1709.9459570463391
+            ],
+            [
+              214.0155716129859,
+              1708.4779426962018
+            ],
+            [
+              214.0064807314488,
+              1707.0099283460645
+            ],
+            [
+              214.01085026162295,
+              1707.005504360832
+            ],
+            [
+              214.16797456342863,
+              1707.0045313469006
+            ],
+            [
+              214.01291110967054,
+              1710.0328170460089
+            ],
+            [
+              214.13927745622652,
+              1710.0350358513347
+            ],
+            [
+              214.3146839431388,
+              1710.2167121820703
+            ],
+            [
+              214.2700433383776,
+              1712.7591029301832
+            ],
+            [
+              214.06989790675436,
+              1712.952341129625
+            ],
+            [
+              213.9699133182626,
+              1712.95058554878
+            ],
+            [
+              213.96182649720862,
+              1712.9422096671224
+            ],
+            [
+              213.98736880343958,
+              1711.4875133565654
+            ],
+            [
+              213.97894513341296,
+              1713.011085047453
+            ],
+            [
+              214.0933754500516,
+              1713.011427421626
+            ],
+            [
+              214.33627317337078,
+              1713.255783001145
+            ],
+            [
+              214.32881317605722,
+              1715.749107329666
+            ],
+            [
+              214.0976472091576,
+              1715.978894131258
+            ],
+            [
+              213.99764765675383,
+              1715.9785949337634
+            ],
+            [
+              213.97014914747,
+              1715.9509313802307
+            ],
+            [
+              213.97454714044147,
+              1714.481008213842
+            ],
+            [
+              213.95699101367953,
+              1716.0094348874843
+            ],
+            [
+              214.1083662892773,
+              1716.0096175436072
+            ],
+            [
+              214.18266639304568,
+              1716.0840971716002
+            ],
+            [
+              214.1793814033013,
+              1718.806514686186
+            ],
+            [
+              214.05816842575894,
+              1718.9274354943607
+            ],
+            [
+              213.95816849855825,
+              1718.9273148300124
+            ],
+            [
+              213.94336944949956,
+              1718.9124800234288
+            ],
+            [
+              213.94686019771797,
+              1716.0195412843273
+            ],
+            [
+              213.91964309785143,
+              1719.0142261577444
+            ],
+            [
+              213.98920783951894,
+              1719.0144087619467
+            ],
+            [
+              214.00843138649657,
+              1719.033733496365
+            ],
+            [
+              214.00463470256884,
+              1720.4801149776054
+            ],
+            [
+              214.0008380186411,
+              1721.9264964588458
+            ],
+            [
+              213.9477992208594,
+              1721.9263572344755
+            ],
+            [
+              213.91209310982788,
+              1721.8904631763394
+            ],
+            [
+              213.91586810383967,
+              1720.4523446670419
+            ],
+            [
+              213.91561409219327,
+              1722.0046161633102
+            ],
+            [
+              213.96561351291368,
+              1722.0048570525523
+            ],
+            [
+              214.01372123271682,
+              1722.0534305671374
+            ],
+            [
+              214.0070004819116,
+              1723.448402148317
+            ],
+            [
+              214.00027973110642,
+              1724.8433737294963
+            ],
+            [
+              213.9740852251886,
+              1724.8693170437045
+            ],
+            [
+              213.90181409733685,
+              1724.8689688529262
+            ],
+            [
+              213.90871409476506,
+              1723.4367925081183
+            ],
+            [
+              213.90805332856024,
+              1725.2756386304377
+            ],
+            [
+              213.96479726348932,
+              1725.2765295557772
+            ],
+            [
+              214.23868000441072,
+              1725.55914984104
+            ],
+            [
+              214.20518726413047,
+              1727.6923363054245
+            ],
+            [
+              214.01601349868258,
+              1727.875661537522
+            ],
+            [
+              213.916025822165,
+              1727.8740916507181
+            ],
+            [
+              213.86803309346521,
+              1727.8245678339563
+            ],
+            [
+              213.88804321101273,
+              1726.550103232197
+            ],
+            [
+              213.96313783828333,
+              1728.0449631084498
+            ],
+            [
+              213.98522882894616,
+              1729.4970690698055
+            ],
+            [
+              214.00731981960897,
+              1730.9491750311608
+            ],
+            [
+              213.97241799410025,
+              1730.9851551892987
+            ],
+            [
+              213.92242377803416,
+              1730.9859157548426
+            ],
+            [
+              213.89979362105683,
+              1729.498368801664
+            ],
+            [
+              213.87716346407947,
+              1728.010821848485
+            ],
+            [
+              213.92715768014543,
+              1728.010061282941
+            ],
+            [
+              213.99035587100775,
+              1731.1074989724166
+            ],
+            [
+              213.99230330571396,
+              1731.7988559170158
+            ],
+            [
+              213.99425074042017,
+              1732.490212861615
+            ],
+            [
+              213.9981456098326,
+              1733.8729267508133
+            ],
+            [
+              213.9481458071947,
+              1733.8730675917373
+            ],
+            [
+              213.91744838806426,
+              1733.8425426256338
+            ],
+            [
+              213.91359663190858,
+              1732.4751343327441
+            ],
+            [
+              213.9097448757529,
+              1731.1077260398542
+            ],
+            [
+              213.91276834423735,
+              1734.1324500115181
+            ],
+            [
+              213.96276826061762,
+              1734.1325420004555
+            ],
+            [
+              213.9999480835623,
+              1734.1698588810814
+            ],
+            [
+              213.9977347883575,
+              1735.3728793573327
+            ],
+            [
+              213.9955214931527,
+              1736.5758998335843
+            ],
+            [
+              213.9186940561996,
+              1736.5757584878622
+            ],
+            [
+              213.90829239704306,
+              1736.565318484594
+            ],
+            [
+              213.91053037064017,
+              1735.348884248056
+            ],
+            [
+              213.8868526640854,
+              1737.0959082998427
+            ],
+            [
+              213.95942556172383,
+              1737.103051757229
+            ],
+            [
+              213.93057395219006,
+              1737.396165412454
+            ],
+            [
+              213.9017223426563,
+              1737.689279067679
+            ],
+            [
+              213.8440191235888,
+              1738.275506378129
+            ],
+            [
+              213.7942595954691,
+              1738.2706084743625
+            ],
+            [
+              213.77369177957016,
+              1738.245549551224
+            ],
+            [
+              213.8302722218278,
+              1737.6707289255332
+            ]
+          ],
+          "supplemental_start_index": 216,
+          "supplemental_source_ns": 1795376615056000000,
+          "supplemental_frames": [
+            {
+              "role": "roof_front",
+              "source_ns": 1795376615056000000,
+              "obstacle_digest": "9419803aa1be93d2a219d99f6b828124b971610be5da8f8b13f9adb1e061652d",
+              "point_count": 16
+            },
+            {
+              "role": "roof_rear",
+              "source_ns": 1795376615056000000,
+              "obstacle_digest": "3750d502a2f14addf79e11efc73a932d4f6c5543f2d2e22ad40a61b80d673dc9",
+              "point_count": 144
+            }
+          ]
+        },
+        "source_support_association": {
+          "basis": "SAME_SOURCE_OVERLAP_AND_CONTAINED_PARTS_V1",
+          "merged_views": [],
+          "contained_parts": [],
+          "raw_collision_solids_unchanged": true
+        },
+        "rear_tracking_evidence": {
+          "accepted_components": 1,
+          "roi_clipped_components": 0,
+          "clipped_raw_points_preserved_for_collision": true,
+          "source_ns": 1795376615056000000
+        },
+        "fixed_sensor_fusion": {
+          "ready": true,
+          "main_reason": "",
+          "roof_reason": "",
+          "rear_reason": "",
+          "roof_source_ns": 1795376615056000000,
+          "rear_source_ns": 1795376615056000000,
+          "roof_source_age_s": 0.157046588,
+          "paired_sources": 2088,
+          "withheld_old_atomic_statuses": 0,
+          "pair_source_tolerance_s": 0.02,
+          "roof_front_rear_source_tolerance_s": 0.0,
+          "original_sensor_configuration_unchanged": true
+        },
+        "kinematic_time": {
+          "basis": "ROS_EGO_POSITION_REPORTED_SPEED_INTEGRAL_V1",
+          "first_source_ns": 1795376614465000000,
+          "last_source_ns": 1795376615053000000,
+          "first_source_bracket_ns": [
+            1795376614465000000,
+            1795376614465000000
+          ],
+          "last_source_bracket_ns": [
+            1795376615003000000,
+            1795376615094000000
+          ],
+          "source_duration_s": 0.588,
+          "position_arc_m": 1.2540291665623893,
+          "reported_speed_source_integral_m": 1.738793835284076,
+          "rate": 0.7212063564496776,
+          "reported_ego_speed_mps_at_source": 2.5962823545525127,
+          "rate_std": 0.06458097461020622,
+          "kinematic_duration_s": 0.4240693375924104,
+          "source_segments": 10,
+          "source_timestamps_unchanged": true
+        },
+        "source_body_part_ownership": {
+          "basis": "SOURCE_CONTAINED_MOVING_BODY_ANCILLARY_V1",
+          "source_ns": 1795376615053000000,
+          "accepted_fragments": 0,
+          "ambiguous_fragments": 0,
+          "maximum_fragment_extent_m": 0.75,
+          "all_raw_collision_points_unchanged": true,
+          "no_historical_static_record_removed": true
+        },
+        "d_last_pair_failure": null
+      }
+    }
+  ]
+}

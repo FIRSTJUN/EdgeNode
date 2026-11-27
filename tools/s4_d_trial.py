@@ -6,6 +6,8 @@ from morai_drive import Monitor
 from s4_trial_rpc import acknowledged_call
 from s4_stage_trial import capture
 from edgenode_dynamic_overtake.provenance import implementation_sha256
+from s4_d_departure_admission import ready_for_scene_preparation
+from s4_d_fixed_sensor_certificate import verify_fixed_sensor_certificate
 
 def runtime():
     data=capture()
@@ -46,23 +48,30 @@ def runtime():
 
 def main():
     output=pathlib.Path(sys.argv[sys.argv.index('--output')+1]);assert not output.exists()
+    alternate_goal=None
+    for i,arg in enumerate(sys.argv):
+        if arg=='--alternate-goal-node' and i+1<len(sys.argv):alternate_goal=sys.argv[i+1]
+        elif arg.startswith('--alternate-goal-node='):alternate_goal=arg.split('=',1)[1]
     from edgenode_dynamic_overtake.fixed_sensor_calibration import SNAPSHOT_SHA256
+    transform_guard=verify_fixed_sensor_certificate()
     proof=json.loads(pathlib.Path('/workspace/config/s4_d/fixed_sensor_alignment_evidence_d57.json').read_text())
     assert proof['qualified'] and proof['sensor_snapshot_sha256']==SNAPSHOT_SHA256,'User-fixed sensor coordinate verification is required before any D driving'
-    for filename,expected in proof['transform_files_sha256'].items():
-        assert hashlib.sha256((pathlib.Path('/workspace')/filename).read_bytes()).hexdigest()==expected,'Fixed sensor transform changed since actual stationary calibration'
     rclpy.init();n=Monitor(reliable_supervision=True);n.create_subscription(String,'/dynamic_tracking/tracks',lambda m:n.receive('/dynamic_tracking/tracks',m),1);n.create_subscription(String,'/planning/phase_d_runtime',lambda m:n.receive('/planning/phase_d_runtime',m),1)
     try:
         deadline=time.monotonic()+30
         while time.monotonic()<deadline:
             n.spin(.1)
-            if n.stopped() and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/dynamic_tracking/tracks',{}).get('ready') and n.values.get('/planning/phase_d_runtime',{}).get('implementation_sha256')==implementation_sha256():break
+            if (n.stopped() and ready_for_scene_preparation(n.values,
+                    prepare_before_spawn='--prepare-before-spawn'in sys.argv,
+                    alternate_goal_node=alternate_goal)
+                    and n.values.get('/planning/phase_d_runtime',{}).get('implementation_sha256')==implementation_sha256()):break
         else:raise RuntimeError('D stopped/source-ready admission failed')
         assert n.parameters()['enable_drive'] is False and n.count_publishers('/ctrl_cmd')==1
         assert n.values['/planning/phase_d_runtime']['implementation_sha256']==implementation_sha256()
         rear=n.values['/planning/phase_d_runtime']['rear_sensing']
         assert rear['fixed_sensor_snapshot_sha256']==SNAPSHOT_SHA256 and rear['auxiliary_ready'] and not rear['fixed_sensor_faults']
-        (output.parent/(output.name+'-admission.json')).write_text(json.dumps(n.snapshot(),indent=2))
+        admission=n.snapshot();admission['fixed_sensor_transform_guard']=transform_guard
+        (output.parent/(output.name+'-admission.json')).write_text(json.dumps(admission,indent=2))
     finally:n.destroy_node();rclpy.shutdown()
     import os
     from rcl_interfaces.srv import GetParameters

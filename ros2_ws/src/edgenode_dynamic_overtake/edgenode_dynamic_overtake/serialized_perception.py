@@ -6,6 +6,7 @@ This prevents an executor scheduling delay from becoming a false missing-pose
 pair; no source is synthesized, reordered, restamped or exempted from checks.
 """
 import json
+import math
 
 import rclpy
 from nav_msgs.msg import Odometry
@@ -32,6 +33,21 @@ class OriginalInputDrain:
                                ParameterDescriptor(read_only=True))
         self.original_inputs_drained = 0
         self.original_complete_successor_promotions = 0
+        bounded_pose=self.declare_parameter('d_bounded_past_pose_support',False,
+            ParameterDescriptor(read_only=True)).value
+        if type(bounded_pose)is not bool:
+            raise ValueError('D bounded past pose selection must be boolean')
+        self._d_bounded_pose_history=None
+        if bounded_pose:
+            from .bounded_past_pose import (BoundedPastPoseHistory,
+                vehicle_observation_radius)
+            config=self.config
+            radius=vehicle_observation_radius(
+                config.roi_min_x,config.roi_max_x,
+                config.roi_min_y,config.roi_max_y,
+                config.lidar_offset_x_m,config.lidar_offset_y_m)
+            self._poses=BoundedPastPoseHistory(self._poses,radius)
+            self._d_bounded_pose_history=self._poses
         from .epoch_ingress import install_reference_queue
         install_reference_queue(self)
         selected=self.declare_parameter('d_native_support_bounds',False,
@@ -54,9 +70,25 @@ class OriginalInputDrain:
             from .ground_neighbors import detector_variant
             from edgenode_perception import lidar_obstacle_node as detector
             detector.detect_clusters=detector_variant(detector.detect_clusters)
+        filter_selected=self.declare_parameter('d_exact_point_filter',False,
+            ParameterDescriptor(read_only=True)).value
+        if filter_selected:
+            from .exact_point_filter import detector_variant
+            from edgenode_perception import lidar_obstacle_node as detector
+            detector.detect_clusters=detector_variant(detector.detect_clusters)
 
     def original_imu(self, message):
         self.imu_callback(decode(json.loads(message.data)))
+
+    def localization_callback(self,message):
+        super().localization_callback(message)
+        history=getattr(self,'_d_bounded_pose_history',None)
+        if history is None or not getattr(self,'pose_stamp_ordered',False):return
+        stamp=message.header.stamp.sec*10**9+message.header.stamp.nanosec
+        if getattr(self,'pose_source_stamp_ns',None)!=stamp:return
+        linear=message.twist.twist.linear;angular=message.twist.twist.angular
+        history.record_motion(stamp,math.sqrt(linear.x**2+linear.y**2+linear.z**2),angular.z,
+            message.twist.covariance,message.pose.covariance)
 
     def drain_original_inputs(self):
         # Both these subscriptions and this caller are in ONE mutually

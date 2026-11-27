@@ -60,3 +60,48 @@ def test_open_source_descriptor_blocks_compression(tmp_path,monkeypatch):
     with (trial/'bag/bag_0.db3').open('rb'):
         with pytest.raises(AssertionError):bags.compress(trial,closed_failed_only=True)
     assert (trial/'bag/bag_0.db3').exists()
+
+
+def nested_fixture(tmp_path,monkeypatch):
+    trial,_,_=fixture(tmp_path,monkeypatch);parent=tmp_path/'d100_pending';parent.mkdir()
+    target=parent/'random_case';trial.rename(target);return target
+
+
+def test_nested_d100_requires_explicit_opt_in_and_roundtrip_restores_full_file(tmp_path,monkeypatch):
+    trial=nested_fixture(tmp_path,monkeypatch);data=(trial/'bag/bag_0.db3').read_bytes()
+    with pytest.raises(AssertionError):bags.compress(trial,closed_failed_only=True)
+    result=bags.compress(trial,closed_failed_only=True,include_closed_d_nested=True)
+    ledger=json.loads((trial/'bag_0.db3.original-before-lossless.json').read_text())
+    assert ledger['original_sha256']==hashlib.sha256(data).hexdigest()
+    assert ledger['original_bytes']==len(data) and result['complete']
+    bags.restore(trial,tmp_path/'new-restore')
+    assert (tmp_path/'new-restore/bag_0.db3').read_bytes()==data
+
+
+def test_nested_compression_insufficient_space_keeps_original(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    trial=nested_fixture(tmp_path,monkeypatch);source=trial/'bag/bag_0.db3';data=source.read_bytes()
+    monkeypatch.setattr(bags.shutil,'disk_usage',lambda p:SimpleNamespace(free=0))
+    with pytest.raises(AssertionError,match='Insufficient space'):
+        bags.compress(trial,closed_failed_only=True,include_closed_d_nested=True)
+    assert source.read_bytes()==data and not list((trial/'bag').glob('*.pending'))
+
+
+def test_nested_roundtrip_failure_cannot_release_original(tmp_path,monkeypatch):
+    import io
+    trial=nested_fixture(tmp_path,monkeypatch);source=trial/'bag/bag_0.db3';data=source.read_bytes()
+    original=bags.gzip.open
+    monkeypatch.setattr(bags.gzip,'open',lambda p,mode,**kw:io.BytesIO(b'corrupt')if mode=='rb'else original(p,mode,**kw))
+    with pytest.raises(AssertionError):bags.compress(trial,closed_failed_only=True,include_closed_d_nested=True)
+    assert source.read_bytes()==data and not(trial/'lossless-bag-preservation.json').exists()
+
+
+def test_restore_space_shortage_preserves_archive_without_partial_output(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    trial,_,_=fixture(tmp_path,monkeypatch)
+    bags.compress(trial,closed_failed_only=True)
+    archive=trial/'bag/bag_0.db3.gz';expected=archive.read_bytes()
+    monkeypatch.setattr(bags.shutil,'disk_usage',lambda p:SimpleNamespace(free=0))
+    with pytest.raises(AssertionError,match='Insufficient restore space'):
+        bags.restore(trial,tmp_path/'restoration')
+    assert archive.read_bytes()==expected and not(tmp_path/'restoration').exists()

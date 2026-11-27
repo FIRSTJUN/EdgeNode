@@ -37,6 +37,34 @@ class RoadObstacleTracking:
 
     def reset(self):self.tracks={};self.source_ns=None;self._next_id=1;self.process_modes={};self.axis_histories={}
 
+    def predict_track(self,track,source_ns):
+        """Return the exact non-mutating prediction used by ``update``."""
+        if (type(source_ns)is not int or source_ns<=0 or
+                (self.source_ns is not None and source_ns<=self.source_ns)):
+            raise ValueError('strictly ordered source prediction required')
+        dt=(source_ns-self.source_ns)/1e9 if self.source_ns is not None else 0.
+        transition=np.eye(4);transition[0,2]=transition[1,3]=dt
+        gain=np.array(((dt*dt/2,0.),(0.,dt*dt/2),(dt,0.),(0.,dt)))
+        process=np.eye(2)*self.acceleration_var;conditioned=False
+        heading=self.heading_provider(track.state[:2]) if self.heading_provider is not None else None
+        if heading is not None and track.motion=='MOVING' and track.speed_mps>.7:
+            forward=np.array((math.cos(heading),math.sin(heading)));left=np.array((-forward[1],forward[0]))
+            velocity=track.state[2:];alignment=float(velocity@forward)/max(.1,track.speed_mps)
+            if alignment>math.cos(.15) and abs(float(velocity@left))<.3:
+                process=self.acceleration_var*np.outer(forward,forward)+self.lateral_var*np.outer(left,left);conditioned=True
+        return (transition@track.state,
+                transition@track.covariance@transition.T+gain@process@gain.T,
+                conditioned)
+
+    def original_gate(self,track,source_ns,observation):
+        """Evaluate the unchanged KF gate without advancing filter state."""
+        state,covariance,conditioned=self.predict_track(track,source_ns)
+        H,z=measurement(observation,state)
+        if len(z)!=2:return math.inf,conditioned
+        innovation=H@covariance@H.T+np.eye(2)*self.measurement_var
+        residual=z-H@state
+        return float(residual@np.linalg.inv(innovation)@residual),conditioned
+
     def fit_observed_axis_motion(self,track,observation,stamp):
         axes=getattr(observation,'point_axes',None)
         if axes is None or self.heading_provider is None:return
@@ -64,29 +92,26 @@ class RoadObstacleTracking:
         elif previous is not None:
             track.motion_sigma=math.inf # absence of 1-D motion is not a static proof
 
-    def update(self,source_ns,observations):
+    def update(self,source_ns,observations,*,source_owners=None):
         self.source_part_associations=[]
         if type(source_ns) is not int or source_ns<=0 or (self.source_ns is not None and source_ns<=self.source_ns):
             raise ValueError('strictly ordered source observations required')
         if any(len(o.center_xy)!=2 or not all(math.isfinite(v) for v in o.center_xy) for o in observations):
             raise ValueError('finite map-frame object centers required')
-        dt=(source_ns-self.source_ns)/1e9 if self.source_ns is not None else 0.
-        self.source_ns=source_ns
-        F=np.eye(4);F[0,2]=F[1,3]=dt
-        G=np.array(((dt*dt/2,0.),(0.,dt*dt/2),(dt,0.),(0.,dt)))
+        if source_owners is not None and (len(source_owners)!=len(observations)
+                or any(owner is not None and type(owner)is not int for owner in source_owners)):
+            raise ValueError('current source owner metadata must match observations')
+        eligible_prior_owners=({key for key,t in self.tracks.items()
+            if 0<=source_ns-t.observed_ns<=600_000_000 and t.frames>=5 and t.motion=='MOVING'}
+            if source_owners is not None and getattr(self,'source_support_association',False) else set())
         self.tracks={key:t for key,t in self.tracks.items() if source_ns-t.observed_ns<=self.max_missed_ns}
         self.axis_histories={key:value for key,value in self.axis_histories.items() if key in self.tracks}
         tracks=list(self.tracks.values())
         for t in tracks:
-            process=np.eye(2)*self.acceleration_var;conditioned=False
-            heading=self.heading_provider(t.state[:2]) if self.heading_provider is not None else None
-            if heading is not None and t.motion=='MOVING' and t.speed_mps>.7:
-                forward=np.array((math.cos(heading),math.sin(heading)));left=np.array((-forward[1],forward[0]))
-                velocity=t.state[2:];alignment=float(velocity@forward)/max(.1,t.speed_mps)
-                if alignment>math.cos(.15) and abs(float(velocity@left))<.3:
-                    process=self.acceleration_var*np.outer(forward,forward)+self.lateral_var*np.outer(left,left);conditioned=True
+            state,covariance,conditioned=self.predict_track(t,source_ns)
             self.process_modes[t.identifier]=conditioned
-            t.state=F@t.state;t.covariance=F@t.covariance@F.T+G@process@G.T
+            t.state=state;t.covariance=covariance
+        self.source_ns=source_ns
         cost=np.full((len(tracks),len(observations)),1e9);systems={}
         for i,t in enumerate(tracks):
             for j,o in enumerate(observations):
@@ -110,13 +135,50 @@ class RoadObstacleTracking:
                 t.observed_ns=source_ns;t.frames+=1;t.observation=o;matched.add(j)
                 if len(z)==2:
                     t.history.append((source_ns,tuple(np.linalg.solve(H[:,:2],z))));t.history=t.history[-20:]
+                    variances=dict(getattr(t,'motion_history_variances',()))
+                    variances[source_ns]=self.measurement_var
+                    t.motion_history_variances=[(ns,variances[ns])for ns,_ in t.history if ns in variances]
                     t.fit_motion(self.measurement_var)
                 self.fit_observed_axis_motion(t,o,source_ns)
+        # Two fully measured end-face hypotheses claiming one source owner are
+        # ambiguous.  Do not let loop order absorb both into one car: each
+        # retains its independent hypothesis.  Partial-view ownership keeps
+        # its completed C/D contract and is not broadened by this rule.
+        full_face_candidates={}
+        if source_owners is not None and getattr(self,'source_support_association',False):
+            for j,o in enumerate(observations):
+                owner_id=source_owners[j]
+                owner_index=next((i for i,t in enumerate(tracks)
+                                  if t.identifier==owner_id),None)
+                if (j not in matched and owner_id in eligible_prior_owners
+                        and owner_index is not None and cost[owner_index,j]<1e9
+                        and len(getattr(o,'point_axes',()))==2
+                        and not getattr(o,'interval_axes',())):
+                    full_face_candidates.setdefault(owner_id,[]).append(j)
         for j,o in enumerate(observations):
             if j in matched:continue
             if getattr(self,'source_support_association',False):
+                owner_id=source_owners[j] if source_owners is not None else None
+                owner_index=next((i for i,t in enumerate(tracks) if t.identifier==owner_id),None)
+                ambiguous_full_face=(len(getattr(o,'point_axes',()))==2 and
+                    len(full_face_candidates.get(owner_id,()))>1)
+                if (owner_id in eligible_prior_owners and owner_index is not None
+                        and cost[owner_index,j]<1e9
+                        and (len(getattr(o,'point_axes',()))!=2
+                             or len(full_face_candidates.get(owner_id,()))==1)):
+                    from .prior_owned_view import attach_prior_owned_view
+                    ownership=attach_prior_owned_view(o,tracks[owner_index],source_ns,self.heading_provider,self.process_modes)
+                    if ownership:
+                        self.source_part_associations.append(dict(source_ns=source_ns,owner=owner_id,
+                            kind=ownership,
+                            original_statistical_gate_cost=float(cost[owner_index,j]),
+                            original_statistical_gate_retained=True,strict_current_body_containment=True,
+                            prior_expansion_m=0.,original_collision_parts_preserved=True,
+                            covariance_state_and_motion_history_unchanged_by_ownership=True))
+                        continue
                 from .source_association import attach_unmatched_body_part
-                owner=attach_unmatched_body_part(o,self.tracks.values(),source_ns,self.heading_provider,self.process_modes)
+                owner=(None if ambiguous_full_face else attach_unmatched_body_part(
+                    o,self.tracks.values(),source_ns,self.heading_provider,self.process_modes))
                 if owner is not None:
                     self.source_part_associations.append(dict(source_ns=source_ns,owner=owner,
                         kind='FRESH_MOVING_BODY_CONTAINS_UNMATCHED_SMALL_SURFACE',prior_expansion_m=0.,
@@ -129,5 +191,6 @@ class RoadObstacleTracking:
             observed=getattr(o,'point_axes',None)
             history=[(source_ns,o.center_xy)] if observed is None or len(observed)==2 else []
             self.tracks[key]=Track(key,np.array((*o.center_xy,0.,0.),dtype=float),covariance,source_ns,source_ns,1,o,history=history)
+            self.tracks[key].motion_history_variances=[(source_ns,self.measurement_var)]if history else []
             self.fit_observed_axis_motion(self.tracks[key],o,source_ns)
         return tuple(self.tracks.values())

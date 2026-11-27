@@ -1,5 +1,7 @@
 """명시적 D 시각 진단. 원본 메시지·판정·시각·발행자를 변경하지 않는다."""
 import json
+from copy import deepcopy
+from dataclasses import asdict
 import queue
 import re
 import threading
@@ -68,7 +70,12 @@ class TimingTrace:
         return call
     def frame_callback(self,method):
         def receive(message):
-            found=_SOURCE.search(message.data);source=int(found[1])if found else None
+            payload=message.data
+            if '"wire_encoding"' in payload:
+                from .snapshot_wire import decode_snapshot
+                try:payload=decode_snapshot(payload)
+                except (ValueError,TypeError,KeyError,UnicodeError):payload=''
+            found=_SOURCE.search(payload);source=int(found[1])if found else None
             self.mark('frame_callback_begin',message_source_ns=source,payload_characters=len(message.data))
             try:return method(message)
             finally:self.mark('frame_callback_end',message_source_ns=source)
@@ -79,12 +86,20 @@ class TimingTrace:
             if result:self.mark('sensor_reason',reason=result,checked_ros_ns=now_ns)
             return result
         return check
+    def admission_prediction(self,points,pose,speed,tracks,body,options,result):
+        # 실패한 제안은 발행 경로에서 제거되므로 정확한 입력을 별도로 보존한다.
+        # 원본 source·공분산·경로를 복사하며 재판정/허가에는 사용하지 않는다.
+        self.mark('admission_prediction_snapshot',prediction=deepcopy(dict(
+            points=points,pose=pose,speed_kmh=speed,tracks=tracks,
+            body=asdict(body),options=options,result=result)))
     def install_publishers(self):
         for name in ('local_path_pub','target_speed_pub','avoidance_debug_pub','diagnostics_pub','fsm_state_pub','drive_status_pub'):
             publisher=getattr(self.node,name,None)
             if publisher is not None:setattr(self.node,name,PublisherTrace(publisher,self,'publish_'+name))
     def install_methods(self):
         node=self.node
+        node.avoidance_planner.admission_prediction_observer=self.admission_prediction
+        node.avoidance_planner.live_prediction_failure_observer=self.live_prediction_failure
         node.sensor_frame_callback=self.frame_callback(node.sensor_frame_callback)
         node.sensor_reason=self.reason(node.sensor_reason)
         node.plan_with_deadline=self.wrap('planning_callback',node.plan_with_deadline)
@@ -92,3 +107,10 @@ class TimingTrace:
             (node.avoidance_planner.normal_guard,'plan','retained_normal'),
             (node.speed_planner,'plan','speed'),(node,'stop_for_sensor','sensor_stop')]:
             setattr(owner,name,self.wrap(label,getattr(owner,name)))
+
+    def live_prediction_failure(self,points,pose,speed,tracks,body,options,result):
+        # Only a failed active prediction is copied; no per-frame full-state
+        # capture. Preserve the exact now/speed/source used by the decision.
+        self.mark('live_prediction_failure_snapshot',prediction=deepcopy(dict(
+            points=points,pose=pose,speed_kmh=speed,tracks=tracks,
+            body=asdict(body),options=options,result=result)))

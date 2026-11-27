@@ -75,3 +75,12 @@ def test_no_birth_suppression_without_unique_fresh_contained_moving_support(case
 def test_new_tracking_mode_is_opt_in():
     tracker=RoadObstacleTracking(heading_provider=lambda p:0.)
     assert not getattr(tracker,'source_support_association',False)
+
+
+@pytest.mark.parametrize('owners,expected', [([1,None],[1]),([None,None],[None]),([1,2],[1,2])])
+def test_existing_unique_owners_survive_same_source_merge_without_invention(owners,expected):
+    parts=[rect(20.,20.8,-.7,.7),rect(19.9,21.3,-.9,.9)]
+    observations=[fit(p)for p in parts]
+    legacy,evidence=merge_overlapping_views(observations,owners,(0.,0.,0.),matcher(),[],4.93,2.12)
+    result,new_evidence,preserved=merge_overlapping_views(observations,owners,(0.,0.,0.),matcher(),[],4.93,2.12,return_owners=True)
+    assert result==legacy and new_evidence==evidence and preserved==expected

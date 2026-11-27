@@ -15,6 +15,52 @@ import subprocess
 import time
 
 
+def process_identity(pid):
+    root=Path('/proc')/str(pid)
+    return dict(pid=pid,start_ticks=(root/'stat').read_text().rpartition(')')[2].split()[19],
+                argv=(root/'cmdline').read_bytes().rstrip(b'\0').decode().split('\0'))
+
+
+def started_child_identity(child,expected_argv,*,timeout_s=3.,
+                           read_identity=process_identity,clock=time.monotonic,
+                           sleep=time.sleep):
+    """Bind an already-created child to its intended final executable.
+
+    Only the Popen child PID is examined. A startup exec may change argv but
+    never permits a different start time. No process is signaled here, and a
+    later signal must still recheck the complete saved identity.
+    """
+    deadline=clock()+timeout_s;start_ticks=None;matched=None
+    while True:
+        identity=read_identity(child.pid)
+        if start_ticks is None:start_ticks=identity['start_ticks']
+        if identity['start_ticks']!=start_ticks:
+            raise RuntimeError('Owned child start time changed; no identity rebound')
+        if identity['argv']==list(expected_argv):
+            if matched==identity:return identity
+            matched=identity
+        else:matched=None
+        if child.poll()is not None:
+            raise RuntimeError('Owned child exited before stable executable identity')
+        if clock()>=deadline:
+            raise RuntimeError('Owned child executable did not match launch argv')
+        sleep(.01)
+
+
+def signal_owned(identity,signum,*,read_identity=process_identity,send=os.kill):
+    if signum not in (signal.SIGINT,signal.SIGTERM):
+        raise ValueError('Only graceful owned-process signals are supported')
+    observed=read_identity(identity['pid'])
+    if observed!=identity:
+        raise RuntimeError('D observer PID identity changed; no signal sent: '+
+                           json.dumps(dict(expected=identity,observed=observed),sort_keys=True))
+    send(identity['pid'],signum)
+
+
+def interrupt_owned(identity,*,read_identity=process_identity,send=os.kill):
+    signal_owned(identity,signal.SIGINT,read_identity=read_identity,send=send)
+
+
 def guard(command, receipt, *, minimum_free_bytes, abort_free_bytes,
           workdir=Path('/workspace'), free=None):
     assert command and not receipt.exists()
@@ -31,7 +77,8 @@ def guard(command, receipt, *, minimum_free_bytes, abort_free_bytes,
         receipt.write_text(json.dumps(result, indent=2))
         return 1
     child = subprocess.Popen(command, cwd=workdir, start_new_session=True)
-    result.update(child_started=True, child_pid=child.pid, started_ns=time.time_ns())
+    identity=process_identity(child.pid)
+    result.update(child_started=True, child_pid=child.pid, child_identity=identity, started_ns=time.time_ns())
     receipt.write_text(json.dumps(result, indent=2))
     while child.poll() is None:
         available = free()
@@ -40,7 +87,7 @@ def guard(command, receipt, *, minimum_free_bytes, abort_free_bytes,
                           interrupt_ns=time.time_ns())
             receipt.write_text(json.dumps(result, indent=2))
             try:
-                os.kill(child.pid, signal.SIGINT)
+                interrupt_owned(identity)
             except ProcessLookupError:
                 pass
         time.sleep(.05)

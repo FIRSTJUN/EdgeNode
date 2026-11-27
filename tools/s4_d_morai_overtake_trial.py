@@ -3,17 +3,18 @@
 Run from the sourced Dev Container with the existing stack. No nodes or Docker
 containers are launched. Only the temporary actor is removed after the trial.
 """
-import argparse,hashlib,json,math,signal,sys,time,subprocess,os,tarfile
+import argparse,hashlib,json,math,signal,sys,time,subprocess,os,tarfile,shutil
 from pathlib import Path
 sys.path[:0]=['/workspace/tools','/tmp','/tmp/edgenode_morai_grpc']
 from edgenode_morai_grpc_client import call
 from morai_drive import Monitor,rclpy
 from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data,QoSProfile,ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from nav_msgs.msg import Path as NavPath,Odometry
 from geometry_msgs.msg import PoseArray
+from morai_ros2_msgs.msg import CtrlCmd
 from std_srvs.srv import Trigger
 from std_msgs.msg import String,Float32
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
@@ -26,10 +27,19 @@ from edgenode_localization.map_heading import grid_convergence
 from s4_async_jsonl import JsonlWriter
 from s4_d_startup_validation import stationary_startup_validation,DepartureObservation
 from s4_d_actor_identity import resolve_spawned_actor
-from s4_d_departure_admission import await_departure_admission,DepartureAdmissionError
+from s4_d_departure_admission import (await_departure_admission,
+    await_tracking_motion_permission,DepartureAdmissionError,
+    MotionPermissionAdmissionError,tracking_motion_permission_token,
+    verify_planning_identity)
 from s4_d_samples import finalize_samples
-from s4_d_actuator_ack import ActuatorAcknowledgement,stopped_with_brake
+from s4_d_actuator_ack import (ActuatorAcknowledgement,
+    neutral_stopped_with_brake,input_pair)
+from s4_d_actual_stop import stop_with_actual_ack,request_parked_brake
+from s4_d_actor_truth import time_matched_inventory
 from s4_d_interface_guard import verify_process_ipv4
+from s4_d_goal_observation import GoalObservation
+
+ACTUATOR_COMMAND_DEPTH = 64
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -57,6 +67,10 @@ p.add_argument('--seconds',type=float,default=100.)
 p.add_argument('--record-bag',action='store_true')
 p.add_argument('--verify-actual-actuator',action='store_true',help='ROS 명령과 MORAI 실제 가속·브레이크를 비교하고 불일치 시 시험 중단')
 p.add_argument('--evidence-format',choices=('legacy','native_compact'),default='legacy',help='D-only new capture format; original bytes verified, no existing evidence replaced')
+p.add_argument('--ray-authoritative-raw',action='store_true',
+ help='D-only opt-in: keep exact front/rear raw CDR in verified ray evidence and omit only duplicate raw PointCloud2 rosbag topics')
+p.add_argument('--ray-evidence-format',choices=('match_bag','exact_files'),default='match_bag',
+ help='D-only ray archive representation; exact_files removes live zstd work while the native_compact rosbag remains unchanged')
 p.add_argument('--expect-follow',action='store_true',help='Require NORMAL moving follow for the requested duration; do not count it as a completed overtake')
 p.add_argument('--normal-resume-seconds',type=float,default=3.,help='Continuous post-return NORMAL driving required for D qualification')
 p.add_argument('--normal-speed-floor-kmh',type=float,default=18.,help='Post-return measured and commanded speed floor in the straight D20 trial')
@@ -65,6 +79,8 @@ p.add_argument('--prepare-before-spawn',action='store_true',
 a=p.parse_args()
 if not 0.<=a.stationary_startup_validation_seconds<=3. or a.stationary_startup_validation_seconds and not a.tracking_ego_drive:p.error('stationary startup validation is only for driving trials, at most3s')
 if not a.tracking_only_seconds:p.error('D runner requires --tracking-only-seconds')
+if a.tracking_ego_drive and not a.verify_actual_actuator:
+ p.error('D tracking drive requires live MORAI actuator acknowledgement')
 if not math.isfinite(a.normal_resume_seconds) or a.normal_resume_seconds<1. or not math.isfinite(a.normal_speed_floor_kmh) or a.normal_speed_floor_kmh<=0:p.error('positive normal speed floor and at least one second NORMAL hold required')
 if len(a.additional_motion_kmh)!=len(a.additional_obstacle):p.error('one speed per additional NPC required')
 if a.follow_distance_m is None and a.obstacle is None and not a.autonomous_goal:p.error('--obstacle, --follow-distance-m or --autonomous-goal required')
@@ -80,6 +96,10 @@ if not math.isfinite(a.minimum_progress_m) or a.minimum_progress_m<0:p.error('no
 if a.tracking_only_seconds is not None and (a.obstacle is None or not math.isfinite(a.tracking_only_seconds) or a.tracking_only_seconds<=0 or not math.isfinite(a.actor_motion_kmh) or (a.actor_motion_kmh<=0 and not a.stationary_npc)):p.error('tracking requires an obstacle, positive duration and NPC speed')
 if a.actor_motion_kmh and a.tracking_only_seconds is None:p.error('moving NPC currently requires --tracking-only-seconds')
 if not all(math.isfinite(v) and v>0 for v in (a.approach_speed_kmh,a.seconds)):p.error('positive finite speed and duration required')
+if a.ray_authoritative_raw and (not a.record_bag or a.evidence_format!='native_compact'):
+ p.error('--ray-authoritative-raw requires --record-bag --evidence-format native_compact')
+if a.ray_evidence_format!='match_bag' and not a.ray_authoritative_raw:
+ p.error('--ray-evidence-format exact_files is only valid with --ray-authoritative-raw')
 a.output.mkdir(exist_ok=False)
 writer=JsonlWriter(a.output)
 def trial_route(planner,saved):
@@ -92,14 +112,31 @@ def trial_route(planner,saved):
 class Recorder(Monitor):
  def __init__(self):
   super().__init__(reliable_supervision=True);self.paths={};self.solids=[]
+  self.actuator_observer=None
+  if a.verify_actual_actuator:
+   # This observer stays outside the executor so DDS origin timestamps remain
+   # available when taking every command for the acknowledgement window.
+   self.actuator_observer=rclpy.create_node('d_actuator_command_history')
+   self.actuator_history=self.actuator_observer.create_subscription(
+       CtrlCmd,'/ctrl_cmd',lambda _:None,
+       QoSProfile(depth=ACTUATOR_COMMAND_DEPTH,reliability=ReliabilityPolicy.RELIABLE))
   self._candidate_key=None;self._candidate_ref=None;self._candidate_serial=0;self._candidate_counts={}
+  self._authoritative_pointer_records={'rear':[],'main':[]};self._authoritative_pointer_errors=[]
+  self._authoritative_pointer_min_source_ns=None
+  supervision_qos=QoSProfile(depth=8,reliability=ReliabilityPolicy.RELIABLE)
+  if a.ray_authoritative_raw:
+   pointer_qos=QoSProfile(depth=32,reliability=ReliabilityPolicy.RELIABLE)
+   for role,topic in (('rear','/dynamic_overtake/rear_raw_cloud'),
+                      ('main','/dynamic_overtake/paired_main_raw_cloud')):
+    self.create_subscription(String,topic,lambda m,r=role,t=topic:self.raw_pointer(r,t,m),pointer_qos)
   self.create_subscription(Float32,'/localization/grid_convergence_deg',lambda m:self.receive('/localization/grid_convergence_deg',m),qos_profile_sensor_data)
   self.create_subscription(String,'/perception/lidar_diagnostics',lambda m:self.receive('/perception/lidar_diagnostics',m),qos_profile_sensor_data)
   for topic,kind in [('/planning/goal_state',String),('/planning/normal_speed_debug',String),('/planning/diagnostics',String),
                      ('/planning/lane_candidates',String),
-                     ('/dynamic_tracking/tracks',String),('/planning/phase_d_runtime',String),
                      ('/control/lookahead_distance',Float32),('/control/pure_pursuit_steering',Float32)]:
    self.create_subscription(kind,topic,lambda m,t=topic:self.receive(t,m),qos_profile_sensor_data)
+  for topic in ('/dynamic_tracking/tracks','/planning/phase_d_runtime'):
+   self.create_subscription(String,topic,lambda m,t=topic:self.receive(t,m),supervision_qos)
   for key in ('global_path','avoidance_selected_path','avoidance_return_path'):
    self.create_subscription(NavPath,'/planning/'+key,lambda m,k=key:self.path(k,m),qos_profile_sensor_data)
   self.create_subscription(Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
@@ -112,6 +149,21 @@ class Recorder(Monitor):
    self.values[topic]['front_steer_deg']=m.front_steer_angle
    self.values[topic]['source_stamp_ns']=m.header.stamp.sec*1_000_000_000+m.header.stamp.nanosec
   if topic=='/planning/local_path':self.path('control_local_path',m)
+ def raw_pointer(self,role,topic,message):
+  self.receive(topic,message)
+  try:
+   value=self.values[topic]
+   record={key:value[key]for key in ('source_ns','sha256','bytes')}
+   record['receipt_ros_ns']=self.get_clock().now().nanoseconds
+   if type(record['source_ns'])is not int or type(record['bytes'])is not int:
+    raise ValueError('pointer source and byte count must be integers')
+   if (self._authoritative_pointer_min_source_ns is not None and
+       record['source_ns']<self._authoritative_pointer_min_source_ns):return
+   self._authoritative_pointer_records[role].append(record)
+  except Exception as error:self._authoritative_pointer_errors.append(dict(role=role,error=repr(error)))
+ def reset_authoritative_pointer_coverage(self,minimum_source_ns):
+  self._authoritative_pointer_records={'rear':[],'main':[]};self._authoritative_pointer_errors=[]
+  self._authoritative_pointer_min_source_ns=minimum_source_ns
  def path(self,k,m):self.paths[k]=[[p.pose.position.x,p.pose.position.y,p.pose.position.z] for p in m.poses]
  def solid(self,m):self.solids=[[[p.position.x,p.position.y] for p in m.poses[i:i+8]] for i in range(0,len(m.poses),8)]
  def odom(self,m):
@@ -127,10 +179,23 @@ class Recorder(Monitor):
   self.wait(lambda:self.values.get('/planning/s4_sensor_state',{}).get('ready'))
   r=self.call(self.create_client(Trigger,'/planning/reset_avoidance'),Trigger.Request())
   if not r.success:raise RuntimeError(r.message)
+ def take_actuator_commands(self):
+  commands=[]
+  sub=self.actuator_history
+  for _ in range(ACTUATOR_COMMAND_DEPTH):
+   with sub.handle:taken=sub.handle.take_message(sub.msg_type,sub.raw)
+   if taken is None:break
+   m,info=taken
+   stamp=info.get('source_timestamp',0) if isinstance(info,dict) else getattr(info,'source_timestamp',0)
+   if type(stamp) is not int or stamp<=0:
+    raise RuntimeError('DDS actuator command source timestamp missing')
+   commands.append((stamp,dict(accel=m.accel,brake=m.brake,steer=m.front_steer)))
+  return commands
  def admit_latest_supervision(self):
   essential={'/ego_vehicle_status','/ctrl_cmd','/collision_data','/planning/target_speed',
       '/planning/s4_sensor_state','/planning/fsm_state','/planning/drive_status','/planning/map_match_status',
-      '/planning/local_path','/planning/diagnostics','/planning/goal_state','/planning/avoidance_debug'}
+      '/planning/local_path','/planning/diagnostics','/planning/goal_state','/planning/avoidance_debug',
+      '/dynamic_tracking/tracks','/planning/phase_d_runtime'}
   for sub in self.subscriptions:
    if sub.topic_name not in essential:continue
    latest=None
@@ -210,11 +275,20 @@ def resize_trial_actor(monitor,actor,footprint_scale,height_scale):
   scale_axes='MORAI model X width, Y height, Z length; measured box X width, Y length, Z height')
 def interrupted(*args):raise KeyboardInterrupt()
 for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,interrupted)
-rclpy.init(signal_handler_options=SignalHandlerOptions.NO);n=Recorder();summary={};rows=[];path_fingerprints={};new_actor=None;spawned_actors=[];ego=None;original=None;mission=None;bag=None;bag_log=None;ray_archive=None;ray_archive_log=None;perception_paused_pid=None;native_build=None
+from s4_d_storage_guard import process_identity,signal_owned,started_child_identity
+rclpy.init(signal_handler_options=SignalHandlerOptions.NO);n=Recorder();summary={};rows=[];path_fingerprints={};new_actor=None;spawned_actors=[];ego=None;original=None;mission=None;bag=None;bag_identity=None;bag_log=None;ray_archive=None;ray_identity=None;ray_archive_log=None;perception_paused_pid=None;native_build=None
+recorder_identities={}
+def record_owned_capture(child,argv,role):
+ identity=started_child_identity(child,argv)
+ assert role not in recorder_identities
+ recorder_identities[role]=dict(identity=identity,launch_argv=argv,verified_ns=time.time_ns())
+ with(a.output/'owned-recorder-identities.json').open('w')as stream:
+  json.dump(recorder_identities,stream,indent=2);stream.flush();os.fsync(stream.fileno())
+ return identity
 def start_bag():
- global bag,bag_log,ray_archive,ray_archive_log,native_build
+ global bag,bag_identity,bag_log,ray_archive,ray_identity,ray_archive_log,native_build
  if a.record_bag:
-  topics=['/dynamic_overtake/imu_source_frame','/dynamic_overtake/imu_source_status','/dynamic_overtake/paired_main_raw_cloud','/dynamic_overtake/paired_roof_raw_cloud','/dynamic_overtake/coordinated_source_status','/dynamic_overtake/tracking_health','/dynamic_overtake/tracked_main_frame','/dynamic_overtake/rear_lidar_obstacle_node/detector_runtime','/dynamic_overtake/roof_front_lidar_obstacle_node/detector_runtime','/perception/rear_lidar_diagnostics','/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
+  topics=['/localization/source_time_diagnostics','/dynamic_overtake/imu_source_frame','/dynamic_overtake/imu_source_status','/dynamic_overtake/paired_main_raw_cloud','/dynamic_overtake/paired_roof_raw_cloud','/dynamic_overtake/coordinated_source_status','/dynamic_overtake/tracking_health','/dynamic_overtake/tracked_main_frame','/dynamic_overtake/rear_lidar_obstacle_node/detector_runtime','/dynamic_overtake/roof_front_lidar_obstacle_node/detector_runtime','/perception/rear_lidar_diagnostics','/control/phase_d_command_envelope','/perception/roof_front_lidar_frame','/perception/roof_front_lidar_diagnostics','/planning/roof_front_obstacles','/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/rear_raw_transport_status','/dynamic_overtake/rear_ray_evidence','/dynamic_overtake/rear_scene','/lidar_rear/points','/perception/rear_lidar_frame','/perception/rear_lidar_status','/planning/rear_obstacles','/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
    '/control/lookahead_distance','/collision_data','/lidar/points','/Imu','/gps',
    '/perception/lidar_obstacle_count','/perception/lidar_obstacle_centers',
    '/perception/lidar_diagnostics','/perception/lidar_status','/perception/lidar_frame','/planning/obstacles',
@@ -224,19 +298,73 @@ def start_bag():
    '/planning/s4_sensor_state','/planning/s4_distance_state','/planning/fsm_state',
    '/planning/drive_status','/planning/speed_mode','/localization/grid_convergence_deg',
    '/planning/diagnostics','/planning/goal_state','/planning/normal_speed_debug','/dynamic_tracking/tracks','/control/pure_pursuit_steering','/planning/lane_candidates','/planning/phase_d_runtime']
+  from s4_d_authoritative_raw import select_bag_topics
+  topics=select_bag_topics(topics,a.ray_authoritative_raw)
   bag_log=(a.output/'rosbag-console.log').open('w')
   ray_archive_log=(a.output/'ray-archive-console.log').open('x')
   compact=a.evidence_format=='native_compact'
-  ray_archive=subprocess.Popen([sys.executable,str(Path(__file__).with_name('s4_d_ray_archive.py')),str(a.output/'ray-source-archive'),*(['--compact']if compact else [])],stdout=ray_archive_log,stderr=subprocess.STDOUT)
+  ray_compact=compact and a.ray_evidence_format=='match_bag'
+  ray_argv=[sys.executable,str(Path(__file__).with_name('s4_d_ray_archive.py')),str(a.output/'ray-source-archive'),*(['--compact']if ray_compact else []),*(['--require-authoritative-raw']if a.ray_authoritative_raw else [])]
+  ray_archive=subprocess.Popen(ray_argv,stdout=ray_archive_log,stderr=subprocess.STDOUT)
+  ray_identity=record_owned_capture(ray_archive,ray_argv,'ray');summary['ray_recorder_identity']=ray_identity
   native_options=[];bag_env=None
   if compact:
    from s4_native_bag import recorder_environment
+   from s4_d_capture_plugin import environment as capture_plugin_environment,FORMAT as capture_format
    bag_env,native_build=recorder_environment(a.output/'bag',a.output/'native-sqlite-byte-verification.jsonl')
-   native_options=['--compression-mode','file','--compression-format','zstd','--compression-threads','1','--compression-queue-size','0','--max-bag-size',str(64*1024**2)]
-  bag=subprocess.Popen(['ros2','bag','record',*native_options,'-o',str(a.output/'bag'),*topics],stdout=bag_log,stderr=subprocess.STDOUT,start_new_session=True,env=bag_env)
+   bag_env,plugin=capture_plugin_environment(bag_env)
+   native_build=dict(native_build,file_compression_plugin=plugin)
+   native_options=['--compression-mode','file','--compression-format',capture_format,'--compression-threads','1','--compression-queue-size','0','--max-bag-size',str(64*1024**2)]
+  ros2_script=shutil.which('ros2')
+  if ros2_script is None:raise RuntimeError('ROS2 recorder executable unavailable')
+  bag_node_name='s4_d_bag_'+hashlib.sha256(f'{os.getpid()}:{time.time_ns()}'.encode()).hexdigest()[:16]
+  bag_argv=[sys.executable,ros2_script,'bag','record',*native_options,'--node-name',bag_node_name,'-o',str(a.output/'bag'),*topics]
+  bag=subprocess.Popen(bag_argv,stdout=bag_log,stderr=subprocess.STDOUT,start_new_session=True,env=bag_env)
+  bag_identity=record_owned_capture(bag,bag_argv,'bag');summary['bag_recorder_identity']=bag_identity
+  summary['bag_recorder_node_name']=bag_node_name
+  summary['bag_process_started_ros_ns']=n.get_clock().now().nanoseconds
   summary['evidence_format']=a.evidence_format
+  summary['raw_evidence_profile']=({'profile':'D_RAY_AUTHORITATIVE_RAW_V1','ray_representation':'native_cas'if ray_compact else'exact_files','omitted_rosbag_topics':['/lidar/points','/lidar_rear/points']}if a.ray_authoritative_raw else'DEFAULT_RAW_POINTCLOUD_IN_ROSBAG_AND_RAY_ARCHIVE')
   n.spin(2.)
   if bag.poll() is not None:raise RuntimeError('rosbag recorder failed to start')
+  if process_identity(bag.pid)!=bag_identity or process_identity(ray_archive.pid)!=ray_identity:
+   raise RuntimeError('Recorder executable identity changed before arming')
+  if a.ray_authoritative_raw:
+   from s4_d_authoritative_raw import (validate_live_status,
+       validate_recorder_subscriptions,validate_prearm_pointer_coverage)
+   deadline=time.monotonic()+12.;last_error=None
+   while time.monotonic()<deadline:
+    if bag.poll()is not None:raise RuntimeError('rosbag recorder exited before pointer admission')
+    information={topic:n.get_subscriptions_info_by_topic(topic)for topic in
+        ('/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/paired_main_raw_cloud')}
+    try:
+     subscription_proof=validate_recorder_subscriptions(
+         information,bag_node_name,ReliabilityPolicy.RELIABLE)
+     break
+    except ValueError as error:last_error=error;n.spin(.05)
+   else:raise RuntimeError('owned recorder pointer subscription admission timeout: '+str(last_error))
+   subscription_proof['admitted_ros_ns']=n.get_clock().now().nanoseconds
+   summary['authoritative_raw_recorder_subscription_admission']=subscription_proof
+   n.reset_authoritative_pointer_coverage(subscription_proof['admitted_ros_ns'])
+   deadline=time.monotonic()+12.;last_error=None
+   while time.monotonic()<deadline:
+    if bag.poll()is not None or ray_archive.poll()is not None:
+     raise RuntimeError('evidence recorder exited during pointer coverage admission')
+    n.spin(.05)
+    if n._authoritative_pointer_errors:
+     raise RuntimeError('invalid authoritative pointer during pre-arm coverage: '+repr(n._authoritative_pointer_errors))
+    now_ns=n.get_clock().now().nanoseconds
+    try:
+     pointer_proof=validate_prearm_pointer_coverage(n._authoritative_pointer_records,now_ns)
+     live_proof=validate_live_status(a.output/'ray-source-archive',now_ns,
+         expected_representation='native_cas'if ray_compact else'exact_files')
+     break
+    except (FileNotFoundError,ValueError) as error:last_error=error
+   else:raise RuntimeError('authoritative pointer/source pre-arm coverage timeout: '+str(last_error))
+   if process_identity(bag.pid)!=bag_identity or process_identity(ray_archive.pid)!=ray_identity:
+    raise RuntimeError('Recorder executable identity changed during pointer admission')
+   summary['authoritative_raw_pointer_prearm']=pointer_proof
+   summary['authoritative_raw_prearm']=live_proof
 saved=Path('/workspace/local_data/kcity_routes/kcity_demo_route.yaml');saved_hash=hashlib.sha256(saved.read_bytes()).hexdigest()
 try:
  inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True));summary['actors_before_first_service']=inventory;initial_ids={x['actor_info']['id']['value'] for x in inventory.get('states',[])}
@@ -299,8 +427,9 @@ try:
  initial_ids={x['actor_info']['id']['value'] for x in inventory.get('states',[])}
  summary['expected_implementation_sha256']=implementation_sha256()
  summary['runtime_implementation_sha256']=n.values.get('/planning/avoidance_debug',{}).get('implementation_sha256')
- if summary['runtime_implementation_sha256']!=summary['expected_implementation_sha256']:
-  raise RuntimeError('runtime Planning source fingerprint differs from the built trial code; reload the single stopped Planning node')
+ summary['planning_identity_verified_before_preparation']=verify_planning_identity(
+     summary['expected_implementation_sha256'],summary['runtime_implementation_sha256'],n.values,
+     prepare_before_spawn=a.prepare_before_spawn,alternate_goal_node=a.alternate_goal_node)
  planner=DijkstraPlanner('/workspace/local_data/kcity_mgeo');points=planner.links_by_id[a.link]['points'];xyz,tangent=sample(points,a.start)
  transform=dict(location=dict(x=xyz[0],y=xyz[1],z=xyz[2]+.35),rotation=dict(z=math.degrees(math.atan2(tangent[1],tangent[0]))))
  obstacle_transform=None
@@ -328,6 +457,12 @@ try:
   n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.values.get('/planning/s4_sensor_state',{}).get('ready'),30.)
   if summary['s4_parameters'].get('static_avoidance_method')=='lane_candidates':
    n.wait(lambda:n.values.get('/planning/avoidance_debug',{}).get('lane_candidate_bank_ready'),15.)
+  # WAIT_FOR_GLOBAL_PATH에는 실제 Planning 판정의 지문이 아직 없다.
+  # 새 경로 READY 후, 장애물 생성·출발 전에 기존 지문 일치를 반드시 확인한다.
+  prepared_identity=n.values.get('/planning/avoidance_debug',{}).get('implementation_sha256')
+  verify_planning_identity(summary['expected_implementation_sha256'],prepared_identity,n.values)
+  summary['runtime_implementation_sha256']=prepared_identity
+  summary['planning_identity_verified_after_preparation']=True
   summary['candidate_preparation_before_spawn']=n.snapshot()
   summary['candidate_prepared_ros_ns']=n.get_clock().now().nanoseconds
  identifier='s4_generalized_'+str(time.time_ns());initial_ids={x['actor_info']['id']['value'] for x in inventory.get('states',[])};assert identifier not in initial_ids
@@ -434,14 +569,31 @@ try:
   except DepartureAdmissionError as error:
    summary['post_setup_departure_admission']=dict(success=False,rows=error.rows)
    raise
+  try:
+   summary['prearming_tracking_motion_permission']=await_tracking_motion_permission(n)
+  except MotionPermissionAdmissionError as error:
+   summary['prearming_tracking_motion_permission']=dict(
+       success=False,rows=error.rows)
+   raise
  if a.verify_actual_actuator:
   summary['actual_actuator_before_arming']=call('actor.Actor','GetActorState',ego['actor_info'])
-  assert stopped_with_brake(summary['actual_actuator_before_arming']),'출발 전 실제 브레이크·정지 확인 실패'
-  assert abs(summary['actual_actuator_before_arming']['vehicle_state'].get('brake',0.)-n.values['/ctrl_cmd']['brake'])<=.05,'출발 전 실제 ROS 브레이크 ACK 불일치'
+  assert neutral_stopped_with_brake(summary['actual_actuator_before_arming']),'출발 전 실제 가속 0·조향 중립·브레이크·정지 확인 실패'
+  expected,actual=input_pair(n.values['/ctrl_cmd'],summary['actual_actuator_before_arming'])
+  assert all(abs(x-y)<=limit for x,y,limit in zip(expected,actual,(.05,.05,.03))),'출발 전 실제 ROS 3축 actuator ACK 불일치'
+  assert abs(n.values['/ego_vehicle_status'].get('front_steer_deg',float('inf')))<=.5,'출발 전 Ego 실제 전륜 조향 중립 확인 실패'
+  initial_commands=n.take_actuator_commands()
+  now_ns=n.get_clock().now().nanoseconds
+  assert any(0<=now_ns-stamp<=350_000_000 for stamp,_ in initial_commands),'출발 전 실제 DDS 제어 원본 시각 확인 실패'
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
  actuator_guard=ActuatorAcknowledgement();actuator_next=0.
- phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;goal_hold_since=None;safe_stop_since=None
+ phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;safe_stop_since=None
+ goal_observation=GoalObservation()
  n._d_departure_observation=DepartureObservation()
+ tracking_permission_proof=summary.get('prearming_tracking_motion_permission') or {}
+ tracking_permission_events=tracking_permission_proof.get('tracking_events')
+ tracking_permission_token=tracking_permission_proof.get('permission_token')
+ if a.tracking_ego_drive and not isinstance(tracking_permission_token,dict):
+  raise RuntimeError('fresh tracking motion permission token missing before arming')
  n.set_parameters_remote({'enable_drive':bool(a.tracking_ego_drive)})
  arming_ack=time.monotonic()
  summary['arming_acknowledgement']=dict(ros_ns=n.get_clock().now().nanoseconds,elapsed_from_original_drive_start_s=arming_ack-started,original_drive_start_and_bag_times_unchanged=True)
@@ -450,9 +602,15 @@ try:
  while time.monotonic()-started<duration:
   n.spin(.05);n.admit_latest_supervision();row=n.record(started);rows.append(row);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
   if a.verify_actual_actuator and time.monotonic()>=actuator_next:
+   originals=n.take_actuator_commands()
+   request_ns=n.get_clock().now().nanoseconds;request_monotonic=time.monotonic()
    actual=call('actor.Actor','GetActorState',ego['actor_info']);now=time.monotonic();actuator_next=now+.2
-   row['actual_actuator']=dict(ros_ns=n.get_clock().now().nanoseconds,state=actual,command=dict(v['/ctrl_cmd']))
-   reason=actuator_guard.observe(now,v['/ctrl_cmd'],actual)
+   row['actual_actuator']=dict(ros_ns=n.get_clock().now().nanoseconds,state=actual,
+       command=dict(v['/ctrl_cmd']),command_request_ros_ns=request_ns,
+       published_commands=[dict(source_ns=stamp,command=command) for stamp,command in originals])
+   causal_commands=[(request_monotonic+(stamp-request_ns)/1e9,command)
+       for stamp,command in originals if stamp<=request_ns]
+   reason=actuator_guard.observe_published(now,causal_commands,actual)
    try:row['actual_actuator']['interface_binding_proof']=verify_process_ipv4(os.getpid())
    except RuntimeError as error:reason=str(error)
    if reason:
@@ -477,6 +635,38 @@ try:
   if n.count_publishers('/ctrl_cmd')!=1:raise RuntimeError('duplicate/missing control publisher')
   if v['/collision_data']!=0 or n._collision_seen:raise RuntimeError('MORAI collision')
   sensor=v['/planning/s4_sensor_state']
+  phase_runtime=v.get('/planning/phase_d_runtime',{})
+  tracking_hold=(phase_runtime.get('tracking_hold',{})
+      if isinstance(phase_runtime,dict) else {})
+  row['tracking_motion_permission']=dict(tracking_hold)
+  if a.tracking_ego_drive:
+   runtime_age=time.monotonic()-n.received.get('/planning/phase_d_runtime',0.)
+   tracking_age=time.monotonic()-n.received.get('/dynamic_tracking/tracks',0.)
+   row['tracking_permission_runtime_age_s']=runtime_age
+   row['tracking_health_age_s']=tracking_age
+   live_token=tracking_motion_permission_token(v)
+   if live_token is None and runtime_age<=1.5 and tracking_age<=.6:
+    # Cross-topic delivery can expose the runtime frame just before its newer
+    # direct health row. Admit once more; Planning's synchronous gate remains
+    # authoritative and this observer never grants motion.
+    n.spin(.05);n.admit_latest_supervision();v=n.values
+    phase_runtime=v.get('/planning/phase_d_runtime',{})
+    tracking_hold=(phase_runtime.get('tracking_hold',{})
+        if isinstance(phase_runtime,dict) else {})
+    live_token=tracking_motion_permission_token(v)
+    runtime_age=time.monotonic()-n.received.get('/planning/phase_d_runtime',0.)
+    tracking_age=time.monotonic()-n.received.get('/dynamic_tracking/tracks',0.)
+    row['tracking_permission_second_admission']=dict(
+        runtime_age_s=runtime_age,tracking_age_s=tracking_age,
+        tracking_hold=dict(tracking_hold),token=live_token)
+   permission_lost=bool(runtime_age>1.5 or tracking_age>.6
+       or live_token!=tracking_permission_token)
+   if permission_lost:
+    if (v.get('/planning/target_speed')!=0.
+        or v.get('/ctrl_cmd',{}).get('accel')!=0.):
+     raise RuntimeError(
+         'tracking motion permission lost without synchronous zero output')
+    raise RuntimeError('tracking motion permission changed during armed D trial')
   if a.interrupt_perception and perception_paused_pid is None and row['t']>=3.:
    producers=[]
    for proc in Path('/proc').glob('[0-9]*'):
@@ -512,8 +702,15 @@ try:
   if debug.get('dynamic_completed',0)>=1 and stage=='NORMAL' and v.get('/planning/fsm_state')=='NORMAL_DRIVE' and v['/ego_vehicle_status']['speed_kmh']>=a.normal_speed_floor_kmh and v.get('/planning/target_speed',0)>=a.normal_speed_floor_kmh and sensor.get('ready'):
    normal_since=normal_since or time.monotonic()
    if time.monotonic()-normal_since>=a.normal_resume_seconds:
-    summary.update(success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_REQUIRES_INDEPENDENT_AUDIT',normal_resumed_s=time.monotonic()-normal_since,dynamic_completed=debug['dynamic_completed']);break
+    summary.update(normal_resumed_s=time.monotonic()-normal_since,dynamic_completed=debug['dynamic_completed'])
+    if a.autonomous_goal:summary['overtake_return_verified_before_goal']=True
+    else:
+     summary.update(success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_REQUIRES_INDEPENDENT_AUDIT');break
   else:normal_since=None
+  if a.autonomous_goal:
+   goal=goal_observation.observe(v,time.monotonic(),overtake_return_verified=summary.get('overtake_return_verified_before_goal',False))
+   if goal is not None:
+    summary.update(autonomous_goal=goal,success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_AND_AUTONOMOUS_GOAL_REQUIRES_INDEPENDENT_AUDIT');break
   if a.tracking_only_seconds:
    if not a.tracking_ego_drive and (v['/ego_vehicle_status']['speed_kmh']>=.2 or v['/ctrl_cmd']['accel']!=0. or v['/ctrl_cmd']['brake']<.6):
     raise RuntimeError('tracking-only Ego must remain disarmed and physically stopped')
@@ -527,15 +724,15 @@ try:
      row['stationary_startup_validation']=True
      summary.setdefault('stationary_startup_validation_samples',[]).append(dict(t_s=row['t'],ego_speed_kmh=v['/ego_vehicle_status']['speed_kmh'],target_speed_kmh=v['/planning/target_speed'],command=dict(v['/ctrl_cmd']),sensor=dict(sensor),fsm=v['/planning/fsm_state']))
     if v['/ego_vehicle_status']['speed_kmh']>=3.:ego_driving_samples+=1
-   clock_begin=n.get_clock().now().nanoseconds
-   inventory_now=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
-   clock_end=n.get_clock().now().nanoseconds
+   inventory_now,truth_interval,truth_clock_proof=time_matched_inventory(
+       call,lambda:n.get_clock().now().nanoseconds,
+       dict(vehicle=True,pedestrian=True,obstacle=True),wait_for_retry=n.spin)
    matches=[t for t in inventory_now['states'] if t['actor_info']['id']['value']==new_actor['id']['value']]
    if len(matches)!=1:
     summary['npc_identity_failure_inventory']=inventory_now
     raise RuntimeError('Actual admitted NPC missing from audit inventory')
    truth=matches[0]
-   row['actor_truth_audit_only']=truth;row['all_actor_truth_audit_only']=inventory_now;row['truth_rpc_interval_ns']=[clock_begin,clock_end]
+   row['actor_truth_audit_only']=truth;row['all_actor_truth_audit_only']=inventory_now;row['truth_rpc_interval_ns']=truth_interval;row['truth_clock_proof']=truth_clock_proof
    if a.occlusion_at_s is not None and not occlusion_done and row['t']>=a.occlusion_at_s:
     ego_now=next(t for t in inventory_now['states'] if t['actor_info']['id']['value']=='Ego');first=ego_now['transform']['location'];second=truth['transform']['location']
     transform_block=dict(location=dict(x=(first['x']+second['x'])/2,y=(first['y']+second['y'])/2,z=second['z']+.35),rotation=dict(z=math.degrees(math.atan2(second['y']-first['y'],second['x']-first['x']))))
@@ -559,18 +756,6 @@ try:
   if state=='BLOCKED':raise RuntimeError('planner rejected: '+debug.get('reason',''))
   if debug.get('boundary_check_mode')=='avoidance' and debug.get('boundary_contact_reason'):
    raise RuntimeError('measured boundary contact: '+debug['boundary_contact_reason'])
-  if a.autonomous_goal:
-   goal=v.get('/planning/goal_state',{})
-   arrived=(v.get('/planning/fsm_state')=='GOAL_REACHED' and goal.get('reached') is True
-       and v.get('/ego_vehicle_status',{}).get('speed_kmh',float('inf'))<=.15
-       and goal.get('position_error_m',float('inf'))<=.8
-       and goal.get('heading_error_rad',float('inf'))<=math.radians(8.)
-       and v.get('/planning/target_speed')==0.)
-   goal_hold_since=(goal_hold_since or time.monotonic()) if arrived else None
-   if goal_hold_since is not None and time.monotonic()-goal_hold_since>=5.:
-    summary['autonomous_goal']=dict(goal,verified_hold_s=time.monotonic()-goal_hold_since,
-        observed_before_supervisor_stop=True)
-    summary['success']=True;break
   if a.follow_distance_m is not None and not a.expect_safe_stop:
    if v.get('/planning/fsm_state')=='EMERGENCY_STOP':
     raise RuntimeError('normal mission emergency stop: '+debug.get('reason','FSM_EMERGENCY_STOP'))
@@ -589,10 +774,21 @@ try:
   if not a.autonomous_goal and not a.expect_safe_stop and normal_since is not None and time.monotonic()-normal_since>=1. and progress>=a.minimum_progress_m:
    summary['normal_resumed_s']=time.monotonic()-normal_since;summary['success']=True;break
  else:
-  raise RuntimeError('D dynamic overtake and NORMAL return not completed within supervision duration')
+  if a.tracking_only_seconds and not a.tracking_ego_drive:
+   first=summary['obstacle_state']['transform']['location'];last=rows[-1]['actor_truth_audit_only']['transform']['location']
+   distance=math.hypot(last['x']-first['x'],last['y']-first['y'])
+   actual=call('actor.Actor','GetActorState',ego['actor_info'])
+   summary['tracking_measurement']=dict(npc_displacement_m=distance,moving_match_frames=len(moving_match_sources),
+       actual_ego=actual,autonomous_overtake_qualified=False)
+   if not math.isfinite(distance) or distance<=1. or len(moving_match_sources)<20 or not neutral_stopped_with_brake(actual):
+    raise RuntimeError('disarmed moving NPC observation did not meet measurement and actual stop criteria')
+   summary.update(success=True,verification='MORAI_DISARMED_TRACKING_ONLY_REQUIRES_INDEPENDENT_IDENTITY_AUDIT')
+  else:raise RuntimeError('D dynamic overtake and NORMAL return not completed within supervision duration')
  summary['phases']=phases;summary['candidate_and_selected_paths']=path_fingerprints
 except BaseException as error:
  summary['error']=str(error) or type(error).__name__
+ if getattr(error,'proof',None) is not None:
+  summary['actor_truth_clock_failure']=error.proof
 finally:
  # A second interrupt must not abort the physical stop/scene restoration.
  for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,signal.SIG_IGN)
@@ -605,20 +801,26 @@ finally:
    summary['planned_follow_stop']=getattr(n,'planned_follow_stop',None)
    summary['success']=False;summary['error']='planned follow stop: '+str(error)
  summary['supervisor_stop_requested_ros_ns']=n.get_clock().now().nanoseconds
- try:summary['stop_confirmed']=n.stop()
+ try:
+  if a.verify_actual_actuator and ego is not None:
+   summary['actual_ack_supervised_stop']=stop_with_actual_ack(n,ego['actor_info'],call)
+   summary['stop_confirmed']=summary['actual_ack_supervised_stop']['success']
+   if summary['actual_ack_supervised_stop']['emergency_brake_requested']:
+    summary['success']=False;summary['error']=summary.get('error')or'ROS 정지 후 실제 브레이크 ACK 실패로 SDK 비상 제동 요청'
+  else:summary['stop_confirmed']=n.stop()
  except Exception as error:summary['stop_error']=str(error)
  if a.verify_actual_actuator and ego is not None:
   try:
    actual=call('actor.Actor','GetActorState',ego['actor_info']);summary['actual_actuator_after_stop']=actual
-   if not stopped_with_brake(actual):
+   if not neutral_stopped_with_brake(actual):
     summary['success']=False;summary['error']=summary.get('error')or'ROS 정지 후 실제 브레이크·정지 ACK 실패'
     summary['emergency_api_brake']=call('actor.Actor','ControlVehicle',dict(actor_info=ego['actor_info'],long_cmd_type='LONG_CMD_TYPE_THROTTLE',throttle=0.,brake=1.,steer=0.))
     deadline=time.monotonic()+8.
     while time.monotonic()<deadline:
      n.spin(.1);actual=call('actor.Actor','GetActorState',ego['actor_info'])
-     if stopped_with_brake(actual):break
+     if neutral_stopped_with_brake(actual):break
     summary['actual_after_emergency_brake']=actual
-    summary['stop_confirmed']=stopped_with_brake(actual)
+    summary['stop_confirmed']=neutral_stopped_with_brake(actual)
     if summary['stop_confirmed']:summary['emergency_park']=call('actor.Actor','SetVehicleGear',dict(actor_info=ego['actor_info'],gear='GEAR_MODE_P'))
   except Exception as error:
    summary['stop_confirmed']=False;summary['actual_stop_error']=str(error)
@@ -649,14 +851,17 @@ finally:
    origin=json.load(open('/workspace/local_data/kcity_mgeo/global_info.json'))['local_origin_in_global']
    lon,lat=Transformer.from_crs(32652,4326,always_xy=True).transform(desired['location']['x']+origin[0],desired['location']['y']+origin[1])
    target['rotation']['z']+=math.degrees(grid_convergence(Proj(32652),lon,lat))
-   restoration=[]
-   for attempt in range(3):
-    reply=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=target));n.spin(.8)
+   restoration=[];summary['restore_ego']=restoration
+   for attempt in range(6):
+    reply=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=target))
+    held=request_parked_brake(call,ego['actor_info'])if a.verify_actual_actuator else None
+    n.spin(.8)
     actual=call('actor.Actor','GetActorState',ego['actor_info'])
     error=math.degrees(math.atan2(math.sin(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z'])),math.cos(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z']))))
-    restoration.append(dict(reply=reply,yaw_error_deg=error,actual=actual))
     actual_location=actual['transform']['location']
     position_error=math.hypot(actual_location['x']-desired['location']['x'],actual_location['y']-desired['location']['y'])
+    restoration.append(dict(reply=reply,yaw_error_deg=error,position_error_m=position_error,actual=actual,parked_brake_hold=held))
+    if a.verify_actual_actuator and not neutral_stopped_with_brake(actual):raise RuntimeError('장면 복원 중 실제 3축 중립·정지 유지 실패')
     if abs(error)<.02 and position_error<.05:break
     target['rotation']['z']+=error
    if abs(error)>=.02 or position_error>=.05:raise RuntimeError('Ego pose restoration not confirmed')
@@ -676,31 +881,57 @@ finally:
   summary['restoration_errors']=errors
   summary['restored']=summary['restored'] and summary['final_stop_confirmed'] and all(v['position_xy_m']<.05 and v['yaw_deg']<.02 for v in errors.values())
  except Exception as error:summary['restore_error']=str(error)
+ if a.verify_actual_actuator and ego is not None:
+  try:
+   summary['restoration_final_brake_hold']=request_parked_brake(call,ego['actor_info'])
+   n.spin(.5);actual=call('actor.Actor','GetActorState',ego['actor_info']);summary['restoration_final_actual']=actual
+   if not neutral_stopped_with_brake(actual):raise RuntimeError('장면 복원 종료 실제 3축 중립·정지 ACK 실패')
+  except Exception as error:
+   summary['restoration_final_brake_error']=repr(error);summary['success']=False;summary['restored']=False
  summary['saved_route_unchanged']=saved_hash==hashlib.sha256(saved.read_bytes()).hexdigest()
+ with(a.output/'summary-before-recorders-close.json').open('x')as stream:
+  json.dump(summary,stream,indent=2);stream.flush();os.fsync(stream.fileno())
  if bag is not None:
-  if bag.poll() is None:
-   os.killpg(bag.pid,signal.SIGINT)
-   try:bag.wait(timeout=15.)
-   except subprocess.TimeoutExpired:
-    bag.terminate();bag.wait(timeout=5.)
+  try:
+   if bag.poll() is None:
+    signal_owned(bag_identity,signal.SIGINT)
+    try:bag.wait(timeout=15.)
+    except subprocess.TimeoutExpired:
+     signal_owned(bag_identity,signal.SIGTERM);bag.wait(timeout=5.)
+  except Exception as error:
+   summary.setdefault('recorder_shutdown_errors',[]).append(dict(role='bag',error=repr(error),saved_identity=bag_identity))
+   summary['success']=False
   summary['rosbag_exit_code']=bag.returncode
   summary['rosbag_metadata_present']=(a.output/'bag'/'metadata.yaml').exists()
  if bag_log is not None:bag_log.close()
  if ray_archive is not None:
-  ray_archive.terminate();ray_archive.wait(timeout=90.)
+  try:
+   if ray_archive.poll() is None:signal_owned(ray_identity,signal.SIGTERM)
+   ray_archive.wait(timeout=90.)
+  except Exception as error:
+   summary.setdefault('recorder_shutdown_errors',[]).append(dict(role='ray',error=repr(error),saved_identity=ray_identity))
+   summary['success']=False
   summary['ray_source_archive_exit_code']=ray_archive.returncode
  if ray_archive_log is not None:ray_archive_log.close()
  if native_build is not None:
   try:
+   if bag is not None and bag.poll()is None:raise RuntimeError('Recorder still open; no closed seal attempted')
    from s4_native_bag import seal
    proof=seal(a.output/'bag',a.output/'native-sqlite-byte-verification.jsonl',native_build)
    summary['native_bag_full_byte_verification']=dict(success=proof['success'],total_messages=proof['total_messages'],chunks=len(proof['files']))
   except Exception as error:summary['native_bag_verification_error']=str(error);summary['success']=False
+ if a.ray_authoritative_raw:
+  try:
+   from s4_d_authoritative_raw import audit_closed_capture
+   summary['authoritative_raw_closed_audit']=audit_closed_capture(a.output,summary)
+  except Exception as error:
+   summary['authoritative_raw_closed_audit_error']=repr(error);summary['success']=False
  try:writer.close()
  except Exception as error:summary['recorder_error']=str(error);summary['success']=False
  summary['observer_inbox_refresh_events']=[dict(t_s=row['t'],**row['observer_inbox_refresh']) for row in rows if 'observer_inbox_refresh' in row]
  summary['sample_seal']=finalize_samples(a.output,rows)
  (a.output/'summary.json').write_text(json.dumps(summary,indent=2))
  print(json.dumps({k:v for k,v in summary.items() if k not in ('actors_before','actors_after','preflight','candidate_and_selected_paths','before_restore','final','ego_before','obstacle_state')}),flush=True)
+ if n.actuator_observer is not None:n.actuator_observer.destroy_node()
  n.destroy_node();rclpy.shutdown()
 raise SystemExit(0 if summary.get('success') and summary.get('restored') else 1)

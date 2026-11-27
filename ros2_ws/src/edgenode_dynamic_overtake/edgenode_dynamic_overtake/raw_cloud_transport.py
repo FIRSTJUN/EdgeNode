@@ -67,7 +67,9 @@ class RearRawTransportNode(Node):
     def fallback(self,msg):
         from .cloud_redundancy import verified_original_reference
         try:
-            reference=verified_original_reference(json.loads(msg.data))
+            reference=json.loads(msg.data)
+            if not self.ledger.matches_accepted_primary(reference):
+                reference=verified_original_reference(reference)
             self.publish_original(reference,self.get_clock().now().nanoseconds,'fallback')
         except (ValueError,OSError,KeyError,TypeError):self.errors+=1
     def publish_original(self,reference,now,role):

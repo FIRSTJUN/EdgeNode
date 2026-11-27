@@ -1,0 +1,36 @@
+{
+  "basis": "CLOSED_R8_ACTUAL_HOLD_ONLY_PAIR_NORMALIZATION_FIXTURE_V1",
+  "start_source_ns": 1795549208319000000,
+  "previous_filter_source_ns": 1795549208195000000,
+  "supplemental_source_ns": 1795549208320000000,
+  "physical_source_span_ns": 1000000,
+  "tracking_gap_ns": 124000000,
+  "main": {
+    "session_id": "596e1ff4d4004e9d9811b3c6c781cd86",
+    "status_seq": 31636,
+    "frame_seq": 15254,
+    "obstacle_digest": "5b792a48693cf2e3c313b62645f3677a56ffc8f868a0d3a1519e0e13c2a5232b",
+    "piece_count": 4
+  },
+  "roof_front": {
+    "session_id": "acad334513694a87a88e108973c11175",
+    "status_seq": 31636,
+    "frame_seq": 15254,
+    "obstacle_digest": "9b502512a110c036c73d8fe79a5b47bc0fb795e3e0cec898e4648dc4b1651019",
+    "piece_count": 4
+  },
+  "actual_start_metrics": {
+    "raw_union_minimum_rotated_spans_m": [1.8420163594337284, 4.301499703040224],
+    "raw_intersection_area_m2": 3.216390231710025,
+    "smaller_raw_overlap_ratio": 0.9402094367630625,
+    "union_raw_overlap_ratio": 0.7149282381754929,
+    "original_association_gate_costs": [2.071387334371934, 2.4402425281381297],
+    "original_point_gate_costs": [1.9786575925620562, 2.2729609919744833],
+    "merged_model_width_m": 2.929547502735659,
+    "merged_raw_piece_count": 8
+  },
+  "first_same_owner_source_ns": 1795549209864000000,
+  "first_required_fail_closed_source_ns": 1795549209982000000,
+  "first_required_fail_closed_reason": "DIFFERENT_NATIVE_LINK",
+  "first_required_fail_closed_links": ["A219BS010316", "A219BS010315"]
+}

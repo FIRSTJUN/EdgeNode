@@ -1,0 +1,28 @@
+"""새 원본 도착 뒤 다음 직렬 검증을 깨운다. 검증·허가는 기존 plan 소유다."""
+
+
+class SourceReadyWakeup:
+    def __init__(self,node,run,waiting):
+        self.run=run;self.waiting=waiting;self.last_source=None
+        self.requests=0;self.executions=0
+        self.guard=node.create_guard_condition(self.execute)
+
+    def notify(self,source_ns):
+        if (not self.waiting() or type(source_ns)is not int or source_ns<=0
+                or self.last_source is not None and source_ns<=self.last_source):
+            return False
+        self.last_source=source_ns;self.requests+=1
+        self.guard.trigger()
+        return True
+
+    def execute(self):
+        # 도착 callback에서 plan을 재귀 호출하지 않는다. 같은 직렬 그룹에서
+        # 최신 원본 drain·기존 source 예산·전체 안전 검사를 다시 실행한다.
+        if self.waiting():
+            self.executions+=1
+            return self.run()
+
+    def snapshot(self):
+        return dict(requests=self.requests,executions=self.executions,
+                    last_original_source_ns=self.last_source,
+                    source_or_safety_deadlines_changed=False)

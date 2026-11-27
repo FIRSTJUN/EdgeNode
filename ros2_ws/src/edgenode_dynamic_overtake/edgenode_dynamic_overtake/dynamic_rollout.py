@@ -8,7 +8,7 @@ from collections import deque
 from edgenode_control.dynamic_lookahead import calculate_lookahead_distance,path_lookahead_distance
 from edgenode_control.pure_pursuit import PurePursuit
 from edgenode_control.steering_command import to_morai_front_steer,limit_steering_change
-from edgenode_planning.lattice_path import control_local_path
+from .fixed_path_work import control_local_path,prepare
 from edgenode_planning.lane_geometry import arc
 from edgenode_planning.search_budget import check as check_search_budget
 from edgenode_planning.static_obstacle_planner import bicycle_step
@@ -22,8 +22,7 @@ def dynamic_rollout(self, points, pose, speed, actual_curvature, obstacles, dura
         self.config.lookahead_max_m,self.config.lookahead_preview_time_sec)
     if abs(actual_curvature)>self.config.curvature_limit:
         return 'ACTUAL_CURVATURE'
-    from edgenode_planning.local_path_planner import LocalPathPlanner
-    fixed_points=LocalPathPlanner().prepare(points)
+    fixed_points=prepare(points)
     if fixed_points is None:return 'INVALID_CONTROL_WINDOW'
     try:
         points=control_local_path(fixed_points,pose,self._control_horizon_m)

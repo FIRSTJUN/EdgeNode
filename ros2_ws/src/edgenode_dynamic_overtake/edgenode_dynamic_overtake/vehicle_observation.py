@@ -6,7 +6,7 @@ face of the same passenger rectangle. All original collision pieces survive.
 import numpy as np
 import math
 from dataclasses import dataclass
-from edgenode_dynamic_tracking.vehicle_observation import vehicle_observation as original_observation,nearest_native
+from .exact_native_projection import vehicle_observation as original_observation,nearest_native
 from edgenode_dynamic_tracking.kinematics import Observation
 from .fixed_sensor_calibration import sensor_profiles
 

@@ -44,7 +44,10 @@ def decode(source,destination,*,maximum_bytes=128*1024**2):
                     size+=out.pos
                     if size>maximum_bytes:raise ValueError('Decoded evidence exceeds explicit size bound')
                     data=output.raw[:out.pos];digest.update(data);target.write(data)
-                    if view.pos==view.size and out.pos<capacity:break
+                    # A completed frame may fill the output buffer exactly.
+                    # Calling again with no input then starts the next frame
+                    # and reports its missing header as apparent truncation.
+                    if view.pos==view.size and (remaining==0 or out.pos<capacity):break
                     if view.pos==before and not out.pos:raise ValueError('Zstd decoder made no progress')
             if remaining!=0 or not size:raise ValueError('Empty or truncated native zstd frame')
         return digest.hexdigest(),size
