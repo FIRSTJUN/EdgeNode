@@ -15,7 +15,7 @@ from .fixed_path_work import control_local_path,polyline_index
 from edgenode_planning.lane_candidate_bank import reverse_crossing_reason
 from edgenode_planning.dynamic_traffic import following_speed_kmh
 from edgenode_planning.avoidance_geometry import obstacle_polygons
-from .trajectory import maneuver,APPROACH_M,transition_length
+from .trajectory import maneuver,APPROACH_M,PREPARED_APPROACH_M,transition_length
 from .traffic import assess,rectangle
 from .scene_memory import SceneMemory,collision_parts
 from .lane_clearance import clearance_pair,parallel_clearance
@@ -26,12 +26,17 @@ from .prepared_pp import PreparedPurePursuit
 from .command_envelope import command_limit,BoundedPurePursuit
 from .dynamic_rollout import dynamic_rollout
 from .vector_pp import VectorPreparedPurePursuit
-from .cached_normal import CachedNormalSafetyPlanner
+from .cached_normal import CachedNormalSafetyPlanner,prepared_obstacle_groups
 from .return_safety import return_clearance
 from .speed_policy import entry_speed,stage_speed_cap
 from .deadline import PlanningTransactionDeferred
 from .rollout_collision_bounds import RolloutCollisionBounds
 from .physical_state_forecast import SOURCE_CLOCK,PHYSICAL_BASES,select_basis
+from .kinematic_time import BASIS as KINEMATIC_TIME_BASIS,LONG_WINDOW as KINEMATIC_LONG_WINDOW
+
+TIME_HOLD_REACQUISITION_SPEED_KMH=5.0
+TIME_HOLD_STATIONARY_LIMIT_KMH=.15
+TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH=4.5
 
 class DynamicPlanner(Static20Planner):
     def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,prediction_time_basis=SOURCE_CLOCK,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,**kwargs):
@@ -57,6 +62,7 @@ class DynamicPlanner(Static20Planner):
         self._time_uncertainty_hold_active=False;self._time_uncertainty_hold_session=None
         self._time_uncertainty_hold_source_ns=None;self._time_uncertainty_validation_sources=[]
         self._time_uncertainty_hold_events=[]
+        self._time_uncertainty_reacquisition_active=False
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
         if not self.lane_clearance_offsets_m or any(not 0.<=x<=maximum_clearance_offset_m for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
@@ -80,6 +86,7 @@ class DynamicPlanner(Static20Planner):
         super().reset();self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         self._time_uncertainty_hold_active=False;self._time_uncertainty_hold_session=None
         self._time_uncertainty_hold_source_ns=None;self._time_uncertainty_validation_sources=[]
+        self._time_uncertainty_reacquisition_active=False
         if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False))
     def _result(self,*args,**kwargs):
         result=super()._result(*args,**kwargs)
@@ -101,6 +108,7 @@ class DynamicPlanner(Static20Planner):
         changed=(not self._time_uncertainty_hold_active
             or session!=self._time_uncertainty_hold_session)
         self._time_uncertainty_hold_active=True
+        self._time_uncertainty_reacquisition_active=True
         self._time_uncertainty_hold_session=session
         if (source_ns is not None and (self._time_uncertainty_hold_source_ns is None
                 or source_ns>self._time_uncertainty_hold_source_ns)):
@@ -112,21 +120,58 @@ class DynamicPlanner(Static20Planner):
             self._time_uncertainty_hold_events.append(event)
             del self._time_uncertainty_hold_events[:-16]
         return True
-    def validate_time_uncertainty_recovery(self,source_ns,session):
-        """Require three distinct newer fully valid sources before release."""
+    def validate_time_uncertainty_recovery(self,source_ns,session,
+            recovery_validation_sources=None,now_ns=None):
+        """Require three newer sources that passed the unchanged time gate.
+
+        The owner calls this method only after ``active_time_rejection`` has
+        accepted the current original source with the existing 0.15 precision
+        limit.  Requiring Ego to be stationary here is a deadlock: the
+        kinematic estimator intentionally grants no estimate at zero speed.
+        Motion nevertheless remains closed through this validation cycle, and
+        the following plan must pass every live gate before the post-HOLD
+        steering-reacquisition cap can publish a positive target.
+        """
         if not self._time_uncertainty_hold_active:return True
-        if (type(source_ns)is not int or session!=self._time_uncertainty_hold_session
-                or (self._time_uncertainty_hold_source_ns is not None
-                    and source_ns<=self._time_uncertainty_hold_source_ns)):
+        if type(source_ns)is not int or session!=self._time_uncertainty_hold_session:
             return False
-        self._time_uncertainty_hold_source_ns=source_ns
-        self._time_uncertainty_validation_sources.append(source_ns)
-        del self._time_uncertainty_validation_sources[:-3]
+        sources=(source_ns,)
+        if recovery_validation_sources is not None:
+            if (type(now_ns)is not int or not isinstance(recovery_validation_sources,list)
+                    or len(recovery_validation_sources)!=3):return False
+            checked=[]
+            for row in recovery_validation_sources:
+                if not isinstance(row,dict):return False
+                proof_source=row.get('source_ns');rate=row.get('rate');std=row.get('rate_std')
+                if (type(proof_source)is not int or proof_source>source_ns
+                        or not -.05<=(now_ns-proof_source)/1e9<=.6
+                        or not 0.<=(source_ns-proof_source)/1e9<=.6
+                        or row.get('basis')!=KINEMATIC_TIME_BASIS
+                        or row.get('uncertainty_model')!=KINEMATIC_LONG_WINDOW
+                        or type(rate)not in (int,float)or not math.isfinite(rate)
+                        or not .2<=rate<=2.
+                        or type(std)not in (int,float)or not math.isfinite(std)
+                        or not 0.<=std<=.15):return False
+                checked.append(proof_source)
+            if any(b<=a for a,b in zip(checked,checked[1:])):return False
+            sources=tuple(checked)
+        accepted=False
+        for candidate in sources:
+            if (self._time_uncertainty_hold_source_ns is not None
+                    and candidate<=self._time_uncertainty_hold_source_ns):continue
+            self._time_uncertainty_hold_source_ns=candidate
+            self._time_uncertainty_validation_sources.append(candidate)
+            del self._time_uncertainty_validation_sources[:-3]
+            accepted=True
+        if not accepted:return False
         if len(self._time_uncertainty_validation_sources)<3:return False
         self._time_uncertainty_hold_active=False
         self._time_uncertainty_hold_events.append(dict(
             kind='released',source_ns=source_ns,session=session,
             validation_sources=list(self._time_uncertainty_validation_sources),
+            validation_basis=('EXACT_EGO_SOURCE_BUNDLE'
+                if recovery_validation_sources is not None else 'CURRENT_TRACKING_SOURCES'),
+            current_time_gate_passed=True,
             full_planning_validation_still_required=True,
             precision_limit_unchanged=.15))
         del self._time_uncertainty_hold_events[:-16]
@@ -137,7 +182,11 @@ class DynamicPlanner(Static20Planner):
             source_ns=self._time_uncertainty_hold_source_ns,
             validation_sources=list(self._time_uncertainty_validation_sources),
             required_distinct_valid_sources=3,
+            recovery_validation_basis='EXACT_EGO_SOURCES_USING_UNCHANGED_LONG_WINDOW',
             events=list(self._time_uncertainty_hold_events),
+            current_time_gate_required=True,
+            steering_reacquisition_active=self._time_uncertainty_reacquisition_active,
+            steering_reacquisition_speed_cap_kmh=TIME_HOLD_REACQUISITION_SPEED_KMH,
             target_speed_kmh=0.,precision_limit_unchanged=.15,
             committed_path_preserved=True)
     def _time_uncertainty_hold_result(self,reason):
@@ -159,18 +208,81 @@ class DynamicPlanner(Static20Planner):
         if limit is not None:self.pp=BoundedPurePursuit(self.pp,limit)
         try:return super()._rollout(*args,**kwargs)
         finally:self.pp=original
-    def _dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles):
+    def _dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles,
+            validation_speed_floor_kmh=None):
         previous=getattr(self,'_d_command_limit',None)
-        self._d_command_limit=command_limit(speed,self.config.avoid_speed_kmh,self.pp.wheelbase_m,self.pp.max_wheel_angle_rad,self.config.max_front_steer_normalized)
+        floor=(self.config.avoid_speed_kmh if validation_speed_floor_kmh is None
+               else validation_speed_floor_kmh)
+        self._d_command_limit=command_limit(speed,floor,self.pp.wheelbase_m,
+            self.pp.max_wheel_angle_rad,self.config.max_front_steer_normalized)
         original=self.pp;self.pp=VectorPreparedPurePursuit(original)
         previous_bounds=getattr(self,'_d_rollout_collision_bounds',None)
         bounds=RolloutCollisionBounds(obstacles);self._d_rollout_collision_bounds=bounds
-        try:return dynamic_rollout(self,points,pose,speed,actual_curvature,obstacles)
+        try:return dynamic_rollout(self,points,pose,speed,actual_curvature,
+            obstacles,validation_speed_floor_kmh=validation_speed_floor_kmh)
         finally:
             self.pp=original;self._d_command_limit=previous
             self._d_rollout_collision_bounds=previous_bounds
             if isinstance(getattr(self,'dynamic_debug',None),dict):
                 self.dynamic_debug['rollout_collision_work']=bounds.diagnostics()
+    def _validate_live_rollout(self,path,pose,speed,actual_curvature,obstacles,
+            *,force_reacquisition_cap=False):
+        """Validate full speed, or a strictly capped post-HOLD reacquisition.
+
+        Only the delay-compensated PP tracking rejection may use the capped
+        retry.  Every other rejection remains terminal, and the same 0.15 m
+        tracking/body/steering gates run again at the exact commanded cap.
+        """
+        reason=self._dynamic_rollout(path,pose,speed,actual_curvature,obstacles)
+        reacquiring=getattr(self,'_time_uncertainty_reacquisition_active',False)
+        if not reason:
+            if reacquiring and force_reacquisition_cap:
+                cap=min(TIME_HOLD_REACQUISITION_SPEED_KMH,
+                        self.config.avoid_speed_kmh)
+                low_reason=self._dynamic_rollout(
+                    path,pose,speed,actual_curvature,obstacles,
+                    validation_speed_floor_kmh=cap)
+                self.dynamic_debug['tracking_reacquisition']=dict(
+                    active=True,
+                    full_speed_rejection='',
+                    low_speed_time_reacquisition=True,
+                    measured_speed_kmh=speed,
+                    native_time_release_speed_kmh=
+                        TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH,
+                    validated_speed_cap_kmh=cap,
+                    capped_validation_reason=low_reason,
+                    actual_tracking_limit_m=self.config.tracking_limit_m,
+                    precision_limit_unchanged=.15,
+                    committed_path_preserved=True)
+                if low_reason:return low_reason,None
+                return '',cap
+            if reacquiring:
+                self._time_uncertainty_reacquisition_active=False
+                self._time_uncertainty_hold_events.append(dict(
+                    kind='steering_reacquired',
+                    source_ns=self._time_uncertainty_hold_source_ns,
+                    session=self._time_uncertainty_hold_session,
+                    full_speed_validation=True,
+                    precision_limit_unchanged=.15))
+                del self._time_uncertainty_hold_events[:-16]
+            return '',None
+        if reason!='TRACKING_ERROR' or not reacquiring:return reason,None
+        full_context=dict(getattr(self,'_collision_context',{}))
+        cap=min(TIME_HOLD_REACQUISITION_SPEED_KMH,self.config.avoid_speed_kmh)
+        low_reason=self._dynamic_rollout(path,pose,speed,actual_curvature,
+            obstacles,validation_speed_floor_kmh=cap)
+        low_context=dict(getattr(self,'_collision_context',{})) if low_reason else {}
+        self.dynamic_debug['tracking_reacquisition']=dict(
+            active=True,full_speed_rejection=reason,
+            full_speed_context=full_context,validated_speed_cap_kmh=cap,
+            capped_validation_reason=low_reason,
+            capped_validation_context=low_context,
+            actual_tracking_limit_m=self.config.tracking_limit_m,
+            precision_limit_unchanged=.15,
+            committed_path_preserved=True)
+        if low_reason:return low_reason,None
+        self._collision_context={}
+        return '',cap
     def _obstacle_safety(self,first,second,obstacles,*,prepared=None):
         original=super()._obstacle_safety
         bounds=getattr(self,'_d_rollout_collision_bounds',None)
@@ -210,6 +322,38 @@ class DynamicPlanner(Static20Planner):
             speed=float(np.asarray(t['velocity_xy_mps'])@np.asarray(tangent))
             if gap>0 and lateral<1. and speed>.3:candidates.append(dict(track=t,gap_m=gap,forward_speed_mps=speed))
         return min(candidates,key=lambda x:x['gap_m']) if candidates else None
+    def _stationary_time_warmup_lead(self,value,reference,pose):
+        """Current-position lead used only while motion time is unproved.
+
+        A forward-moving lead's last current position with zero assumed speed
+        is conservative for same-lane braking.  It prevents the D-only clock
+        warmup from alternating a 5 km/h blind cap with the normal 20 km/h
+        follow command, which otherwise destroys the very continuous Ego
+        motion needed to measure the unchanged kinematic-time contract.  Raw
+        track velocity is deliberately not consumed, and this result can
+        never grant lateral preparation or ENTRY.
+        """
+        index=PolylineIndex(reference);ego=index.project(pose[:2]);candidates=[]
+        for track in value.get('tracks',[]):
+            if (not track.get('usable') or track.get('missed') or
+                    track.get('motion') not in ('MOVING','UNKNOWN') or
+                    not track.get('road_motion_conditioned',False)):
+                continue
+            center=track.get('center_xy');length=track.get('vehicle_length_model_m')
+            if (not isinstance(center,(list,tuple)) or len(center)!=2 or
+                    type(length)not in (int,float) or
+                    not all(math.isfinite(float(x)) for x in (*center,length)) or
+                    length<=0.):
+                continue
+            station=index.project(center);point,tangent=sample(
+                reference,max(0.,min(index.lengths[-1],station)))
+            delta=np.asarray(center,dtype=float)-np.asarray(point[:2],dtype=float)
+            lateral=abs(float(delta@np.array((-tangent[1],tangent[0]))))
+            gap=station-ego-length/2-self.body.wheelbase_m-self.body.front_overhang_m
+            if gap>0. and lateral<1.:
+                candidates.append(dict(track=track,gap_m=gap,
+                    forward_speed_mps=0.))
+        return min(candidates,key=lambda row:row['gap_m']) if candidates else None
     def _entry_speed(self):return min(self.config.avoid_speed_kmh,getattr(self,'entry_speed_kmh',18.))
     def _rear_proof(self,pair,pose,value,minimum_ego_speed_kmh=None):
         evidence=self.coverage_provider();stamp=value['source_stamp_ns'];now=time.time_ns()
@@ -224,7 +368,7 @@ class DynamicPlanner(Static20Planner):
         ego=self.config.avoid_speed_kmh/3.6 if minimum_ego_speed_kmh is None else min(self.config.avoid_speed_kmh,minimum_ego_speed_kmh)/3.6
         if ego<1.:return dict(proven=False,reason='D_REAR_SLOW_EGO_DURATION_UNPROVEN')
         ego=min(ego,self._entry_speed()/3.6)
-        max_rear=30./3.6;duration=(APPROACH_M+transition_length(pair,pose,self.config.avoid_speed_kmh))/ego
+        max_rear=30./3.6;duration=(PREPARED_APPROACH_M+transition_length(pair,pose,self.config.avoid_speed_kmh))/ego
         rear=math.ceil(max(12.,(max_rear-ego)*duration+12.)/2)*2;rows=[]
         for distance in np.arange(2.,rear+1.,2.):
             at=adj-distance
@@ -247,6 +391,11 @@ class DynamicPlanner(Static20Planner):
     def _build_entry(self,reference,groups,pose,lead,value,kwargs,geometry_only=False):
         self._refresh_normal_bank(kwargs);snapshot=self._lane_snapshot;checks=[];self.dynamic_debug['candidates']=checks
         if snapshot is None:return False
+        source_stamp=value.get('source_stamp_ns')
+        parallel_age=.6
+        if isinstance(source_stamp,int) and not isinstance(source_stamp,bool):
+            measured_age=(time.time_ns()-source_stamp)/1e9
+            if -.05<=measured_age<=.6:parallel_age=max(0.,measured_age)
         jobs=[(option,offset,None) for option in sorted(
             snapshot.options,key=lambda option:option.hops)
             for offset in sorted(self.lane_clearance_offsets_m,reverse=True)]
@@ -266,7 +415,7 @@ class DynamicPlanner(Static20Planner):
                             maximum_offset_m=getattr(
                                 self,'maximum_clearance_offset_m',.6))
                         hint=parallel_clearance(
-                            candidate,lead['track'],self.body)
+                            candidate,lead['track'],self.body,parallel_age)
                     except (KeyError,TypeError,ValueError,ShapelyError):
                         hint=None
                 gap=(hint.get('minimum_gap_m') if isinstance(hint,dict)
@@ -275,9 +424,21 @@ class DynamicPlanner(Static20Planner):
                     gap,(int,float,np.integer,np.floating))
                     and not isinstance(gap,(bool,np.bool_))
                     and math.isfinite(float(gap)) else -math.inf)
-                ranked.append((option,offset,hint,score,ordinal))
-            jobs=[(option,offset,hint) for option,offset,hint,_,_ in sorted(
-                ranked,key=lambda row:(-row[3],row[4]))]
+                proven=isinstance(hint,dict) and hint.get('proven') is True
+                selection_ready=(isinstance(hint,dict) and
+                    (hint.get('selection_ready') is True or
+                     (score>=float(hint.get('selection_required_gap_m',.85)))))
+                ranked.append((option,offset,hint,score,ordinal,proven,
+                    selection_ready))
+            # Prefer the smallest candidate that also carries the repeated-
+            # view reserve.  A merely .7 m-proven smaller candidate cannot
+            # displace it: r10 showed that its remaining gap can be consumed
+            # while drawing alongside. Hints only order immutable geometry;
+            # the owner repeats the current proof below before ENTRY.
+            jobs=[(option,offset,hint) for option,offset,hint,_,_,_,_ in sorted(
+                ranked,key=lambda row:((0,row[1],-row[3],row[4]) if row[6]
+                    else ((1,row[1],-row[3],row[4]) if row[5]
+                    else (2,-row[3],row[4],row[4]))))]
         for option,offset,priority_hint in jobs:
             if option.hops!=1 or option.pair is None or option.exit_reason:continue
             check=dict(lane=option.lane_id,clearance_offset_m=offset);checks.append(check)
@@ -304,8 +465,9 @@ class DynamicPlanner(Static20Planner):
                 # the owner proves the SAME reservation on its current input.
                 check['parallel_clearance_deferred_to_owner']=True
             else:
-                parallel=parallel_clearance(pair,lead['track'],self.body);check['parallel_reservation']=parallel
+                parallel=parallel_clearance(pair,lead['track'],self.body,parallel_age);check['parallel_reservation']=parallel
                 if not parallel['proven']:check['rejected']='D_PARALLEL_CLEARANCE_RESERVATION_UNPROVEN';continue
+                if not parallel['selection_ready']:check['rejected']='D_PARALLEL_SELECTION_RESERVE_UNPROVEN';continue
             if not geometry_only:
                 rear=self._rear_proof(pair,pose,value,kwargs['speed_kmh']);check['rear']=rear
                 if not rear['proven']:check['rejected']='D_REAR_UNPROVEN';continue
@@ -315,9 +477,12 @@ class DynamicPlanner(Static20Planner):
             independent_geometry=geometry_only and getattr(self,'independent_warmup_geometry',False)
             approach_m=getattr(self,'approach_distance_m',APPROACH_M)
             if independent_geometry and measured_speed>=entry_speed_kmh:
-                # Preserve usable native approach while the worker computes.
+                # Preserve usable native approach while the isolated worker
+                # computes.  This geometry is nonexecutable until the owner
+                # repeats every live gate, including the conservative rear
+                # exposure above and the unchanged 2.5 m remaining approach.
                 # The owner still requires 2.5 m of approach and live clearance.
-                approach_m=APPROACH_M
+                approach_m=PREPARED_APPROACH_M
             try:m=maneuver(pair,pose,kwargs['actual_curvature'],self.config.avoid_speed_kmh,lead['track'],self.body,minimum_handoff_tail_m=self._rollout_distance(self.config.avoid_speed_kmh)+3.,initial_speed_kmh=kwargs['speed_kmh'],entry_speed_kmh=entry_speed_kmh,approach_m=approach_m,geometry_only=independent_geometry)
             except ValueError as error:
                 check['rejected']=str(error);check['infeasible_context']=getattr(error,'context',{});continue
@@ -382,10 +547,19 @@ class DynamicPlanner(Static20Planner):
         if d['approach_end_s']-native_station<2.5:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_APPROACH_CONSUMED';return False
         if proposal.get('parallel_clearance_deferred_to_owner',False):
-            parallel=parallel_clearance(proposal['pair'],lead['track'],self.body)
+            source_stamp=value.get('source_stamp_ns')
+            measured_age=((time.time_ns()-source_stamp)/1e9
+                if isinstance(source_stamp,int) and not isinstance(source_stamp,bool)
+                else .6)
+            if not -.05<=measured_age<=.6:
+                self.dynamic_debug['proposal_rejected']='D_TRAFFIC_SOURCE_STALE';return False
+            parallel=parallel_clearance(proposal['pair'],lead['track'],self.body,
+                max(0.,measured_age))
             self.dynamic_debug['current_parallel_reservation']=parallel
             if not parallel['proven']:
                 self.dynamic_debug['proposal_rejected']='D_CURRENT_PARALLEL_CLEARANCE_UNPROVEN';return False
+            if not parallel['selection_ready']:
+                self.dynamic_debug['proposal_rejected']='D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN';return False
         if getattr(self,'independent_warmup_geometry',False):
             from .completion_space import current_completion_space
             feasibility=current_completion_space(d,proposal['pair'],pose,lead['track'],self.body,
@@ -482,6 +656,10 @@ class DynamicPlanner(Static20Planner):
                 self._proposal_future=pending
                 self.dynamic_debug['prepared_geometry_retained_for_current_parallel_proof']=True
                 return False
+            if self.dynamic_debug.get('proposal_rejected')=='D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN':
+                self._proposal_future=pending
+                self.dynamic_debug['prepared_geometry_retained_for_current_parallel_selection_reserve']=True
+                return False
             if self.dynamic_debug.get('proposal_rejected')=='D_FRESH_PASSING_SPACE_UNPROVEN':
                 self._proposal_future=pending
                 self.dynamic_debug['prepared_geometry_retained_for_current_kinematic_proof']=True
@@ -566,7 +744,17 @@ class DynamicPlanner(Static20Planner):
                         value.get('tracker_session_id'))
                     return self._time_uncertainty_hold_result(reason)
                 self.dynamic_debug=dict(kinematic_time_ready=False)
-                return self._follow(reference,groups,pose,kwargs,reason='D_KINEMATIC_TIME_WARMUP')
+                lead=(self._stationary_time_warmup_lead(value,reference,pose)
+                      if kwargs.get('motion_authorized',False) else None)
+                if lead is not None:
+                    self.dynamic_debug['time_warmup_longitudinal_proof']=dict(
+                        basis='CURRENT_POSITION_STATIONARY_LEAD_BRAKING_V1',
+                        lead_id=lead['track'].get('id'),gap_m=lead['gap_m'],
+                        assumed_lead_speed_kmh=0.,raw_velocity_not_used=True,
+                        current_source_only=True,lateral_permission=False,
+                        entry_permission=False)
+                return self._follow(reference,groups,pose,kwargs,lead,
+                    reason='D_KINEMATIC_TIME_WARMUP')
             value=select_basis(converted,getattr(self,'prediction_time_basis',SOURCE_CLOCK))
             if self.dynamic is not None and self._time_uncertainty_hold_active:
                 return self._time_uncertainty_hold_result(
@@ -596,10 +784,11 @@ class DynamicPlanner(Static20Planner):
         if value['tracker_session_id']!=d['tracker_session']:return self.stop('D_TRACKER_SESSION_CHANGED')
         target=next((t for t in value['tracks'] if t['id']==d['lead_id'] and t['usable']),None)
         if target is None or target['missed']:return self.stop('D_LEAD_TRACK_UNAVAILABLE')
-        raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in obstacle_polygons(groups));self._detected_count=len(raw);self._last_pose=pose;self._min_clearance=math.inf
+        observed=obstacle_polygons(groups)
+        raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in observed);self._detected_count=len(raw);self._last_pose=pose;self._min_clearance=math.inf
         reason=self._body_safety(self.dynamic_pose or pose,pose,raw);self.dynamic_pose=pose
         if reason:return self.stop('D_MEASURED_'+reason)
-        raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in future_fixed_pieces(obstacle_polygons(groups),value,now_ns=now))
+        raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in future_fixed_pieces(observed,value,now_ns=now))
         station=self.pair.original_index.project(pose[:2]);self._last_progress=station
         if self.state=='AVOID_ENTRY' and station>=d['entry_end_s']-.4:self.state='AVOID_HOLD'
         if self.state=='AVOID_HOLD' and station>=d['return_start_s']-.5:
@@ -612,13 +801,28 @@ class DynamicPlanner(Static20Planner):
         if math.dist(pose[:2],row[0][:2])>self.config.tracking_limit_m:return self.stop('D_TRACKING_ERROR')
         window=control_local_path(path,pose,max(20.,kwargs['speed_kmh']/3.6*3.))
         mark=time.perf_counter();timing={};self.dynamic_debug['live_validation_timing_ms']=timing
-        retained=self.normal_guard.plan(window,groups,pose,**kwargs)
+        # ``observed`` was validated from these exact raw groups above.  The
+        # preserved NORMAL safety function consumes the same tuple without
+        # rebuilding every convex hull; all memory/body/path/visibility gates
+        # still execute in their original order in this owner thread.
+        retained=self.normal_guard.plan(
+            window,prepared_obstacle_groups(observed),pose,**kwargs)
         self.dynamic_debug['retained_normal_safety']=retained.get('phase_a_normal_safety',{})
         timing['retained_normal_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         if retained['blocked']:return self.stop('D_RETAINED_'+retained['reason'])
         reason=self._path_safety(window,raw,kwargs['speed_kmh'],native_reference=True)
         timing['path_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
-        if not reason:reason=self._dynamic_rollout(path,pose,kwargs['speed_kmh'],kwargs['actual_curvature'],raw)
+        reacquisition_cap=None
+        if not reason:
+            time_evidence=value.get('kinematic_time') or {}
+            force_reacquisition_cap=bool(
+                self._time_uncertainty_reacquisition_active and
+                (time_evidence.get('low_speed_continuation') is not None or
+                 kwargs['speed_kmh']<
+                    TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH))
+            reason,reacquisition_cap=self._validate_live_rollout(
+                path,pose,kwargs['speed_kmh'],kwargs['actual_curvature'],raw,
+                force_reacquisition_cap=force_reacquisition_cap)
         timing['pp_rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         prediction_speed=max(kwargs['speed_kmh'],self.config.avoid_speed_kmh)
         prediction_tracks=[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None]
@@ -637,4 +841,8 @@ class DynamicPlanner(Static20Planner):
                 return self._result(reference)
         self.dynamic_debug['decision']=self.state
         cap=stage_speed_cap(self.state,self.config.avoid_speed_kmh,self._entry_speed(),retained.get('speed_cap_kmh'))
+        if reacquisition_cap is not None:
+            cap=min(cap,reacquisition_cap)
+            self.dynamic_debug['decision']='D_TRACKING_REACQUISITION'
+            self.dynamic_debug['tracking_reacquisition']['commanded_speed_cap_kmh']=cap
         return self._result(path,speed_cap=cap)

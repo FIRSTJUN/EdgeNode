@@ -1,4 +1,5 @@
 """Source-time track adaptation and covariance-aware timed collision checks."""
+from functools import lru_cache
 import math
 import numpy as np
 from shapely.geometry import Polygon
@@ -8,7 +9,18 @@ from edgenode_planning.lane_geometry import PolylineIndex,sample
 from .fixed_path_work import polyline_index
 
 def convex_hull(points):return original_convex_hull(points,native=True)
-def swept_body(body,first,second):return original_swept_body(body,first,second,native=True)
+@lru_cache(maxsize=8192)
+def _cached_swept_body(body,first,second):
+    """Reuse only an exact immutable path/body sweep.
+
+    D's committed maneuver is immutable, so most whole path segments recur in
+    every 0.1 s timed-traffic assessment.  The two moving interval endpoints
+    remain distinct cache keys; no pose quantization or cross-input geometry
+    substitution is allowed.
+    """
+    return original_swept_body(body,first,second,native=True)
+def swept_body(body,first,second):
+    return _cached_swept_body(body,tuple(first),tuple(second))
 def polygon_distance(first,second):return max(0.,distance(first,second)-1e-9)
 
 def rectangle(center,yaw,length,width):

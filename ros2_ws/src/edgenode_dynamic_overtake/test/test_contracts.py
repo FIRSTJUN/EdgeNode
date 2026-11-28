@@ -623,9 +623,30 @@ def test_d_control_cap_is_scoped_to_dynamic_control_cycle_and_preserves_normal_s
             assert node.get_parameter('max_front_steer_normalized').value==.7
         assert seen[:2]==[('NORMAL',.7,.6),('AVOID_ENTRY',.7,.6)]
         assert seen[2][0]=='DYNAMIC_OVERTAKE' and 0.<seen[2][1]<.7 and seen[2][2]==.6
+        hold_targets=[]
+        monkeypatch.setattr(ControlNode,'control_loop',
+            lambda self:hold_targets.append(self.target_speed_kmh))
+        node.current_speed_kmh=1.4;node.target_speed_kmh=0.
+        node.d_debug(String(data=json.dumps(dict(selected_strategy='DYNAMIC_OVERTAKE',
+            state='RETURN',blocked=False,kinematic_time_hold=True))))
+        node.control_loop()
+        assert hold_targets==[.051] and node.target_speed_kmh==0.
+        node.current_speed_kmh=.1;node.control_loop()
+        assert hold_targets[-1]==0. and node.target_speed_kmh==0.
         node.d_debug(String(data='invalid'));assert node._d_active
         node.d_debug(String(data='{"selected_strategy":"NORMAL"}'));assert not node._d_active
+        assert not node._d_time_hold_path_steering
     finally:node.destroy_node();rclpy.shutdown()
+
+
+@pytest.mark.parametrize('controller_brake',[0.,.1,.65,.8,1.])
+def test_d_time_hold_steering_publisher_uses_proven_stop_command(controller_brake):
+    from edgenode_dynamic_overtake.guarded_control import _HoldBrakePublisher
+    rows=[];publisher=SimpleNamespace(publish=lambda message:rows.append(message))
+    message=SimpleNamespace(accel=.7,brake=controller_brake,front_steer=.2)
+    _HoldBrakePublisher(publisher).publish(message)
+    assert rows==[message]
+    assert message.accel==0. and message.brake==.65 and message.front_steer==.2
 
 
 def test_budget_recovers_from_isolated_slow_callback_without_renewing_input_clocks():
@@ -669,8 +690,10 @@ def test_dynamic_actual_prediction_and_prepared_model_match_for_measured_curves(
 def test_dynamic_prediction_retains_measured_tracking_lateral_and_swept_body_gates():
     from edgenode_dynamic_overtake.dynamic_rollout import dynamic_rollout
     from edgenode_dynamic_overtake.prepared_pp import PreparedPurePursuit
+    from edgenode_dynamic_overtake.vector_pp import VectorPreparedPurePursuit
     from edgenode_control.pure_pursuit import PurePursuit
     from edgenode_planning.static_obstacle_planner import AvoidanceConfig
+    from edgenode_planning.vehicle_geometry import sonata_geometry
     from edgenode_dynamic_overtake.command_envelope import command_limit
     cfg=AvoidanceConfig(avoid_speed_kmh=20.,command_delay_s=.3,steering_slew_limit_radps=.6,tracking_limit_m=.15)
     checks=[]
@@ -684,6 +707,22 @@ def test_dynamic_prediction_retains_measured_tracking_lateral_and_swept_body_gat
     assert obj._collision_context['lateral_acceleration_mps2']>1.5
     obj._body_safety=lambda *args:'BODY_COLLISION'
     assert dynamic_rollout(obj,path,(0.,0.,0.),20.,0.,())=='BODY_COLLISION'
+
+    # The default 20 km/h validation remains unchanged.  Only an explicit
+    # post-HOLD cap may validate the exact speed that will be commanded, and
+    # it retains the same 0.15 m limit, delay and steering slew model.
+    obj=SimpleNamespace(config=cfg,pp=VectorPreparedPurePursuit(PurePursuit()),
+        _control_horizon_m=60.,body=sonata_geometry(),
+        _rollout_distance=lambda speed:20.,
+        _d_command_limit=command_limit(0.,20.,2.84,.610865,.7),
+        _body_safety=lambda *args:'')
+    restart_pose=(0.,0.,.055)
+    assert dynamic_rollout(obj,path,restart_pose,0.,0.,())=='TRACKING_ERROR'
+    assert obj._collision_context['tracking_error_m']>.15
+    obj._d_command_limit=command_limit(0.,5.,2.84,.610865,.7)
+    assert dynamic_rollout(obj,path,restart_pose,0.,0.,(),
+        validation_speed_floor_kmh=5.)==''
+    assert cfg.avoid_speed_kmh==20. and cfg.tracking_limit_m==.15
 
 
 def test_raw_ego_speed_pairing_interpolates_source_time_and_never_extrapolates_or_freshens():
@@ -843,6 +882,87 @@ def test_vector_pp_proposals_return_exact_original_scalar_controls_for_curves_du
             assert vector.compute(path,x,y,yaw,look)==pp.compute(path,x,y,yaw,look)
     for path in ([],[(0.,0.,0.)]*2,[(0.,0.,0.),(float('nan'),0.,0.)],[(0.,0.,0.),(1.,0.,0.),(1.,0.,0.),(2.,0.,0.)]):
         for x in (0.,1.,2.):assert vector.compute(path,x,0.,0.)==pp.compute(path,x,0.,0.)
+
+
+def test_vector_pp_two_pose_batch_returns_60000_exact_scalar_compensated_results():
+    from edgenode_control.pure_pursuit import PurePursuit
+    from edgenode_dynamic_overtake.command_envelope import D_PREDICTION_TIME_SEC
+    from edgenode_dynamic_overtake.vector_pp import VectorPreparedPurePursuit
+    pp=PurePursuit();rng=np.random.default_rng(61160);comparisons=0
+    for phase in (0.,.7,1.9):
+        path=[(202.+i*.3,1450.+2*math.sin(i*.03+phase),.01*i)
+              for i in range(180)]
+        path.insert(20,path[19]);path.insert(70,path[69])
+        vector=VectorPreparedPurePursuit(pp)
+        for _ in range(20000):
+            x=float(rng.uniform(201.,252.))
+            y=float(1450.+2*math.sin((x-202.)*.1+phase)+rng.uniform(-.3,.3))
+            yaw=float(rng.uniform(-.2,.2));look=float(rng.uniform(2.5,12.))
+            speed=float(rng.uniform(0.,24.));curvature=float(rng.uniform(-.06,.06))
+            kwargs=dict(speed_kmh=speed,measured_curvature=curvature,
+                        prediction_time_sec=D_PREDICTION_TIME_SEC,
+                        lookahead_distance_m=look)
+            expected=pp.compute_compensated(path,x,y,yaw,**kwargs)
+            actual=vector.compute_compensated_exact_batch(path,x,y,yaw,**kwargs)
+            assert actual==expected
+            comparisons+=1
+    assert comparisons==60000
+
+
+def test_vector_pp_two_pose_batch_falls_back_exactly_for_ties_large_coordinates_and_invalid_paths():
+    from edgenode_control.pure_pursuit import PurePursuit
+    from edgenode_dynamic_overtake.vector_pp import VectorPreparedPurePursuit
+    pp=PurePursuit()
+    cases=[
+        ([(-3.,-1.,0.),(3.,-1.,0.),(3.,1.,0.),(-3.,1.,0.)],
+         (0.,0.,0.,20.,.02,.3,3.)),
+        ([(0.,0.,0.),(1.,0.,0.),(1.,0.,0.),(2.,0.,0.)],
+         (1.,0.,0.,20.,0.,.3,2.5)),
+        ([(1_000_001.,2_000_001.,0.),(1_000_101.,2_000_001.,0.)],
+         (1_000_010.,2_000_001.,0.,20.,0.,.3,4.)),
+        ([],(0.,0.,0.,20.,0.,.3,2.5)),
+        ([(0.,0.,0.),(float('nan'),0.,0.)],(0.,0.,0.,20.,0.,.3,2.5)),
+    ]
+    for path,(x,y,yaw,speed,curvature,prediction,lookahead) in cases:
+        vector=VectorPreparedPurePursuit(pp)
+        kwargs=dict(speed_kmh=speed,measured_curvature=curvature,
+                    prediction_time_sec=prediction,
+                    lookahead_distance_m=lookahead)
+        assert (vector.compute_compensated_exact_batch(path,x,y,yaw,**kwargs)
+                ==pp.compute_compensated(path,x,y,yaw,**kwargs))
+
+
+def test_vector_pp_two_pose_batch_preserves_rollout_reason_and_failure_context():
+    from edgenode_control.pure_pursuit import PurePursuit
+    from edgenode_dynamic_overtake.command_envelope import command_limit
+    from edgenode_dynamic_overtake.dynamic_rollout import dynamic_rollout
+    from edgenode_dynamic_overtake.prepared_pp import PreparedPurePursuit
+    from edgenode_dynamic_overtake.vector_pp import VectorPreparedPurePursuit
+    from edgenode_planning.static_obstacle_planner import AvoidanceConfig
+    cfg=AvoidanceConfig(avoid_speed_kmh=20.,command_delay_s=.3,
+        steering_slew_limit_radps=.6,tracking_limit_m=.15)
+    paths=[
+        [(i*.3,0.,0.) for i in range(260)],
+        [(i*.3,.15*math.sin(i*.015),0.) for i in range(260)],
+    ]
+    cases=[((0.,0.,0.),0.,lambda a,b,o:''),
+           ((0.,.16,0.),0.,lambda a,b,o:''),
+           ((0.,0.,0.),.05,lambda a,b,o:''),
+           ((0.,0.,0.),0.,lambda a,b,o:'BODY_COLLISION' if b[0]>4. else '')]
+    for path in paths:
+        for pose,curvature,body_safety in cases:
+            owners=[]
+            for pursuit in (PreparedPurePursuit(PurePursuit()),
+                            VectorPreparedPurePursuit(PurePursuit())):
+                owners.append(SimpleNamespace(config=cfg,pp=pursuit,
+                    _control_horizon_m=60.,_rollout_distance=lambda speed:20.,
+                    _d_command_limit=command_limit(20.,20.,2.84,.610865,.7),
+                    _body_safety=body_safety))
+            expected=dynamic_rollout(owners[0],path,pose,20.,curvature,())
+            actual=dynamic_rollout(owners[1],path,pose,20.,curvature,())
+            assert actual==expected
+            assert getattr(owners[1],'_collision_context',None)==getattr(
+                owners[0],'_collision_context',None)
 
 
 def test_prepared_heading_bound_returns_exact_lookahead_and_falls_back_for_tight_turns():

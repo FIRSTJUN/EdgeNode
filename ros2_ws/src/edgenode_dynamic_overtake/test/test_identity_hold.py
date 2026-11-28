@@ -97,6 +97,19 @@ def test_exact_evidence_generates_one_same_source_top_level_flag():
     assert flag is not value[FLAG_KEY]
 
 
+def test_false_nonidentity_duplicate_marker_does_not_claim_identity_hold():
+    value=clean_snapshot(SOURCE)
+    value['source_support_association']['merged_views']=[dict(
+        kind='UNIQUE_TEMPORALLY_OVERLAPPING_CURVED_CROSS_SENSOR_SURFACE_V1',
+        identity_ambiguous_stop_required=False,
+        all_raw_collision_parts_preserved=True)]
+    assert derive_identity_flag(value) is None
+    value['source_support_association']['merged_views'][0][
+        'identity_ambiguous_stop_required']=True
+    with pytest.raises(ValueError,match='D_IDENTITY_EVIDENCE_KIND'):
+        derive_identity_flag(value)
+
+
 @pytest.mark.parametrize('mutation',[
     'missing_flag','wrong_flag_source','conditioned','piece_overlap',
     'wrong_main_count','wrong_total','wrong_component_order','wrong_basis',

@@ -7,7 +7,10 @@ their configured values; no Gaussian clipping or obstacle removal is used.
 """
 import math
 import numpy as np
-from .kinematic_time import BASIS,INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LONG_WINDOW
+from .kinematic_time import (
+    BASIS,INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LONG_WINDOW,
+    LOW_SPEED_CONTINUATION,LOW_SPEED_CONTINUATION_MAX_AGE_NS,
+    LOW_SPEED_CONTINUATION_MAX_SPEED_MPS)
 from .ellipse_envelope import contain_shifted
 from .motion_time_confidence import BASIS as MOTION_CONFIDENCE_BASIS
 
@@ -25,6 +28,46 @@ def reported_time_view(value):
         return None
     model=evidence.get('uncertainty_model',INDEPENDENT_INCREMENTS)
     if model not in (INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LONG_WINDOW):return None
+    continuation=evidence.get('low_speed_continuation')
+    anchor=None
+    if continuation is not None:
+        anchor=evidence.get('continuation_anchor_evidence')
+        if (model!=LONG_WINDOW or not isinstance(continuation,dict) or
+                continuation.get('basis')!=LOW_SPEED_CONTINUATION or
+                not isinstance(anchor,dict) or
+                anchor.get('low_speed_continuation') is not None or
+                'recovery_validation_sources' in evidence or
+                continuation.get('current_source_ns')!=value.get('source_stamp_ns') or
+                type(continuation.get('anchor_source_ns'))is not int or
+                continuation['anchor_source_ns']>=value['source_stamp_ns'] or
+                type(continuation.get('age_s'))not in (int,float) or
+                not math.isfinite(continuation['age_s']) or
+                not 0.<continuation['age_s']<=LOW_SPEED_CONTINUATION_MAX_AGE_NS/1e9 or
+                continuation.get('maximum_age_s')!=LOW_SPEED_CONTINUATION_MAX_AGE_NS/1e9 or
+                type(continuation.get('reported_speed_mps'))not in (int,float) or
+                not math.isfinite(continuation['reported_speed_mps']) or
+                not 0.<=continuation['reported_speed_mps']<=LOW_SPEED_CONTINUATION_MAX_SPEED_MPS or
+                continuation.get('maximum_reported_speed_mps')!=LOW_SPEED_CONTINUATION_MAX_SPEED_MPS or
+                evidence.get('reported_ego_speed_mps_at_source')!=continuation['reported_speed_mps'] or
+                evidence.get('rate')!=anchor.get('rate') or
+                evidence.get('rate_std')!=.15 or
+                continuation.get('native_measurement_reused') is not False or
+                continuation.get('rate_carried_without_reestimation') is not True or
+                continuation.get('present_rate_std_raised_to_original_limit') is not True or
+                continuation.get('original_source_timestamps_unchanged') is not True):return None
+        bracket=continuation.get('current_source_bracket_ns')
+        if (not isinstance(bracket,(list,tuple)) or len(bracket)!=2 or
+                any(type(source)is not int for source in bracket) or
+                not bracket[0]<=value['source_stamp_ns']<=bracket[1]):return None
+        anchor_value=dict(ready=True,
+            source_stamp_ns=continuation['anchor_source_ns'],
+            kinematic_time=anchor,tracks=[])
+        if reported_time_view(anchor_value) is None:return None
+        for name in ('future_rate_std','legacy_increment_scatter_std',
+                     'phase_time_bound_s','observed_rate_change_per_source_s'):
+            current=evidence.get(name);original=anchor.get(name)
+            if (type(current)not in (int,float) or type(original)not in (int,float)
+                    or not math.isfinite(current) or current<original):return None
     future_std=std;extra={}
     if model in (SHARED_ENDPOINTS,LONG_WINDOW):
         keys=('future_rate_std','legacy_increment_scatter_std','phase_time_bound_s','observed_rate_change_per_source_s')
@@ -36,20 +79,25 @@ def reported_time_view(value):
     short=None
     if model==LONG_WINDOW:
         short=evidence.get('short_window_forecast_floor')
-        if (type(evidence.get('first_source_ns'))is not int or
-                not 1_500_000_000<=value['source_stamp_ns']-evidence['first_source_ns']<=1_800_000_000 or
-                not isinstance(short,dict)or short.get('basis')!=BASIS or
+        if (not isinstance(short,dict)or short.get('basis')!=BASIS or
                 short.get('uncertainty_model')!=SHARED_ENDPOINTS or
-                short.get('last_source_ns')!=value.get('source_stamp_ns')or
-                type(short.get('first_source_ns'))is not int or
-                not 600_000_000<=value['source_stamp_ns']-short['first_source_ns']<=900_000_000 or
                 any(type(short.get(k))not in(int,float)or not math.isfinite(short[k])or short[k]<0
                     for k in ('rate','rate_std','future_rate_std','legacy_increment_scatter_std',
                               'phase_time_bound_s','observed_rate_change_per_source_s'))or
                 not .2<=short['rate']<=2. or
                 short['future_rate_std']<max(short['rate_std'],short['legacy_increment_scatter_std'])or
                 future_std<short['future_rate_std']*(rate/short['rate'])**2):return None
+        if continuation is None:
+            if (type(evidence.get('first_source_ns'))is not int or
+                    not 1_500_000_000<=value['source_stamp_ns']-evidence['first_source_ns']<=1_800_000_000 or
+                    short.get('last_source_ns')!=value.get('source_stamp_ns')or
+                    type(short.get('first_source_ns'))is not int or
+                    not 600_000_000<=value['source_stamp_ns']-short['first_source_ns']<=900_000_000):return None
+        elif short!=anchor.get('short_window_forecast_floor'):
+            return None
         extra['short_window_forecast_floor']=dict(short)
+    if continuation is not None:
+        extra['low_speed_continuation']=dict(continuation)
     tracks=[]
     for raw in value.get('tracks',[]):
         velocity=np.asarray(raw['velocity_xy_mps'],dtype=float)

@@ -331,11 +331,25 @@ class DynamicPlanningNode(Static20PlanningNode):
                         reason=reason,no_positive_permission=True)
                 elif planner._time_uncertainty_hold_active:
                     self.target_speed_pub.publish(Float32(data=0.))
-                    time_hold_cycle=not planner.validate_time_uncertainty_recovery(
-                        self.traffic.get('source_stamp_ns'),
-                        self.traffic.get('tracker_session_id'))
+                    evidence=self.traffic.get('kinematic_time') or {}
+                    # A bounded low-speed continuation can move only after a
+                    # native three-source release.  It is never itself one of
+                    # the three independent recovery measurements.
+                    continuation=evidence.get('low_speed_continuation')
+                    time_hold_cycle=(True if continuation is not None else
+                        not planner.validate_time_uncertainty_recovery(
+                            self.traffic.get('source_stamp_ns'),
+                            self.traffic.get('tracker_session_id'),
+                            evidence.get('recovery_validation_sources'),now))
             else:time_hold_cycle=False
             if time_hold_cycle:
+                # Recovery is driven by exact original-source evidence.  Mark
+                # this cycle as waiting before running the preserved zero-
+                # speed plan so SourceReadyWakeup can schedule the next full
+                # validation immediately when a newer coherent source lands.
+                # The wakeup grants no motion; plan_with_deadline still runs
+                # every unchanged time, sensor, path, body and traffic gate.
+                self._d_waiting_for_validation_source=True
                 budget=0.;defer=False;remaining=0.
             else:
                 budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic())

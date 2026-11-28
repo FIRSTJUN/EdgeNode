@@ -12,8 +12,11 @@ from shapely.geometry import Polygon
 from shapely.ops import nearest_points, unary_union
 
 from edgenode_dynamic_tracking.kinematics import Observation, Track
+from edgenode_dynamic_overtake.component_provenance import (
+    BASIS as PROVENANCE_BASIS, piece_sha256)
 from edgenode_dynamic_overtake.duplicate_partial_surface import (
-    BASIS, merge_unowned_duplicate_partials)
+    BASIS, COMPLEMENTARY_CROSS_SENSOR_BASIS, CURVED_CROSS_SENSOR_BASIS,
+    merge_unowned_duplicate_partials)
 from edgenode_dynamic_overtake.road_kinematics import (
     RoadObstacleTracking, measurement, point_measurement)
 from edgenode_dynamic_overtake.vehicle_observation import PartialVehicleObservation
@@ -67,7 +70,9 @@ def merge(value, tracker, observations, models, owners=None, **overrides):
         models, overrides.get('tracks', tracker.tracks), value['source_ns'],
         overrides.get('process_modes', tracker.process_modes),
         overrides.get('filter_source_ns', tracker.source_ns),
-        overrides.get('filter_model', tracker), 4.93, 2.12)
+        overrides.get('filter_model', tracker), 4.93, 2.12,
+        source_provenance=overrides.get('source_provenance'),
+        identity_hold_enabled=overrides.get('identity_hold_enabled', False))
 
 
 def _union(observation):
@@ -151,6 +156,111 @@ def _native_heading(observation, model, yaw):
     changed_model['observed_span_m'] = [
         float(np.ptp(longitudinal)), float(np.ptp(lateral))]
     return changed_observation, changed_model
+
+
+def _source_sidecar(observation, sensor_kind, source_ns, index):
+    digests = tuple(piece_sha256(piece) for piece in observation.footprints)
+    return dict(basis=PROVENANCE_BASIS, prejoined=False, components=(dict(
+        sensor_kind=sensor_kind,
+        frame_source_ns=source_ns,
+        frame_status_state='READY_OBSTACLES',
+        frame_obstacle_digest=('%064x' % (index + 1)),
+        frame_session_id='curved-cross-sensor-test',
+        frame_status_seq=100 + index,
+        frame_seq=200 + index,
+        object_index=index,
+        footprint_indices=tuple(
+            range(index * 100, index * 100 + len(digests))),
+        piece_sha256=digests),))
+
+
+def _curved_cross_sensor_case():
+    value, tracker, observations, models = fixture()
+    first = observations[0]
+    first_model = models[0]
+    yaw = first_model['native_heading_rad']
+    left = np.array((-math.sin(yaw), math.cos(yaw)))
+    second, second_model = _shift(first, first_model, .02 * left)
+    second, second_model = _native_heading(
+        second, second_model, yaw + .025)
+    observations = [first, second]
+    models = [first_model, second_model]
+
+    track = tracker.tracks[1]
+    predicted = tracker.predict_track(track, value['source_ns'])[0]
+    shift = predicted[:2] - track.state[:2]
+    previous, _ = _shift(first, first_model, -shift)
+    track.observation = previous
+    provenance = [
+        _source_sidecar(first, 'main', value['source_ns'], 0),
+        _source_sidecar(second, 'roof_front', value['source_ns'], 1)]
+    return value, tracker, observations, models, provenance
+
+
+def _complementary_cross_sensor_case():
+    value, tracker, _, _ = fixture()
+    stamp = value['source_ns']
+    predicted = tracker.predict_track(tracker.tracks[1], stamp)[0]
+    yaw = value['process_heading_rad']
+    forward = np.array((math.cos(yaw), math.sin(yaw)))
+    left = np.array((-forward[1], forward[0]))
+    center = np.asarray(predicted[:2], dtype=float)
+
+    def make_observation(low, high):
+        lateral_low, lateral_high = -1., 1.
+        corners = tuple(tuple(center + a * forward + b * left)
+            for a, b in ((low, lateral_low), (high, lateral_low),
+                         (high, lateral_high), (low, lateral_high)))
+        raw_center = center + ((low + high) / 2) * forward
+        vertices = np.asarray(corners)
+        longitudinal = vertices @ forward
+        lateral = vertices @ left
+        observation = PartialVehicleObservation(
+            tuple(center), (corners,), tuple(raw_center), 4.93, 2.,
+            (tuple(left),),
+            ((tuple(forward), float(longitudinal.max() - 4.93 / 2),
+              float(longitudinal.min() + 4.93 / 2)),))
+        model = dict(
+            reason='D_EGO_VIEW_CONSISTENT_PASSENGER_FACE_PRIOR',
+            fitted_center_xy=center.tolist(),
+            raw_center_xy=raw_center.tolist(),
+            observed_position_axes=1,
+            unobserved_position_intervals=1,
+            base_reason='PASSENGER_RECTANGLE_VISIBLE_FACE_MODEL',
+            raw_collision_solids_unchanged=True,
+            raw_support_owner=None,
+            native_link='A_COMPLEMENTARY_TEST',
+            native_heading_rad=yaw,
+            length_prior_m=4.93,
+            width_prior_m=2.12,
+            observed_span_m=[float(np.ptp(longitudinal)),
+                             float(np.ptp(lateral))],
+            view_constraints=[
+                dict(axis='longitudinal', kind='VISIBLE_SUPPORT_INTERVAL',
+                     observed_bounds=[float(longitudinal.min()),
+                                      float(longitudinal.max())]),
+                dict(axis='lateral', kind='FULL_SPAN_MIDPOINT',
+                     observed_bounds=[float(lateral.min()),
+                                      float(lateral.max())])])
+        return observation, model
+
+    first, first_model = make_observation(-2.3, -.3)
+    second, second_model = make_observation(.2, 2.3)
+    current = [first, second]
+    models = [first_model, second_model]
+    track = tracker.tracks[1]
+    shift = predicted[:2] - track.state[:2]
+    prior_pieces = tuple(tuple(tuple(np.asarray(point) - shift)
+                         for point in piece)
+                         for observation in current
+                         for piece in observation.footprints)
+    track.observation = Observation(
+        tuple(track.state[:2]), prior_pieces, tuple(track.state[:2]),
+        4.93, 2.12)
+    provenance = [
+        _source_sidecar(first, 'main', stamp, 0),
+        _source_sidecar(second, 'roof_front', stamp, 1)]
+    return value, tracker, current, models, provenance
 
 
 def _association_pass_point_fail_competitor(value, tracker, observations):
@@ -283,6 +393,127 @@ def test_same_link_consistent_heading_above_limit_remains_separate():
         observations[1], models[1], models[0]['native_heading_rad'] + .0100001)
     combined, owners, evidence = merge(value, tracker, observations, models)
     assert combined == observations and owners == [None, None] and not evidence
+
+
+def test_curved_cross_sensor_duplicate_renews_one_prior_without_id2_birth():
+    value, tracker, observations, models, provenance = (
+        _curved_cross_sensor_case())
+    combined, owners, evidence = merge(
+        value, tracker, observations, models,
+        source_provenance=provenance, identity_hold_enabled=True)
+    assert len(combined) == 1 and owners == [None]
+    proof = evidence[0]
+    assert proof['kind'] == CURVED_CROSS_SENSOR_BASIS
+    assert proof['unique_mature_moving_owner'] == 1
+    assert proof['both_cross_sensor_surfaces_renew_same_predicted_prior']
+    assert proof['smaller_raw_overlap_ratio'] >= .90
+    assert all(row['smaller_overlap_ratio'] >= .90
+               for row in proof['temporal_overlap'])
+    assert proof['raw_union_minimum_rotated_spans_m'][0] <= 2.12
+    assert proof['raw_union_minimum_rotated_spans_m'][1] <= 4.93
+    assert proof['identity_ambiguous_stop_required'] is False
+    assert proof['all_raw_collision_parts_preserved']
+    tracks = tracker.update(value['source_ns'], combined,
+                            source_owners=owners)
+    assert [track.identifier for track in tracks] == [1]
+
+
+def test_curved_fallback_requires_two_independent_exact_sensor_components():
+    value, tracker, observations, models, provenance = (
+        _curved_cross_sensor_case())
+    provenance[1] = _source_sidecar(
+        observations[1], 'main', value['source_ns'], 1)
+    combined, owners, evidence = merge(
+        value, tracker, observations, models,
+        source_provenance=provenance, identity_hold_enabled=True)
+    assert combined == observations and owners == [None, None]
+    assert not evidence
+
+
+def test_curved_fallback_never_grants_motion_without_temporal_raw_overlap():
+    value, tracker, observations, models, provenance = (
+        _curved_cross_sensor_case())
+    stale, _ = _shift(tracker.tracks[1].observation, models[0], (3., 0.))
+    tracker.tracks[1].observation = stale
+    _, _, evidence = merge(
+        value, tracker, observations, models,
+        source_provenance=provenance, identity_hold_enabled=True)
+    assert all(proof['kind'] != CURVED_CROSS_SENSOR_BASIS
+               for proof in evidence)
+    assert all(proof.get('motion_permission') is False for proof in evidence)
+
+
+def test_curved_fallback_preserves_three_hypotheses_as_ambiguous():
+    value, tracker, observations, models, provenance = (
+        _curved_cross_sensor_case())
+    third, third_model = _shift(observations[1], models[1], (.01, 0.))
+    expanded = observations + [third]
+    combined, owners, evidence = merge(
+        value, tracker, expanded, models + [third_model],
+        source_provenance=provenance + [
+            _source_sidecar(third, 'roof_rear', value['source_ns'], 2)],
+        identity_hold_enabled=True)
+    assert combined == expanded and owners == [None, None, None]
+    assert not evidence
+
+
+def test_complementary_cross_sensor_pieces_renew_one_prior_without_id2_birth():
+    value, tracker, observations, models, provenance = (
+        _complementary_cross_sensor_case())
+    assert _union(observations[0]).intersection(
+        _union(observations[1])).area == 0.
+    combined, owners, evidence = merge(
+        value, tracker, observations, models,
+        source_provenance=provenance, identity_hold_enabled=True)
+    assert len(combined) == 1 and owners == [None]
+    proof = evidence[0]
+    assert proof['kind'] == COMPLEMENTARY_CROSS_SENSOR_BASIS
+    assert proof['unique_mature_moving_owner'] == 1
+    assert proof['both_cross_sensor_surfaces_contained_by_same_predicted_prior']
+    assert proof['raw_union_minimum_rotated_spans_m'][0] <= 2.12
+    assert proof['raw_union_minimum_rotated_spans_m'][1] <= 4.93
+    assert all(row['current_surface_coverage_ratio'] >= .80
+               for row in proof['temporal_current_surface_coverage'])
+    assert proof['current_union_temporal_coverage_ratio'] >= .80
+    assert proof['all_raw_collision_parts_preserved']
+    tracks = tracker.update(value['source_ns'], combined,
+                            source_owners=owners)
+    assert [track.identifier for track in tracks] == [1]
+
+
+@pytest.mark.parametrize('defect', (
+    'same_sensor', 'outside_prior', 'physical_body_overflow', 'third_surface'))
+def test_complementary_pair_fails_closed_without_every_identity_proof(defect):
+    value, tracker, observations, models, provenance = (
+        _complementary_cross_sensor_case())
+    yaw = models[0]['native_heading_rad']
+    forward = np.array((math.cos(yaw), math.sin(yaw)))
+    left = np.array((-forward[1], forward[0]))
+    if defect == 'same_sensor':
+        provenance[1] = _source_sidecar(
+            observations[1], 'main', value['source_ns'], 1)
+    elif defect == 'outside_prior':
+        shifted, _ = _shift(
+            tracker.tracks[1].observation, models[0], 1. * left)
+        tracker.tracks[1].observation = shifted
+    elif defect == 'physical_body_overflow':
+        observations[1], models[1] = _shift(
+            observations[1], models[1], 1. * forward)
+        provenance[1] = _source_sidecar(
+            observations[1], 'roof_front', value['source_ns'], 1)
+    else:
+        third, third_model = _shift(
+            observations[0], models[0], .01 * left)
+        observations.append(third);models.append(third_model)
+        provenance.append(_source_sidecar(
+            third, 'roof_rear', value['source_ns'], 2))
+    combined, owners, evidence = merge(
+        value, tracker, observations, models,
+        source_provenance=provenance, identity_hold_enabled=True)
+    assert combined == observations
+    assert owners == [None] * len(observations)
+    assert all(row.get('kind') != COMPLEMENTARY_CROSS_SENSOR_BASIS
+               for row in evidence)
 
 
 @pytest.mark.parametrize('case', (

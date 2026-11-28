@@ -7,6 +7,7 @@ import pytest
 from edgenode_dynamic_overtake.active_rejection import active_time_rejection
 from edgenode_dynamic_overtake.node import DynamicPlanningNode
 from edgenode_dynamic_overtake.planner import DynamicPlanner
+from edgenode_dynamic_overtake.kinematic_time import BASIS,LONG_WINDOW
 from edgenode_planning.planning_node import PlanningNode
 from test_reported_time import fixture
 
@@ -72,6 +73,39 @@ def test_owner_zero_holds_actual_negative_before_even_requesting_cpu_budget(monk
         ('speed',0.),('plan','zero_hold')]
     assert owner._d_deadline_state['negative_time_gate_before_cpu_reservation']
     assert owner._d_deadline_state['no_positive_permission']
+    assert owner._d_waiting_for_validation_source
+
+
+def test_low_speed_continuation_never_counts_as_native_hold_recovery(monkeypatch):
+    from edgenode_dynamic_overtake import node as node_module
+    value=fixture(.8,.15)
+    value['tracker_session_id']='session-a'
+    value['kinematic_time']['low_speed_continuation']={'basis':'bounded'}
+    events=[];p=planner();p._time_uncertainty_hold_active=True
+    p.time_uncertainty_hold_snapshot=lambda:dict(active=True)
+    p.validate_time_uncertainty_recovery=lambda *a,**k:pytest.fail(
+        'Continuation must not count as an independent recovery source')
+    class Budget:
+        def estimate(self,now):pytest.fail('HOLD continuation needs no CPU wait')
+        def record(self,now,elapsed):pass
+    owner=SimpleNamespace(
+        traffic=value,avoidance_planner=p,_d_plan_costs={'active':Budget()},
+        get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(
+            nanoseconds=value['source_stamp_ns']+100_000_000)),
+        get_parameter=lambda name:SimpleNamespace(value=True),
+        sensor_guard=SimpleNamespace(matched=(dict(
+            source_stamp_ns=value['source_stamp_ns']),[],0,0)),
+        sensor_reason=lambda ns:'',_sensor_pause=None,drain_d_inputs=lambda:None,
+        target_speed_pub=SimpleNamespace(
+            publish=lambda value:events.append(('speed',value.data))),
+        latest_pose_stamp_ns=value['source_stamp_ns'],rear={})
+    monkeypatch.setattr(PlanningNode,'drain_atomic_vehicle_state',lambda self:None)
+    monkeypatch.setattr(PlanningNode,'drain_atomic_sensor',lambda self:None)
+    monkeypatch.setattr(PlanningNode,'plan',lambda self:events.append(('plan','hold')))
+    monkeypatch.setattr(node_module,'active_time_rejection',lambda *a:'')
+    DynamicPlanningNode.plan_with_deadline(owner)
+    assert events==[('speed',0.),('plan','hold')]
+    assert owner._d_waiting_for_validation_source
 
 
 def test_recovery_requires_three_strictly_newer_valid_sources_in_same_session():
@@ -88,7 +122,95 @@ def test_recovery_requires_three_strictly_newer_valid_sources_in_same_session():
     assert not p.validate_time_uncertainty_recovery(101,'session-a')
     assert not p.validate_time_uncertainty_recovery(102,'session-a')
     assert p.validate_time_uncertainty_recovery(103,'session-a')
-    assert not p.time_uncertainty_hold_snapshot()['active']
+    snapshot=p.time_uncertainty_hold_snapshot()
+    assert not snapshot['active'] and snapshot['steering_reacquisition_active']
+    assert snapshot['current_time_gate_required']
+    assert snapshot['precision_limit_unchanged']==.15
+    assert snapshot['steering_reacquisition_speed_cap_kmh']==5.
+
+
+def test_actual_r11_current_valid_sources_release_before_stationary_deadlock():
+    p=object.__new__(DynamicPlanner)
+    p.dynamic={'points':((0.,0.),(1.,0.))}
+    p.reported_time_enabled=True;p.state='AVOID_HOLD'
+    p._time_uncertainty_hold_active=False
+    p._time_uncertainty_hold_session=None
+    p._time_uncertainty_hold_source_ns=None
+    p._time_uncertainty_validation_sources=[]
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_reacquisition_active=False
+    session='r11-session'
+    p.begin_time_uncertainty_hold(
+        'D_KINEMATIC_TIME_UNPROVEN_DURING_MANEUVER',
+        1_795_816_533_585_000_000,session)
+    # Exact r11 deceleration sources: all three passed the unchanged .15
+    # current reported-time gate before the zero-speed estimator became
+    # intentionally unobservable. Their non-stationary speeds prove that
+    # waiting for a stationary time estimate is an impossible gate.
+    rows=(
+        (1_795_816_534_266_000_000,10.144,.9357536427879878,.14620663031927336),
+        (1_795_816_534_368_000_000,5.833,.9061111975049766,.09795462612950875),
+        (1_795_816_534_496_000_000,1.503,.9246909412427573,.13967273100616792),
+    )
+    for index,(source,speed,rate,std) in enumerate(rows):
+        value=fixture(rate,std);value['source_stamp_ns']=source
+        value['kinematic_time']['last_source_ns']=source
+        value['tracker_session_id']=session
+        assert speed>0.15
+        assert not active_time_rejection(p,value,source)
+        assert p.validate_time_uncertainty_recovery(source,session)==(index==2)
+    snapshot=p.time_uncertainty_hold_snapshot()
+    assert snapshot['events'][-1]['current_time_gate_passed']
+    assert snapshot['events'][-1]['precision_limit_unchanged']==.15
+
+
+def test_exact_ego_source_bundle_keeps_three_source_contract_without_lidar_wait():
+    p=object.__new__(DynamicPlanner)
+    p.dynamic={'points':((0.,0.),(1.,0.))}
+    p._time_uncertainty_hold_active=False
+    p._time_uncertainty_hold_session=None
+    p._time_uncertainty_hold_source_ns=None
+    p._time_uncertainty_validation_sources=[]
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_reacquisition_active=False
+    p.begin_time_uncertainty_hold(
+        'D_KINEMATIC_TIME_UNPROVEN_DURING_MANEUVER',1_000_000_000,'session-a')
+    proof=[dict(source_ns=source,basis=BASIS,uncertainty_model=LONG_WINDOW,
+                rate=.82,rate_std=.14)
+           for source in (1_100_000_000,1_130_000_000,1_160_000_000)]
+    assert p.validate_time_uncertainty_recovery(
+        1_170_000_000,'session-a',proof,1_200_000_000)
+    snapshot=p.time_uncertainty_hold_snapshot()
+    assert not snapshot['active']
+    assert snapshot['validation_sources']==[row['source_ns'] for row in proof]
+    assert snapshot['events'][-1]['validation_basis']=='EXACT_EGO_SOURCE_BUNDLE'
+
+
+@pytest.mark.parametrize('mutation',["stale","future","duplicate","model","precision","bool"])
+def test_invalid_exact_ego_recovery_bundle_never_counts(mutation):
+    p=object.__new__(DynamicPlanner)
+    p.dynamic={'points':((0.,0.),(1.,0.))}
+    p._time_uncertainty_hold_active=False
+    p._time_uncertainty_hold_session=None
+    p._time_uncertainty_hold_source_ns=None
+    p._time_uncertainty_validation_sources=[]
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_reacquisition_active=False
+    p.begin_time_uncertainty_hold(
+        'D_KINEMATIC_TIME_UNPROVEN_DURING_MANEUVER',1_000_000_000,'session-a')
+    proof=[dict(source_ns=source,basis=BASIS,uncertainty_model=LONG_WINDOW,
+                rate=.82,rate_std=.14)
+           for source in (1_100_000_000,1_130_000_000,1_160_000_000)]
+    now=1_200_000_000;current=1_170_000_000
+    if mutation=='stale':proof[0]['source_ns']=500_000_000
+    elif mutation=='future':proof[-1]['source_ns']=1_180_000_000
+    elif mutation=='duplicate':proof[1]['source_ns']=proof[0]['source_ns']
+    elif mutation=='model':proof[1]['uncertainty_model']='RELAXED'
+    elif mutation=='precision':proof[2]['rate_std']=.150000001
+    else:proof[0]['source_ns']=True
+    assert not p.validate_time_uncertainty_recovery(
+        current,'session-a',proof,now)
+    assert p.time_uncertainty_hold_snapshot()['validation_sources']==[]
 
 
 def test_new_invalid_source_resets_partial_recovery_without_relaxing_limit():
@@ -108,3 +230,89 @@ def test_new_invalid_source_resets_partial_recovery_without_relaxing_limit():
     assert not p.validate_time_uncertainty_recovery(203,'session-a')
     assert not p.validate_time_uncertainty_recovery(204,'session-a')
     assert p.validate_time_uncertainty_recovery(205,'session-a')
+
+
+def test_recovery_sources_are_current_strictly_increasing_and_session_bound():
+    p=object.__new__(DynamicPlanner)
+    p.dynamic={'points':((0.,0.),(1.,0.))}
+    p._time_uncertainty_hold_active=False
+    p._time_uncertainty_hold_session=None
+    p._time_uncertainty_hold_source_ns=None
+    p._time_uncertainty_validation_sources=[]
+    p._time_uncertainty_hold_events=[]
+    p.begin_time_uncertainty_hold(
+        'D_KINEMATIC_TIME_UNPROVEN_DURING_MANEUVER',300,'session-a')
+    assert not p.validate_time_uncertainty_recovery(301,'session-a')
+    assert not p.validate_time_uncertainty_recovery(301,'session-a')
+    assert not p.validate_time_uncertainty_recovery(302,'session-b')
+    assert not p.validate_time_uncertainty_recovery(302,'session-a')
+    assert p.validate_time_uncertainty_recovery(303,'session-a')
+
+
+def test_post_hold_tracking_retry_is_capped_and_only_tracking_may_reacquire():
+    p=object.__new__(DynamicPlanner)
+    p.config=SimpleNamespace(avoid_speed_kmh=20.,tracking_limit_m=.15)
+    p._time_uncertainty_reacquisition_active=True
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_hold_source_ns=103
+    p._time_uncertainty_hold_session='session-a'
+    p.dynamic_debug={};p._collision_context={}
+    calls=[]
+    def rollout(*args,validation_speed_floor_kmh=None):
+        calls.append(validation_speed_floor_kmh)
+        if validation_speed_floor_kmh is None:
+            p._collision_context=dict(phase='D_DELAY_COMPENSATED_PP',
+                tracking_error_m=.1636,limit_m=.15)
+            return 'TRACKING_ERROR'
+        return ''
+    p._dynamic_rollout=rollout
+    reason,cap=p._validate_live_rollout((),(),0.,0.,())
+    assert not reason and cap==5. and calls==[None,5.]
+    proof=p.dynamic_debug['tracking_reacquisition']
+    assert proof['full_speed_context']['tracking_error_m']==pytest.approx(.1636)
+    assert proof['actual_tracking_limit_m']==.15
+    assert p._time_uncertainty_reacquisition_active
+
+    p._dynamic_rollout=lambda *a,**k:'BODY_COLLISION'
+    assert p._validate_live_rollout((),(),0.,0.,())==('BODY_COLLISION',None)
+
+
+def test_post_hold_low_speed_time_reacquisition_stays_capped_until_native_speed():
+    p=object.__new__(DynamicPlanner)
+    p.config=SimpleNamespace(avoid_speed_kmh=20.,tracking_limit_m=.15)
+    p._time_uncertainty_reacquisition_active=True
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_hold_source_ns=103
+    p._time_uncertainty_hold_session='session-a'
+    p.dynamic_debug={};calls=[]
+    p._dynamic_rollout=lambda *a,**k:calls.append(
+        k.get('validation_speed_floor_kmh')) or ''
+    reason,cap=p._validate_live_rollout(
+        (),(),3.8,0.,(),force_reacquisition_cap=True)
+    assert not reason and cap==5. and calls==[None,5.]
+    assert p._time_uncertainty_reacquisition_active
+    proof=p.dynamic_debug['tracking_reacquisition']
+    assert proof['low_speed_time_reacquisition']
+    assert proof['precision_limit_unchanged']==.15
+
+
+def test_full_speed_validation_alone_releases_post_hold_reacquisition():
+    p=object.__new__(DynamicPlanner)
+    p.config=SimpleNamespace(avoid_speed_kmh=20.,tracking_limit_m=.15)
+    p._time_uncertainty_reacquisition_active=True
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_hold_source_ns=103
+    p._time_uncertainty_hold_session='session-a'
+    p.dynamic_debug={};p._dynamic_rollout=lambda *a,**k:''
+    assert p._validate_live_rollout((),(),0.,0.,())==('',None)
+    assert not p._time_uncertainty_reacquisition_active
+    assert p._time_uncertainty_hold_events[-1]['kind']=='steering_reacquired'
+
+
+def test_non_recovery_tracking_error_keeps_original_terminal_result():
+    p=object.__new__(DynamicPlanner)
+    p.config=SimpleNamespace(avoid_speed_kmh=20.,tracking_limit_m=.15)
+    p._time_uncertainty_reacquisition_active=False
+    p._time_uncertainty_hold_events=[];p.dynamic_debug={}
+    p._dynamic_rollout=lambda *a,**k:'TRACKING_ERROR'
+    assert p._validate_live_rollout((),(),0.,0.,())==('TRACKING_ERROR',None)

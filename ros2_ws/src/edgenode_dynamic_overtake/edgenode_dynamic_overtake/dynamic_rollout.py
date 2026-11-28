@@ -15,9 +15,36 @@ from edgenode_planning.static_obstacle_planner import bicycle_step
 from .command_envelope import D_PREDICTION_TIME_SEC
 from .vector_pp import PreparedLookahead
 
-def dynamic_rollout(self, points, pose, speed, actual_curvature, obstacles, duration_s=None):
+def _rollout_distance(self, speed, validation_speed_floor_kmh):
+    """Return the unchanged rollout support for an explicitly capped speed.
+
+    Ordinary D validation continues to call the planner's original helper.
+    The explicit branch is used only while reacquiring steering after a
+    zero-speed kinematic-time hold, so the validated speed and commanded cap
+    are identical without changing the 0.15 m tracking limit.
+    """
+    velocity=max(speed,validation_speed_floor_kmh)/3.6
+    lookahead=calculate_lookahead_distance(velocity*3.6,
+        self.config.lookahead_min_m,self.config.lookahead_max_m,
+        self.config.lookahead_preview_time_sec)
+    if self.config.continuous_lane_follow:
+        return (velocity*self.config.rollout_seconds+max(lookahead,
+            self.body.wheelbase_m+self.body.front_overhang_m)
+            +2*self.config.tracking_limit_m)
+    return (2*velocity*self.config.rollout_seconds+lookahead
+            +2*self.config.tracking_limit_m)
+
+
+def dynamic_rollout(self, points, pose, speed, actual_curvature, obstacles,
+        duration_s=None, validation_speed_floor_kmh=None):
     self._check_phase='PP_ROLLOUT'
-    velocity=max(speed,self.config.avoid_speed_kmh)/3.6
+    floor=self.config.avoid_speed_kmh
+    if validation_speed_floor_kmh is not None:
+        floor=float(validation_speed_floor_kmh)
+        if (not math.isfinite(floor) or floor<0.
+                or floor>self.config.avoid_speed_kmh):
+            raise ValueError('D_INVALID_REACQUISITION_SPEED_FLOOR')
+    velocity=max(speed,floor)/3.6
     lookahead=calculate_lookahead_distance(velocity*3.6,self.config.lookahead_min_m,
         self.config.lookahead_max_m,self.config.lookahead_preview_time_sec)
     if abs(actual_curvature)>self.config.curvature_limit:
@@ -31,7 +58,10 @@ def dynamic_rollout(self, points, pose, speed, actual_curvature, obstacles, dura
     # Keep the PP target within the validated window for the full horizon;
     # short configured windows are rejected rather than modeled as a
     # longer path than the actual Control input.
-    if arc(points)[-1]<self._rollout_distance(speed):
+    required=(self._rollout_distance(speed)
+        if validation_speed_floor_kmh is None
+        else _rollout_distance(self,speed,floor))
+    if arc(points)[-1]<required:
         return 'SHORT_CONTROL_HORIZON'
     dt=1/self.config.control_rate_hz
     previous_angle=math.atan(actual_curvature*self.config.wheelbase_m)
@@ -46,9 +76,18 @@ def dynamic_rollout(self, points, pose, speed, actual_curvature, obstacles, dura
         if prepared_lookahead.points is not points:prepared_lookahead=PreparedLookahead(points,self.config.lookahead_min_m,self.config.lookahead_max_m,self.config.lookahead_preview_time_sec,self.config.lookahead_heading_budget_rad)
         lookahead=prepared_lookahead.get(velocity*3.6,pose)
         if lookahead is None:return 'INVALID_LOOKAHEAD'
-        response=PurePursuit.compute_compensated(self.pp,points,*pose,speed_kmh=velocity*3.6,
-            measured_curvature=math.tan(applied_angle)/self.config.wheelbase_m,
-            prediction_time_sec=D_PREDICTION_TIME_SEC,lookahead_distance_m=lookahead)
+        compensated=getattr(self.pp,'compute_compensated_exact_batch',None)
+        if compensated is None:
+            response=PurePursuit.compute_compensated(self.pp,points,*pose,
+                speed_kmh=velocity*3.6,
+                measured_curvature=math.tan(applied_angle)/self.config.wheelbase_m,
+                prediction_time_sec=D_PREDICTION_TIME_SEC,
+                lookahead_distance_m=lookahead)
+        else:
+            response=compensated(points,*pose,speed_kmh=velocity*3.6,
+                measured_curvature=math.tan(applied_angle)/self.config.wheelbase_m,
+                prediction_time_sec=D_PREDICTION_TIME_SEC,
+                lookahead_distance_m=lookahead)
         if response is not None:
             response['steering_normalized']=max(-self._d_command_limit,min(self._d_command_limit,response['steering_normalized']))
         if response is None:

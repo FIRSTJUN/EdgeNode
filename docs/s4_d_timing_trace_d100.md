@@ -2,7 +2,7 @@
 
 현재 작업의 프로세스 소유권과 재개 원칙은 [저장소 작업 지침](../AGENTS.md)을 따른다. MORAI Launcher·Simulator와 사용자 호스트 터미널은 사용자가 관리한다. 에이전트는 해당 터미널에 Ctrl+C를 입력하거나 MORAI에 종료 신호를 보내지 않으며, 사용자 승인 없이 종료·재시작하지 않는다. 직접 시작한 D 전용 프로세스만 현재 PID·실행 명령·시작 시각을 대조한 뒤 안전하게 종료한다. MORAI 연결 장애는 정확한 관측 근거와 필요한 사용자 조치를 보고한다. 과거 호스트 조작 스크립트도 이 제한을 적용해 검토하며 그대로 재실행하지 않는다.
 
-D는 미완료이며 E/F는 시작하지 않았다. D100 실주행을 재개했고 reset 중 진단 경쟁과 원본 Ego 입력 대기 문제를 수정했다. R5의 60초 실제 주행에서는 source HOLD가 없었지만 추월 진입을 완료하지 못했으므로 D99의 실제 진입 중 HOLD까지 해결됐다고 선언하지 않는다. source·제동·충돌 안전 한도는 유지한다. D 완료에는 무작위 경로·장애물 생성에서 실제 추월·복귀와 목적지 주행 성공도 필요하다.
+현재 상태(2026-11-28): Phase D를 완료했다. 동일 최종 빌드로 고정 Case1·2·3의 실제 추월·복귀와 기대 추종, 집중 A/B/C 안전 회귀를 통과했다. E/F는 시작하지 않았다. 아래의 미완료 표기는 각 과거 체크포인트 당시 상태를 보존한 것이다.
 
 `phase_d_timing_trace_file`의 기본값은 빈 문자열이다. D100 프로필에서만 별도 JSONL 기록을 선택한다. 입력 callback 전후, Planning·기존 NORMAL 보호·동적 판단·속도 계산, 실제 경로·목표속도·FSM 등 여섯 발행 지점의 ROS/source/단조 시각과 스레드를 기록한다. 원래 메시지 객체·반환값·예외를 전달하며 정지 명령은 진단 메타데이터 조회보다 먼저 발행한다. 파일 쓰기는 별도 스레드에서 하고 기존 기록 파일을 덮어쓰지 않는다. 이 계측은 여섯 발행자와 주요 계산 구간을 대상으로 하며 모든 DDS 발행 지점의 전수 계측은 아니다.
 
@@ -521,3 +521,18 @@ r7 단일 스택은 `enable_drive=false`로 기동했으나 새 실제 ACK 전�
 중단 시 Actor API로 실제 정지·P단·brake .65를 재확인하고 PID1591846/start_ticks81078259/전체 argv/owner `codex-d100-runtime-load-r7`을 대조한 뒤 그 소유 launch PID 하나만 SIGINT로 종료했다. 자식16개와 제어 발행자0, recorder/시험 프로세스0을 확인했다. 사용자 Launcher2263661/Simulator3453932/호스트 터미널에는 신호를 보내지 않았다. 최종 SSD 여유는 123,681,992,704바이트다. D는 미완료, E/F는 미착수다.
 
 재개 순서는 (1) 현재 Wi-Fi IP와 새 Simulator PID/소켓 일치, (2) 전·후방 LiDAR/GPS/IMU/Ego 원시 연속 수신 및 고정센서 SHA, (3) 단일 비활성 r7 빌드의 새 .8→.65 실제 brake ACK, (4) 정지90초 source 최대 .35초/READY100%/새 HOLD0, (5) 같은 case2에서 새 time HOLD 복구를 포함한 `NORMAL→ENTRY→HOLD→RETURN→NORMAL`, (6) 서로 다른 3배치·불가능 조건 안전 추종·정적 B/A/B/C 회귀 순이다. 다음 권위 파일은 `local_data/s4_d_fixed_sensor_20261120/RESUME_STATE.json`과 `docs/validation/s4_d_r7_pause_checkpoint_20261127.json`이다.
+
+### 2026-11-28 Phase D 완료
+
+r10은 제어 입력 실패가 아니었다. 실제 경로 추종 오차는 작았지만 0.35m 측방 후보가 나란히 선 관측에서 예측 차체 간격 0.345m로 기존 0.4m 실시간 기준을 침범해 정상 안전 정지했다. 기존 A/B/C 제어 경로와 같은 단일 `/ctrl_cmd` 발행자·MORAI 구독자 및 실제 actuator ACK를 확인했다.
+
+기존 0.7m 예약과 0.4m 실시간 기준을 유지하면서 후보 선택·진입에 0.15m 반복관측 여유를 더해 0.85m를 요구했다. 현재 source age로 간격을 재검증하고, 측방 거리 비율만큼 transition을 확보하며, 비identity 증거와 준비 접근거리 처리 오류를 함께 바로잡았다. 관련 D 집중 시험 130개, A/B/C 핵심 안전 시험 62개와 D 패키지 빌드가 통과했다.
+
+| 실주행 | 결과 | 선택 오프셋 | 동적 구간 최대 경로 오차 |
+|---|---|---:|---:|
+| Case1 r11 | `NORMAL→ENTRY→HOLD→RETURN→NORMAL`, 완료 1 | 0.5m | 0.075m |
+| Case2 r6 | `NORMAL→ENTRY→HOLD→RETURN→NORMAL`, 완료 1 | 0.5m | 0.095m |
+| Case3 r8 | `NORMAL→ENTRY→HOLD→RETURN→NORMAL`, 완료 1 | 0.6m | 0.077m |
+| expected-follow r1 | NORMAL 19.82초, 완료 0 | 해당 없음 | 0.052m |
+
+네 시험 모두 충돌·경계 접촉·주행 중 센서 latch·BLOCKED 0, 실제 정지·장면 복원 성공이다. 개발 주행은 `MINIMAL_DEVELOPMENT`만 사용해 rosbag·LiDAR 원본·ray/CDR를 만들지 않았다. 종료 시 `enable_drive=false`, 실제 속도 약 0.000012m/s, brake 0.65, P단을 확인한 뒤 소유 Launch PID139011/start_ticks3081778만 종료했고 제어 발행자 0을 확인했다. MORAI Launcher·Simulator에는 신호를 보내지 않았다. D 완료 후에도 E/F는 미착수다.

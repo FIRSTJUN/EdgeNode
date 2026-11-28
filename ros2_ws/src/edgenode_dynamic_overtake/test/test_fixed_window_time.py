@@ -3,7 +3,10 @@ from pathlib import Path
 import json
 import numpy as np
 import pytest
-from edgenode_dynamic_overtake.kinematic_time import KinematicTimeHistory,SHARED_ENDPOINTS,LONG_WINDOW
+from edgenode_dynamic_overtake.kinematic_time import (
+    BASIS,KinematicTimeHistory,LONG_WINDOW,RECOVERY_VALIDATION_MAX_AGE_NS,
+    SHARED_ENDPOINTS,LOW_SPEED_CONTINUATION,
+    LOW_SPEED_CONTINUATION_MAX_AGE_NS,LOW_SPEED_CONTINUATION_MAX_SPEED_MPS)
 from edgenode_dynamic_overtake.reported_time import reported_time_view,projected_moments
 from edgenode_dynamic_overtake.ellipse_envelope import contain_shifted
 from test_reported_time import fixture
@@ -95,6 +98,114 @@ def test_latest_source_brackets_gap_low_speed_and_relocation_still_reject():
     _,_,h=original_failure()
     assert h.add(h.rows[-1][0]+100_000_000,(1000.,1000.),5.)
     assert len(h.rows)==1 and h.estimate(h.rows[-1][0])is None
+
+
+def test_current_long_estimate_adds_three_recent_exact_ego_source_proofs():
+    h=KinematicTimeHistory(uncertainty_model=LONG_WINDOW)
+    origin=1_000_000_000
+    for i in range(45):
+        elapsed=i*.05
+        h.add(origin+i*50_000_000,(5.*elapsed,0.),5.)
+    source=h.rows[-1][0];before=list(h.rows);ordinary=h.estimate(source)
+    value=h.estimate_with_recovery_sources(source)
+    assert ordinary is not None and 'recovery_validation_sources' not in ordinary
+    proof=value['recovery_validation_sources']
+    assert isinstance(proof,tuple) and len(proof)==3
+    assert [row['source_ns']for row in proof]==[row[0]for row in list(h.rows)[-3:]]
+    assert [set(row)for row in proof]==[{
+        'source_ns','basis','uncertainty_model','rate','rate_std'}]*3
+    for row in proof:
+        assert row['basis']==BASIS and row['uncertainty_model']==LONG_WINDOW
+        assert row['rate']==pytest.approx(1.) and 0.<=row['rate_std']<=.15
+        assert 0<=source-row['source_ns']<=RECOVERY_VALIDATION_MAX_AGE_NS
+    assert {k:v for k,v in value.items()if k!='recovery_validation_sources'}==ordinary
+    assert list(h.rows)==before
+
+
+def test_recovery_proof_never_searches_past_a_failing_recent_exact_source(monkeypatch):
+    h=KinematicTimeHistory(uncertainty_model=LONG_WINDOW)
+    source=1_000_000_000
+    for stamp in (300_000_000,400_000_000,500_000_000,600_000_000,
+                  700_000_000,800_000_000,900_000_000):
+        h.rows.append((stamp,(0.,0.),1.))
+    calls=[]
+    def estimate(stamp):
+        calls.append(stamp)
+        if stamp==800_000_000:return None
+        return dict(basis=BASIS,uncertainty_model=LONG_WINDOW,
+                    last_source_ns=stamp,source_timestamps_unchanged=True,
+                    rate=1.,rate_std=.1)
+    monkeypatch.setattr(h,'estimate',estimate)
+    value=h.estimate_with_recovery_sources(source)
+    assert 'recovery_validation_sources' not in value
+    assert calls==[source,700_000_000,800_000_000]
+    assert source-700_000_000<=RECOVERY_VALIDATION_MAX_AGE_NS
+
+
+def low_speed_continuation_fixture():
+    h=KinematicTimeHistory(uncertainty_model=LONG_WINDOW)
+    origin=1_000_000_000
+    for i in range(45):
+        elapsed=i*.05
+        h.add(origin+i*50_000_000,(5.*elapsed,0.),5.)
+    anchor_source=h.rows[-1][0]
+    native=h.estimate_with_recovery_sources(anchor_source)
+    position=h.rows[-1][1]
+    current=anchor_source+50_000_000
+    h.add(current,position,0.)
+    continuation=h.estimate_with_recovery_sources(current)
+    value=fixture(continuation['rate'],continuation['rate_std'])
+    value['source_stamp_ns']=current
+    value['kinematic_time']=continuation
+    return h,anchor_source,current,value
+
+
+def test_low_speed_gap_carries_only_last_native_rate_at_worst_present_precision():
+    h,anchor_source,current,value=low_speed_continuation_fixture()
+    evidence=value['kinematic_time'];proof=evidence['low_speed_continuation']
+    assert proof['basis']==LOW_SPEED_CONTINUATION
+    assert proof['anchor_source_ns']==anchor_source
+    assert proof['current_source_ns']==current
+    assert proof['maximum_age_s']==LOW_SPEED_CONTINUATION_MAX_AGE_NS/1e9
+    assert proof['maximum_reported_speed_mps']==LOW_SPEED_CONTINUATION_MAX_SPEED_MPS
+    assert evidence['rate_std']==.15
+    assert evidence['future_rate_std']>=.15
+    assert 'recovery_validation_sources' not in evidence
+    assert evidence['continuation_anchor_evidence']['last_source_ns']==anchor_source
+    converted=reported_time_view(value)
+    assert converted is not None
+    source=converted['tracks'][0]['d_source_motion']
+    assert source['rate_std']==.15
+    assert source['low_speed_continuation']==proof
+    assert h.estimate(current) is None
+
+
+@pytest.mark.parametrize('mutation',(
+    'age','speed','anchor_source','rate','precision','anchor_evidence'))
+def test_low_speed_continuation_tampering_never_creates_reported_time(mutation):
+    _,_,_,value=low_speed_continuation_fixture()
+    evidence=value['kinematic_time'];proof=evidence['low_speed_continuation']
+    if mutation=='age':proof['age_s']=3.000000001
+    elif mutation=='speed':proof['reported_speed_mps']=1.700000001
+    elif mutation=='anchor_source':proof['anchor_source_ns']+=1
+    elif mutation=='rate':evidence['rate']+=.001
+    elif mutation=='precision':evidence['rate_std']=.149
+    else:evidence['continuation_anchor_evidence']['rate_std']=.16
+    assert reported_time_view(value) is None
+
+
+def test_low_speed_continuation_expires_and_relocation_clears_its_anchor():
+    h,anchor_source,current,_=low_speed_continuation_fixture()
+    position=h.rows[-1][1]
+    expired=anchor_source+LOW_SPEED_CONTINUATION_MAX_AGE_NS+50_000_000
+    for source in range(current+50_000_000,expired+1,50_000_000):
+        h.add(source,position,0.)
+    assert h.estimate_with_recovery_sources(expired) is None
+
+    h,_,current,_=low_speed_continuation_fixture()
+    assert h.add(current+50_000_000,(1000.,1000.),0.)
+    assert h._last_native_estimate is None
+    assert h.estimate_with_recovery_sources(current+50_000_000) is None
 
 
 @pytest.mark.parametrize('dimensions',[2,4])

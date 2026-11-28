@@ -6,6 +6,7 @@ from edgenode_static20_experiment.entry_search import matched_approach_prefix
 from .return_safety import nominal_return_reserve
 
 APPROACH_M=8.0
+PREPARED_APPROACH_M=12.0
 
 class ManeuverInfeasible(ValueError):
     def __init__(self,reason,**context):
@@ -21,11 +22,17 @@ def transition_length(pair,pose,speed_kmh):
     # A 22 m reference admitted near that limit failed the next measured-state
     # PP rollout in the fixed-sensor D31 trial. Longer geometry also reserves
     # its extra road length and rear exposure; no safety limit is increased.
-    return max(26.,4.7*speed_kmh/3.6)*math.sqrt(max(1.,distance/max(.1,width)))
+    # Lateral offset also rotates the long vehicle body during a transition.
+    # Scale by the full centreline-distance ratio so larger clearance
+    # candidates retain the unchanged body + tracking margin at the adjacent
+    # lane's outer boundary.  The former square-root scale left a safe HOLD
+    # candidate with its corners outside that margin during ENTRY.
+    return max(26.,4.7*speed_kmh/3.6)*max(1.,distance/max(.1,width))
 
 def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None,approach_m=APPROACH_M,geometry_only=False):
     if type(geometry_only)is not bool:raise ValueError('D geometry preparation mode must be boolean')
-    if not math.isfinite(approach_m) or not 4.<=approach_m<=APPROACH_M:
+    maximum_approach=(PREPARED_APPROACH_M if geometry_only else APPROACH_M)
+    if not math.isfinite(approach_m) or not 4.<=approach_m<=maximum_approach:
         raise ValueError('D_INVALID_APPROACH_GEOMETRY')
     v=speed_kmh/3.6;origin=pair.original_index.project(pose[:2]);lead_station=pair.original_index.project(lead['center_xy'])
     row=sample(pair.original,origin);lead_speed=sum(a*b for a,b in zip(lead['velocity_xy_mps'],row[1]))+min(.3,lead.get('motion_sigma_mps') or 0.)

@@ -8,6 +8,30 @@ import time
 from s4_d_actuator_ack import neutral_stopped_with_brake
 
 
+def _ros_stop_observed(monitor, now):
+    """Confirm the ROS stop contract without requiring an unrelated FSM refresh.
+
+    ``Monitor.stopped`` historically routes through ``fresh()``, which also
+    requires a recently republished FSM state.  The FSM topic can be quiet
+    after a transition while Ego status, target speed and CtrlCmd remain fresh.
+    Those three live topics are the actual ROS stop contract.
+    """
+    if monitor.stopped():
+        return True
+    values = getattr(monitor, 'values', {})
+    received = getattr(monitor, 'received', None)
+    topics = ('/ego_vehicle_status', '/planning/target_speed', '/ctrl_cmd')
+    if not isinstance(received, dict) or any(topic not in values for topic in topics):
+        return False
+    if any(received.get(topic) is None or not 0. <= now-received[topic] <= .6
+           for topic in topics):
+        return False
+    ego = values['/ego_vehicle_status']; command = values['/ctrl_cmd']
+    return bool(ego.get('speed_kmh', float('inf')) < .2
+        and values['/planning/target_speed'] == 0.
+        and command.get('accel') == 0. and command.get('brake', 0.) >= .6)
+
+
 def request_parked_brake(call, actor, *, clock=time.monotonic,
                          sleeper=time.sleep, settle_timeout_s=2.):
     """장면 복원 중에도 제동·P단을 명시적으로 유지한다.
@@ -61,7 +85,7 @@ def stop_with_actual_ack(monitor, actor, call, *, clock=time.monotonic):
         except Exception as error:
             row['actual_query_error'] = repr(error)
             control_ack = actual_stopped = False
-        ros_stopped = monitor.stopped()
+        ros_stopped = _ros_stop_observed(monitor, now)
         proof['rows'].append(row)
         proof.update(ros_stop_confirmed=ros_stopped, actual_stop_confirmed=actual_stopped)
         stable = (stable if stable is not None else now) if ros_stopped and actual_stopped else None

@@ -11,7 +11,7 @@ from edgenode_dynamic_overtake.adaptive_ego_velocity import BASIS,measured_sourc
 from edgenode_dynamic_overtake.ego_ingress import DEPTH,drain_original_ego
 from edgenode_dynamic_overtake import tracking_node
 from edgenode_dynamic_overtake.tracking_node import RoadTrackingNode
-from edgenode_dynamic_overtake.kinematic_time import KinematicTimeHistory
+from edgenode_dynamic_overtake.kinematic_time import KinematicTimeHistory,LONG_WINDOW
 
 
 def message(ns):
@@ -108,6 +108,25 @@ def test_drain_work_is_bounded_and_callback_errors_are_not_hidden():
         drain_original_ego(node.raw_ego_position_sub,reject)
 
 
+def test_reset_rebinds_current_time_provider_to_recovery_proof_helper(monkeypatch):
+    old=KinematicTimeHistory(uncertainty_model=LONG_WINDOW)
+    node=object.__new__(RoadTrackingNode)
+    node.kinematic_history=old;node._d_ego_upper_deadline=None
+    node._d_motion_confidence_cache={};node.source_pairs=None;node.scene={}
+    node.source_main_frame=None
+    node._d_ego_upper_timer=SimpleNamespace(cancel=lambda:None)
+    node.pub=tracking_node.TaggedPublisher(None,lambda:None,lambda:None,
+        kinematic_time_provider=old.estimate_with_recovery_sources)
+    response=SimpleNamespace()
+    monkeypatch.setattr(DynamicTrackingNode,'reset',lambda self,request,value:value)
+    assert RoadTrackingNode.reset(node,None,response)is response
+    provider=node.pub.kinematic_time_provider
+    assert provider.__self__ is node.kinematic_history
+    assert provider.__func__ is KinematicTimeHistory.estimate_with_recovery_sources
+    assert node.kinematic_history is not old
+    assert node.kinematic_history.uncertainty_model==LONG_WINDOW
+
+
 @pytest.fixture
 def pending_ego_join(monkeypatch):
     clock = SimpleNamespace(now_ns=0)
@@ -156,6 +175,37 @@ def test_nearby_lidar_epoch_waits_for_original_upper_bracket(pending_ego_join,of
     assert used_source == source
     assert observation['source_bracket_ns'] == [source - 300_000_000, source]
     assert observation['speed_mps'] == pytest.approx(2.)
+
+
+def test_nearby_lidar_epoch_waits_for_localization_upper_bracket_too(
+        pending_ego_join):
+    node, source, timer_calls, processed, _ = pending_ego_join
+    node.ego=EgoHistory()
+    for stamp in range(1_600_000_000,2_050_000_000,50_000_000):
+        node.ego.add(stamp,(stamp/1e9*2.,0.,0.),2.)
+    node.process()
+    assert timer_calls == ['reset'] and processed == []
+    # Raw Ego status can arrive first without exposing a transient tracking
+    # rejection while the same-source localization upper bracket is in flight.
+    node.receive_original_ego(message(2_050_000_000))
+    assert processed == []
+    node.ego.add(2_050_000_000,(4.1,0.,0.),2.)
+    node.process()
+    assert timer_calls[-1] == 'cancel'
+    [(used_source, observation)] = processed
+    assert used_source == source
+    assert observation['source_bracket_ns'] == [source-300_000_000,source]
+
+
+def test_unbridgeable_localization_gap_keeps_immediate_rejection(
+        pending_ego_join):
+    node, source, timer_calls, processed, _ = pending_ego_join
+    node.ego=EgoHistory()
+    for stamp in (1_500_000_000,1_600_000_000):
+        node.ego.add(stamp,(0.,0.,0.),0.)
+    node.process()
+    assert processed == [(source,None)]
+    assert timer_calls == []
 
 
 def test_ego_wait_expiry_continues_through_original_rejection(pending_ego_join):

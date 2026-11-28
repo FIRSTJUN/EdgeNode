@@ -21,6 +21,17 @@ def test_default_geometry_preserves_eight_metre_approach():
     assert maneuver(*args)==maneuver(*args,approach_m=8.)
 
 
+def test_nonexecutable_preparation_can_reserve_twelve_metre_approach_only():
+    pair,lead=inputs();args=(pair,(0.,0.,0.),0.,20.,lead,sonata_geometry())
+    prepared=maneuver(*args,approach_m=12.,geometry_only=True)
+    assert prepared['approach_m']==12.
+    assert arc(prepared['approach'])[-1]==pytest.approx(12.)
+    with pytest.raises(ValueError,match='D_INVALID_APPROACH_GEOMETRY'):
+        maneuver(*args,approach_m=12.)
+    with pytest.raises(ValueError,match='D_INVALID_APPROACH_GEOMETRY'):
+        maneuver(*args,approach_m=12.001,geometry_only=True)
+
+
 @pytest.mark.parametrize('approach',[4.,6.])
 def test_shorter_native_approach_moves_entry_earlier_without_shortening_lane_transition(approach):
     pair,lead=inputs();args=(pair,(0.,0.,0.),0.,20.,lead,sonata_geometry())

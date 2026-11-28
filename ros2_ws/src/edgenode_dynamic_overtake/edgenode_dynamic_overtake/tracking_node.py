@@ -165,7 +165,8 @@ class RoadTrackingNode(DynamicTrackingNode):
             self.paired_sources+=1
             return result
         self.tracker.update=update
-        clock=self.kinematic_history.estimate if time_basis==KINEMATIC_TIME_BASIS else None
+        clock=(self.kinematic_history.estimate_with_recovery_sources
+               if time_basis==KINEMATIC_TIME_BASIS else None)
         self.pub=TaggedPublisher(self.pub,lambda:self.tracker.filter,lambda:self.scene,self.fusion_status,source_velocity,self.atomic_pub,lambda:self.source_main_frame,self.health_pub,clock,body_parts==BODY_PARTS_BASIS,(lambda:self.last_pair_failure)if self.pair_fault_diagnostics else None,lambda:self._d_ego_ingress,self.motion_confidence if confidence_model==MOTION_CONFIDENCE_BASIS else None)
         self.create_subscription(String,'/perception/roof_front_lidar_frame',self.roof_frame,1)
         self.create_subscription(String,'/perception/rear_lidar_frame',self.rear_frame,1)
@@ -212,22 +213,48 @@ class RoadTrackingNode(DynamicTrackingNode):
         self._d_ego_ingress=diagnostic
         return sample
     def process(self):
-        # Complete the causal join before committing this LiDAR epoch. The
-        # original interpolation bound limits the usable next Ego source.
-        # The previous tracking source still expires at the D admission age.
+        # Complete both Ego causal joins before committing this LiDAR epoch.
+        # The original raw status and localization odometry subscriptions can
+        # be delivered in either order.  Waiting for only the raw-status upper
+        # bracket can therefore expose a transient SOURCE_EGO_POSE_UNPAIRED
+        # frame even though the matching odometry is already in flight.  Both
+        # streams retain their original interpolation bounds; an impossible
+        # bracket still falls through to the existing fail-closed rejection.
+        # The previous tracking source also still expires at the D admission
+        # age, so this wait never grants motion from stale evidence.
         pending=self.pending
         rows=self.raw_ego_positions.rows
         deadline=self._d_ego_upper_deadline
         if pending is not None and rows:
             stamp=pending['status']['source_stamp_ns']
             now_ns=self.get_clock().now().nanoseconds
-            latest_upper_ns=rows[-1][0]+self.raw_ego_positions.max_gap_ns
             previous_source=self.last_source if self.last_source is not None else stamp
-            wait_ns=min(latest_upper_ns,previous_source+500_000_000)-now_ns
-            awaiting_upper=(rows[-1][0]<stamp<=latest_upper_ns
-                and wait_ns>0 and -50_000_000<=now_ns-stamp<=600_000_000
-                and self.raw_ego_positions.sample(stamp-300_000_000) is not None
-                and self.ego.sample(stamp) is not None)
+            raw_sample=self.raw_ego_positions.sample(stamp)
+            localization_sample=self.ego.sample(stamp)
+            upper_limits=[]
+            if raw_sample is None:
+                latest_upper_ns=rows[-1][0]+self.raw_ego_positions.max_gap_ns
+                if rows[-1][0]<stamp<=latest_upper_ns:
+                    upper_limits.append(latest_upper_ns)
+                else:
+                    upper_limits=None
+            if upper_limits is not None and localization_sample is None:
+                localization_rows=getattr(self.ego,'rows',())
+                if localization_rows:
+                    latest_localization_ns=localization_rows[-1][0]
+                    localization_upper_ns=(latest_localization_ns
+                        +self.ego.max_gap_ns)
+                    if latest_localization_ns<stamp<=localization_upper_ns:
+                        upper_limits.append(localization_upper_ns)
+                    else:
+                        upper_limits=None
+                else:
+                    upper_limits=None
+            wait_ns=(None if not upper_limits else
+                min(*upper_limits,previous_source+500_000_000)-now_ns)
+            awaiting_upper=(wait_ns is not None and wait_ns>0
+                and -50_000_000<=now_ns-stamp<=600_000_000
+                and self.raw_ego_positions.sample(stamp-300_000_000) is not None)
             if awaiting_upper:
                 now=time.monotonic_ns()
                 if deadline is None:
@@ -269,7 +296,7 @@ class RoadTrackingNode(DynamicTrackingNode):
             self._d_ego_upper_timer.cancel()
         self._d_motion_confidence_cache={}
         self.source_pairs=SourceTriples();self.scene={};self.source_main_frame=None;self.kinematic_history=KinematicTimeHistory(uncertainty_model=model)
-        if isinstance(self.pub,TaggedPublisher) and self.pub.kinematic_time_provider is not None:self.pub.kinematic_time_provider=self.kinematic_history.estimate
+        if isinstance(self.pub,TaggedPublisher) and self.pub.kinematic_time_provider is not None:self.pub.kinematic_time_provider=self.kinematic_history.estimate_with_recovery_sources
         return super().reset(request,response)
     def frame(self,msg):
         self.add_source('main',msg,self.main_pair_guard)

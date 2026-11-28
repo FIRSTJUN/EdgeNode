@@ -41,6 +41,25 @@ def test_actual_r27_geometry_conservative_speed_band_keeps_collision_and_age_lim
     assert not assess(f['points'],f['pose'],20.,[occupied],body,**f['sweep'][0]['options'])['ready']
 
 
+def test_timed_body_sweep_cache_reuses_only_exact_immutable_inputs():
+    from edgenode_dynamic_overtake import traffic
+    f=fixture();body=VerifiedVehicleGeometry(**f['body'])
+    first=tuple(f['pose']);second=(first[0]+.25,first[1]-.5,first[2]+.01)
+    traffic._cached_swept_body.cache_clear()
+    expected=traffic.original_swept_body(body,first,second,native=True)
+    assert traffic.swept_body(body,list(first),list(second))==expected
+    cold=traffic._cached_swept_body.cache_info()
+    assert (cold.hits,cold.misses,cold.maxsize)==(0,1,8192)
+    assert traffic.swept_body(body,first,second)==expected
+    hit=traffic._cached_swept_body.cache_info()
+    assert (hit.hits,hit.misses)==(1,1)
+    changed=(second[0]+1e-12,*second[1:])
+    assert traffic.swept_body(body,first,changed)==traffic.original_swept_body(
+        body,first,changed,native=True)
+    distinct=traffic._cached_swept_body.cache_info()
+    assert (distinct.hits,distinct.misses)==(1,2)
+
+
 @pytest.mark.parametrize('age,t',[(0.,.3),(.1,.6),(.3,1.),(.6,2.)])
 def test_entire_known_joint_and_short_joint_two_sigma_ellipsoids_are_contained(age,t):
     a=track();o=a['d_source_motion'];P=np.asarray(o['covariance']);C=np.asarray(a['covariance']);T=np.diag([1.,1.,1/o['rate'],1/o['rate']]);E=C-T@P@T.T

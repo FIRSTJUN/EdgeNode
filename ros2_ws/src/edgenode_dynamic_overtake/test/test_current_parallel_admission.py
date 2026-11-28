@@ -54,6 +54,26 @@ def test_current_parallel_pass_is_never_rear_or_motion_permission():
     assert p.dynamic is None and p.state=='NORMAL'
 
 
+def test_owner_requires_repeated_view_selection_reserve_and_retains_geometry(monkeypatch):
+    p,proposal,path,track,value,kwargs=owner();future=Future();future.set_result(dict(proposal,checks=[]))
+    p._proposal_future=future;p._proposal_map_context='map';p.lateral_admission_allowed=True
+    p._refresh_normal_bank=lambda kwargs:None
+    p._prepare_proposal_if_idle=lambda *args:pytest.fail('Transient selection reserve must retain immutable geometry')
+    monkeypatch.setattr('edgenode_dynamic_overtake.planner.parallel_clearance',
+        lambda *args,**kwargs:dict(proven=True,selection_ready=False,
+            minimum_gap_m=.78,required_gap_m=.7,
+            selection_required_gap_m=.85,
+            live_collision_and_tracking_margin_m=.4,
+            repeated_view_evolution_reserve_m=.15,source_age_bound_s=.6,
+            prediction_s=2.))
+    assert not p._try_entry(path,(),(5.,0.,0.),dict(track=track),value,kwargs)
+    proof=p.dynamic_debug['current_parallel_reservation']
+    assert proof['proven'] and not proof['selection_ready']
+    assert p.dynamic_debug['proposal_rejected']=='D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN'
+    assert p.dynamic_debug['prepared_geometry_retained_for_current_parallel_selection_reserve']
+    assert p._proposal_future is future and p.dynamic is None and p.state=='NORMAL'
+
+
 def test_same_immutable_geometry_rechecks_changed_current_input_without_rebuilding():
     p,proposal,path,track,value,kwargs=owner();future=Future();future.set_result(dict(proposal,checks=[]))
     p._proposal_future=future;p._proposal_map_context='map';p.lateral_admission_allowed=True
@@ -87,7 +107,10 @@ def test_missing_rear_coverage_retains_geometry_until_fresh_checks_or_consumed_a
         return dict(proven=False, targets=96, supported=87, unproven=9)
 
     p._rear_proof = unproven_rear
-    next_source = dict(value, source_stamp_ns=value['source_stamp_ns'] + 100_000_000)
+    # A distinct newer source must still be a physically current timestamp;
+    # do not synthesize a source 100 ms in the future now that admission uses
+    # its measured age for the unchanged projection.
+    next_source = dict(value, source_stamp_ns=value['source_stamp_ns'] + 1)
     lead = dict(track=track)
     for source in (value, next_source):
         p.dynamic_debug = {}
@@ -130,7 +153,7 @@ def test_only_nonexecutable_independent_geometry_can_defer_parallel_gate(monkeyp
     assert p.dynamic is None
 
 
-@pytest.mark.parametrize('speed_kmh,expected_approach',[(17.99,6.),(18.,8.)])
+@pytest.mark.parametrize('speed_kmh,expected_approach',[(17.99,6.),(18.,12.)])
 def test_geometry_worker_prioritizes_larger_current_gap_but_grants_no_permission(monkeypatch,speed_kmh,expected_approach):
     path,_,track=scene();p=DynamicPlanner.__new__(DynamicPlanner)
     lower=LanePair(path,[(0.,-4.8,0.),(200.,-4.8,0.)],
@@ -148,7 +171,7 @@ def test_geometry_worker_prioritizes_larger_current_gap_but_grants_no_permission
     monkeypatch.setattr(
         'edgenode_dynamic_overtake.native_section.first_native_section',
         lambda pair,network:pair)
-    def clearance(pair,track,body):
+    def clearance(pair,track,body,source_age_s=.6):
         gap=1.2 if pair.side=='right' else .8
         return dict(proven=True,minimum_gap_m=gap,required_gap_m=.7,
             live_collision_and_tracking_margin_m=.4,source_age_bound_s=.6,
@@ -177,6 +200,36 @@ def test_geometry_worker_prioritizes_larger_current_gap_but_grants_no_permission
                for row in p.dynamic_debug['candidates'])
 
 
+def test_geometry_worker_prefers_smallest_candidate_with_repeated_view_reserve(monkeypatch):
+    path,pair,track=scene();p=DynamicPlanner.__new__(DynamicPlanner)
+    p.body=sonata_geometry();p.dynamic=None;p.dynamic_debug={}
+    p.independent_warmup_geometry=True;p._refresh_normal_bank=lambda kwargs:None
+    p.approach_distance_m=6.
+    p._lane_snapshot=SimpleNamespace(options=[
+        SimpleNamespace(hops=1,pair=pair,exit_reason='',lane_id='adjacent',crossings=[])])
+    p.lane_clearance_offsets_m=(.35,.5);p.maximum_clearance_offset_m=.6
+    p.network=SimpleNamespace(road_corridor=None)
+    monkeypatch.setattr('edgenode_dynamic_overtake.native_section.first_native_section',lambda pair,network:pair)
+    def clearance(candidate,*args,**kwargs):
+        gap={.35:.78,.5:.93}[candidate.clearance_offset_m]
+        return dict(proven=True,selection_ready=gap>=.85,minimum_gap_m=gap,
+            required_gap_m=.7,selection_required_gap_m=.85,
+            live_collision_and_tracking_margin_m=.4,source_age_bound_s=.6,
+            prediction_s=2.)
+    monkeypatch.setattr('edgenode_dynamic_overtake.planner.parallel_clearance',clearance)
+    order=[]
+    def reject(candidate,*args,**kwargs):
+        order.append(candidate.clearance_offset_m)
+        raise ValueError('D_TEST_ORDER_ONLY')
+    monkeypatch.setattr('edgenode_dynamic_overtake.planner.maneuver',reject)
+    p.config=SimpleNamespace(avoid_speed_kmh=20.)
+    p._rollout_distance=lambda speed:12.;p._entry_speed=lambda:18.
+    assert not p._build_entry(path,(),(5.,0.,0.),dict(track=track),{},
+        dict(speed_kmh=18.,actual_curvature=0.),geometry_only=True)
+    assert order==[.5,.35]
+    assert [row['clearance_offset_m'] for row in p.dynamic_debug['candidates']]==[.5,.35]
+
+
 @pytest.mark.parametrize('mode',['equal','nan','malformed','shapely_error'])
 def test_geometry_priority_fallback_is_stable_and_never_permission(monkeypatch,mode):
     from shapely.errors import TopologicalError
@@ -197,7 +250,7 @@ def test_geometry_priority_fallback_is_stable_and_never_permission(monkeypatch,m
     monkeypatch.setattr(
         'edgenode_dynamic_overtake.native_section.first_native_section',
         lambda pair,network:pair)
-    def clearance(*args):
+    def clearance(*args,**kwargs):
         if mode=='shapely_error':
             raise TopologicalError('D_TEST_HINT_ONLY')
         gap={'equal':.9,'nan':math.nan,'malformed':'not-a-number'}[mode]

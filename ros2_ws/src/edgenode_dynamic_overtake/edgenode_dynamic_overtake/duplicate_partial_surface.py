@@ -21,6 +21,10 @@ from .component_provenance import (
 
 
 BASIS = 'UNIQUE_STRONGLY_OVERLAPPING_UNOWNED_PARTIAL_SURFACE_V1'
+CURVED_CROSS_SENSOR_BASIS = (
+    'UNIQUE_TEMPORALLY_OVERLAPPING_CURVED_CROSS_SENSOR_SURFACE_V1')
+COMPLEMENTARY_CROSS_SENSOR_BASIS = (
+    'UNIQUE_TEMPORALLY_CONTAINED_COMPLEMENTARY_CROSS_SENSOR_SURFACE_V1')
 TURNING_BASIS = AMBIGUITY_KIND
 
 # The ordinary one-body allowance remains +0.60 m.  The width value below is
@@ -44,6 +48,14 @@ _TURNING_MAX_RAW_CENTER_DELTA_M = .15
 _TURNING_MAX_FITTED_CENTER_DELTA_M = .05
 _TURNING_MAX_NATIVE_BOUND_DELTA_M = .10
 _TURNING_MAX_ENVELOPE_EXPANSION_M = 1e-9
+_CURVED_MAX_HEADING_DELTA_RAD = .05
+_CURVED_MAX_RAW_CENTER_DELTA_M = .35
+_CURVED_MAX_FITTED_CENTER_DELTA_M = .25
+_CURVED_MIN_SMALLER_OVERLAP_RATIO = .90
+_CURVED_MIN_UNION_OVERLAP_RATIO = .65
+_CURVED_MAX_HAUSDORFF_M = .75
+_CURVED_MIN_TEMPORAL_SMALLER_OVERLAP_RATIO = .90
+_COMPLEMENTARY_MIN_CURRENT_COVERAGE_RATIO = .80
 
 
 def _finite_number(value):
@@ -307,6 +319,302 @@ def _minimum_rotated_spans(shape):
     if not all(math.isfinite(value) and value > 0. for value in sides):
         return None
     return min(sides), max(sides)
+
+
+def _curved_cross_sensor_geometry_proof(first, second, first_model,
+        second_model, first_sidecar, second_sidecar, stamp, length, width):
+    """Prove one body when local map headings differ along a curved link.
+
+    Unlike the ordinary common-heading proof, this fallback never widens a
+    native-axis envelope.  It requires exact independent main/roof component
+    provenance and caps the orientation-free raw union by the unchanged
+    passenger prior.  Temporal ownership is proved separately before use.
+    """
+    first_shape, first_vertices = _raw_union(first)
+    second_shape, second_vertices = _raw_union(second)
+    if first_shape is None or second_shape is None:
+        return None
+    first_geometry = _model_geometry(
+        first, first_model, first_vertices, length, width)
+    second_geometry = _model_geometry(
+        second, second_model, second_vertices, length, width)
+    if (first_geometry is None or second_geometry is None
+            or first_geometry['link'] != second_geometry['link']):
+        return None
+    signed_heading_delta = math.atan2(
+        math.sin(second_geometry['yaw'] - first_geometry['yaw']),
+        math.cos(second_geometry['yaw'] - first_geometry['yaw']))
+    heading_delta = abs(signed_heading_delta)
+    first_axes = _partial_axes(first)
+    second_axes = _partial_axes(second)
+    axis_deltas = [abs(math.atan2(a[0] * b[1] - a[1] * b[0], a @ b))
+                   for a, b in zip(first_axes, second_axes)]
+    raw_center_delta = float(np.linalg.norm(
+        first_geometry['raw_center'] - second_geometry['raw_center']))
+    fitted_center_delta = float(np.linalg.norm(
+        first_geometry['fitted_center'] - second_geometry['fitted_center']))
+    if (heading_delta > _CURVED_MAX_HEADING_DELTA_RAD
+            or any(delta > _CURVED_MAX_HEADING_DELTA_RAD
+                   for delta in axis_deltas)
+            or raw_center_delta > _CURVED_MAX_RAW_CENTER_DELTA_M
+            or fitted_center_delta > _CURVED_MAX_FITTED_CENTER_DELTA_M):
+        return None
+    intersection_area = float(first_shape.intersection(second_shape).area)
+    if not math.isfinite(intersection_area) or intersection_area <= 0.:
+        return None
+    union_shape = first_shape.union(second_shape)
+    smaller_overlap = intersection_area / min(first_shape.area,
+                                               second_shape.area)
+    union_overlap = intersection_area / union_shape.area
+    hausdorff = float(first_shape.hausdorff_distance(second_shape))
+    body_spans = _minimum_rotated_spans(union_shape)
+    if (smaller_overlap < _CURVED_MIN_SMALLER_OVERLAP_RATIO
+            or union_overlap < _CURVED_MIN_UNION_OVERLAP_RATIO
+            or hausdorff > _CURVED_MAX_HAUSDORFF_M
+            or body_spans is None
+            or body_spans[0] > width + _NUMERIC_M
+            or body_spans[1] > length + _NUMERIC_M):
+        return None
+    provenance = hold_only_cross_sensor_pair(
+        first, second, first_sidecar, second_sidecar, stamp)
+    if provenance is None:
+        return None
+    provenance = dict(provenance)
+    provenance.update(
+        physical_pair_basis=CURVED_CROSS_SENSOR_BASIS,
+        reused_hold_validator_only_for_exact_component_integrity=True,
+        hold_only_pair_normalization=False)
+    first_spans = _minimum_rotated_spans(first_shape)
+    second_spans = _minimum_rotated_spans(second_shape)
+    return dict(
+        kind=CURVED_CROSS_SENSOR_BASIS,
+        native_link=first_geometry['link'],
+        native_heading_delta_rad=heading_delta,
+        maximum_native_heading_delta_rad=_CURVED_MAX_HEADING_DELTA_RAD,
+        point_and_interval_axis_deltas_rad=axis_deltas,
+        raw_center_delta_m=raw_center_delta,
+        maximum_raw_center_delta_m=_CURVED_MAX_RAW_CENTER_DELTA_M,
+        fitted_center_delta_m=fitted_center_delta,
+        maximum_fitted_center_delta_m=_CURVED_MAX_FITTED_CENTER_DELTA_M,
+        raw_intersection_area_m2=intersection_area,
+        smaller_raw_overlap_ratio=smaller_overlap,
+        minimum_smaller_raw_overlap_ratio=
+            _CURVED_MIN_SMALLER_OVERLAP_RATIO,
+        union_raw_overlap_ratio=union_overlap,
+        minimum_union_raw_overlap_ratio=_CURVED_MIN_UNION_OVERLAP_RATIO,
+        raw_hausdorff_distance_m=hausdorff,
+        maximum_raw_hausdorff_distance_m=_CURVED_MAX_HAUSDORFF_M,
+        raw_union_minimum_rotated_spans_m=list(body_spans),
+        maximum_raw_union_minimum_rotated_spans_m=[width, length],
+        first_orientation_free_spans_m=list(first_spans),
+        second_orientation_free_spans_m=list(second_spans),
+        combined_native_spans_m=[body_spans[1], body_spans[0]],
+        combined_envelope_expansion_m=[0., 0.],
+        orientation_free_physical_body_cap_is_geometric_permission=True,
+        exact_cross_sensor_provenance=provenance,
+        identity_ambiguous_stop_required=False,
+        secondary_fitted_center_excluded_from_kf=True,
+        measurement_updates=1,
+        all_raw_collision_parts_preserved=True)
+
+
+def _curved_temporal_owner_proof(first, second, tracks, stamp,
+                                 filter_model, gate):
+    """Require both raw surfaces to renew the same predicted prior body."""
+    identifier = gate.get('unique_mature_moving_owner')
+    track = tracks.get(identifier)
+    if (track is None or track.observed_ns != filter_model.source_ns
+            or not 0 < stamp - track.observed_ns <= 600_000_000):
+        return None
+    prior_shape, _ = _raw_union(track.observation)
+    first_shape, _ = _raw_union(first)
+    second_shape, _ = _raw_union(second)
+    if prior_shape is None or first_shape is None or second_shape is None:
+        return None
+    prior_spans = _minimum_rotated_spans(prior_shape)
+    if prior_spans is None:
+        return None
+    try:
+        predicted_state, _, conditioned = filter_model.predict_track(
+            track, stamp)
+    except (TypeError, ValueError, np.linalg.LinAlgError):
+        return None
+    if conditioned is not True:
+        return None
+    shift = np.asarray(predicted_state[:2]) - np.asarray(track.state[:2])
+    predicted_prior = translate(
+        prior_shape, xoff=float(shift[0]), yoff=float(shift[1]))
+    temporal = []
+    for shape in (first_shape, second_shape):
+        intersection = float(predicted_prior.intersection(shape).area)
+        if not math.isfinite(intersection) or intersection <= 0.:
+            return None
+        ratio = intersection / min(predicted_prior.area, shape.area)
+        if ratio < _CURVED_MIN_TEMPORAL_SMALLER_OVERLAP_RATIO:
+            return None
+        temporal.append(dict(
+            intersection_area_m2=intersection,
+            smaller_overlap_ratio=ratio,
+            union_overlap_ratio=(
+                intersection / predicted_prior.union(shape).area),
+            hausdorff_distance_m=float(
+                predicted_prior.hausdorff_distance(shape))))
+    return dict(
+        temporal_prior_owner=identifier,
+        temporal_prior_source_ns=track.observed_ns,
+        temporal_prior_age_s=(stamp - track.observed_ns) / 1e9,
+        temporal_prior_prediction_shift_xy_m=shift.tolist(),
+        temporal_prior_orientation_free_spans_m=list(prior_spans),
+        temporal_overlap=temporal,
+        minimum_temporal_smaller_overlap_ratio=
+            _CURVED_MIN_TEMPORAL_SMALLER_OVERLAP_RATIO,
+        both_cross_sensor_surfaces_renew_same_predicted_prior=True)
+
+
+def _complementary_cross_sensor_geometry_proof(first, second, first_model,
+        second_model, first_sidecar, second_sidecar, stamp, length, width):
+    """Prove two disjoint visible pieces still fit exactly one physical body.
+
+    During a close pass the main and roof-front views can expose opposite
+    ends of the same vehicle with no raw polygon overlap. Pairwise overlap
+    cannot prove identity in that view. This fallback therefore grants
+    nothing from proximity: the exact cross-sensor components, their complete
+    orientation-free union and the unchanged passenger-body cap must all pass.
+    Temporal containment in one mature predicted owner is checked separately.
+    """
+    first_shape, first_vertices = _raw_union(first)
+    second_shape, second_vertices = _raw_union(second)
+    if first_shape is None or second_shape is None:
+        return None
+    first_geometry = _model_geometry(
+        first, first_model, first_vertices, length, width)
+    second_geometry = _model_geometry(
+        second, second_model, second_vertices, length, width)
+    if (first_geometry is None or second_geometry is None
+            or first_geometry['link'] != second_geometry['link']):
+        return None
+    signed_heading_delta = math.atan2(
+        math.sin(second_geometry['yaw'] - first_geometry['yaw']),
+        math.cos(second_geometry['yaw'] - first_geometry['yaw']))
+    heading_delta = abs(signed_heading_delta)
+    first_axes = _partial_axes(first)
+    second_axes = _partial_axes(second)
+    axis_deltas = [abs(math.atan2(a[0] * b[1] - a[1] * b[0], a @ b))
+                   for a, b in zip(first_axes, second_axes)]
+    if (heading_delta > _CURVED_MAX_HEADING_DELTA_RAD
+            or any(delta > _CURVED_MAX_HEADING_DELTA_RAD
+                   for delta in axis_deltas)):
+        return None
+    union_shape = first_shape.union(second_shape)
+    if union_shape.is_empty or not union_shape.is_valid:
+        return None
+    body_spans = _minimum_rotated_spans(union_shape)
+    if (body_spans is None or body_spans[0] > width + _NUMERIC_M
+            or body_spans[1] > length + _NUMERIC_M):
+        return None
+    provenance = hold_only_cross_sensor_pair(
+        first, second, first_sidecar, second_sidecar, stamp)
+    if provenance is None:
+        return None
+    provenance = dict(provenance)
+    provenance.update(
+        physical_pair_basis=COMPLEMENTARY_CROSS_SENSOR_BASIS,
+        reused_hold_validator_only_for_exact_component_integrity=True,
+        hold_only_pair_normalization=False)
+    intersection_area = float(first_shape.intersection(second_shape).area)
+    if not math.isfinite(intersection_area) or intersection_area < 0.:
+        return None
+    first_spans = _minimum_rotated_spans(first_shape)
+    second_spans = _minimum_rotated_spans(second_shape)
+    if first_spans is None or second_spans is None:
+        return None
+    return dict(
+        kind=COMPLEMENTARY_CROSS_SENSOR_BASIS,
+        native_link=first_geometry['link'],
+        native_heading_delta_rad=heading_delta,
+        maximum_native_heading_delta_rad=_CURVED_MAX_HEADING_DELTA_RAD,
+        point_and_interval_axis_deltas_rad=axis_deltas,
+        raw_intersection_area_m2=intersection_area,
+        raw_union_area_m2=float(union_shape.area),
+        raw_union_minimum_rotated_spans_m=list(body_spans),
+        maximum_raw_union_minimum_rotated_spans_m=[width, length],
+        first_orientation_free_spans_m=list(first_spans),
+        second_orientation_free_spans_m=list(second_spans),
+        combined_native_spans_m=[body_spans[1], body_spans[0]],
+        combined_envelope_expansion_m=[0., 0.],
+        orientation_free_physical_body_cap_is_geometric_permission=True,
+        pairwise_overlap_is_not_required_or_used_as_identity_permission=True,
+        exact_cross_sensor_provenance=provenance,
+        identity_ambiguous_stop_required=False,
+        secondary_fitted_center_excluded_from_kf=True,
+        measurement_updates=1,
+        all_raw_collision_parts_preserved=True)
+
+
+def _complementary_temporal_owner_proof(first, second, tracks, stamp,
+        filter_model, gate, length, width):
+    """Require every current piece to remain inside one predicted raw body."""
+    identifier = gate.get('unique_mature_moving_owner')
+    track = tracks.get(identifier)
+    if (track is None or track.observed_ns != filter_model.source_ns
+            or not 0 < stamp - track.observed_ns <= 600_000_000):
+        return None
+    prior_shape, _ = _raw_union(track.observation)
+    first_shape, _ = _raw_union(first)
+    second_shape, _ = _raw_union(second)
+    if prior_shape is None or first_shape is None or second_shape is None:
+        return None
+    prior_spans = _minimum_rotated_spans(prior_shape)
+    if (prior_spans is None or prior_spans[0] > width + _NUMERIC_M
+            or prior_spans[1] > length + _NUMERIC_M):
+        return None
+    try:
+        predicted_state, _, conditioned = filter_model.predict_track(
+            track, stamp)
+    except (TypeError, ValueError, np.linalg.LinAlgError):
+        return None
+    if conditioned is not True:
+        return None
+    shift = np.asarray(predicted_state[:2]) - np.asarray(track.state[:2])
+    predicted_prior = translate(
+        prior_shape, xoff=float(shift[0]), yoff=float(shift[1]))
+    current_union = first_shape.union(second_shape)
+    if current_union.is_empty or not current_union.is_valid:
+        return None
+    temporal = []
+    for shape in (first_shape, second_shape):
+        intersection = float(predicted_prior.intersection(shape).area)
+        if (not math.isfinite(intersection) or intersection <= 0.
+                or not math.isfinite(shape.area) or shape.area <= 0.):
+            return None
+        coverage = intersection / shape.area
+        if coverage < _COMPLEMENTARY_MIN_CURRENT_COVERAGE_RATIO:
+            return None
+        temporal.append(dict(
+            intersection_area_m2=intersection,
+            current_surface_coverage_ratio=coverage,
+            union_overlap_ratio=(
+                intersection / predicted_prior.union(shape).area),
+            hausdorff_distance_m=float(
+                predicted_prior.hausdorff_distance(shape))))
+    union_intersection = float(predicted_prior.intersection(current_union).area)
+    union_coverage = union_intersection / current_union.area
+    if (not math.isfinite(union_coverage)
+            or union_coverage < _COMPLEMENTARY_MIN_CURRENT_COVERAGE_RATIO):
+        return None
+    return dict(
+        temporal_prior_owner=identifier,
+        temporal_prior_source_ns=track.observed_ns,
+        temporal_prior_age_s=(stamp - track.observed_ns) / 1e9,
+        temporal_prior_prediction_shift_xy_m=shift.tolist(),
+        temporal_prior_orientation_free_spans_m=list(prior_spans),
+        temporal_prior_within_unchanged_physical_body_cap=True,
+        temporal_current_surface_coverage=temporal,
+        current_union_temporal_intersection_area_m2=union_intersection,
+        current_union_temporal_coverage_ratio=union_coverage,
+        minimum_current_surface_and_union_coverage_ratio=
+            _COMPLEMENTARY_MIN_CURRENT_COVERAGE_RATIO,
+        both_cross_sensor_surfaces_contained_by_same_predicted_prior=True)
 
 
 def _hold_only_geometry_proof(first, second, first_model, second_model,
@@ -887,6 +1195,46 @@ def merge_unowned_duplicate_partials(observations, owners, models, tracks,
                     first, observations[j], observations, (i, j), tracks,
                     stamp, process_modes, filter_source_ns, filter_model)
                     if proof is not None else None)
+            if (gate is None and proof is None and hold_only_state is None
+                    and identity_hold_enabled is True
+                    and source_provenance is not None
+                    and len(observations) == 2):
+                proof = _curved_cross_sensor_geometry_proof(
+                    first, observations[j], first_model, second_model,
+                    source_provenance[i], source_provenance[j], stamp,
+                    length, width)
+                gate = (_original_gate_proof(
+                    first, observations[j], observations, (i, j), tracks,
+                    stamp, process_modes, filter_source_ns, filter_model)
+                    if proof is not None else None)
+                temporal = (_curved_temporal_owner_proof(
+                    first, observations[j], tracks, stamp, filter_model, gate)
+                    if gate is not None else None)
+                if temporal is None:
+                    proof = None
+                    gate = None
+                else:
+                    proof.update(temporal)
+            if (gate is None and proof is None and hold_only_state is None
+                    and identity_hold_enabled is True
+                    and source_provenance is not None
+                    and len(observations) == 2):
+                proof = _complementary_cross_sensor_geometry_proof(
+                    first, observations[j], first_model, second_model,
+                    source_provenance[i], source_provenance[j], stamp,
+                    length, width)
+                gate = (_original_gate_proof(
+                    first, observations[j], observations, (i, j), tracks,
+                    stamp, process_modes, filter_source_ns, filter_model)
+                    if proof is not None else None)
+                temporal = (_complementary_temporal_owner_proof(
+                    first, observations[j], tracks, stamp, filter_model,
+                    gate, length, width) if gate is not None else None)
+                if temporal is None:
+                    proof = None
+                    gate = None
+                else:
+                    proof.update(temporal)
             if (gate is None and identity_hold_enabled is True
                     and source_provenance is not None
                     and len(observations) == 2):

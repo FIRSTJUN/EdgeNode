@@ -71,6 +71,8 @@ p.add_argument('--ray-authoritative-raw',action='store_true',
  help='D-only opt-in: keep exact front/rear raw CDR in verified ray evidence and omit only duplicate raw PointCloud2 rosbag topics')
 p.add_argument('--ray-evidence-format',choices=('match_bag','exact_files'),default='match_bag',
  help='D-only ray archive representation; exact_files removes live zstd work while the native_compact rosbag remains unchanged')
+p.add_argument('--minimal-evidence',action='store_true',
+ help='Development run: no source archives or full snapshots; keep only compact FSM, safety, control and tracking state')
 p.add_argument('--expect-follow',action='store_true',help='Require NORMAL moving follow for the requested duration; do not count it as a completed overtake')
 p.add_argument('--normal-resume-seconds',type=float,default=3.,help='Continuous post-return NORMAL driving required for D qualification')
 p.add_argument('--normal-speed-floor-kmh',type=float,default=18.,help='Post-return measured and commanded speed floor in the straight D20 trial')
@@ -102,6 +104,24 @@ if a.ray_evidence_format!='match_bag' and not a.ray_authoritative_raw:
  p.error('--ray-evidence-format exact_files is only valid with --ray-authoritative-raw')
 a.output.mkdir(exist_ok=False)
 writer=JsonlWriter(a.output)
+def compact_sample(row):
+ values=row.get('values',{})
+ topics=('/ego_vehicle_status','/ctrl_cmd','/planning/target_speed',
+         '/planning/fsm_state','/planning/drive_status','/planning/map_match_status',
+         '/planning/s4_sensor_state','/planning/avoidance_debug',
+         '/dynamic_tracking/tracks','/control/path_error','/collision_data','pose')
+ compact_values={key:values[key] for key in topics if key in values}
+ tracks=compact_values.get('/dynamic_tracking/tracks')
+ if isinstance(tracks,dict):
+  compact_values['/dynamic_tracking/tracks']={key:tracks[key] for key in
+      ('schema_version','mode','tracker_session_id','ready','reason','source_stamp_ns',
+       'published_ns','source_age_s','tracks') if key in tracks}
+ compact={'t':row.get('t'),'values':compact_values}
+ if 'observer_inbox_refresh' in row:
+  compact['observer_inbox_refresh']=row['observer_inbox_refresh']
+ if 'actor_truth_audit_only' in row:
+  compact['actor_truth_audit_only']=row['actor_truth_audit_only']
+ return compact
 def trial_route(planner,saved):
  if a.alternate_goal_node:
   route=planner.plan_route(a.link,[a.alternate_goal_node])
@@ -222,8 +242,9 @@ class Recorder(Monitor):
   self.planned_follow_stop=dict(crawl_target_kmh=1.,trace=trace)
   while time.monotonic()-started<15.:
    self.spin(.05);v=self.values;debug=v.get('/planning/avoidance_debug',{})
-   row=self.record(trial_started);row['supervision_phase']='PLANNED_DECELERATION';rows.append(row)
-   writer.emit('samples',row)
+   row=self.record(trial_started);row['supervision_phase']='PLANNED_DECELERATION'
+   rows.append(compact_sample(row) if a.minimal_evidence else row)
+   if not a.minimal_evidence:writer.emit('samples',row)
    if (not self.fresh() or v.get('/collision_data') or
        not v.get('/planning/s4_sensor_state',{}).get('ready') or
        v.get('/planning/fsm_state')!='NORMAL_DRIVE' or debug.get('blocked')):
@@ -395,32 +416,34 @@ try:
  names+=['avoidance_native_reference_rollout','avoidance_observed_union_memory','avoidance_native_obstacle_geometry']
  names+=['traffic_tracking_diagnostics_enabled']
  summary['s4_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(n.getter,GetParameters.Request(names=names)).values)))
- summary['code_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
- summary['working_diff_sha256']=hashlib.sha256(subprocess.check_output(['git','diff'])).hexdigest()
- changed=subprocess.check_output(['git','diff','--name-only'],text=True).splitlines()
- changed+=subprocess.check_output(['git','ls-files','--others','--exclude-standard'],text=True).splitlines()
- summary['working_files_sha256']={name:hashlib.sha256(Path(name).read_bytes()).hexdigest()
-                                for name in changed if Path(name).is_file()}
- with tarfile.open(a.output/'source-snapshot.tar.gz','w:gz') as archive:
-  for name in summary['working_files_sha256']:archive.add(name,arcname=name)
- import edgenode_planning
- from edgenode_planning.planning_provenance import implementation_files as planning_implementation_files
- runtime_source=Path(edgenode_planning.__file__).parent
- summary['runtime_planning_files_sha256']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in planning_implementation_files()}
- with tarfile.open(a.output/'runtime-planning-source.tar.gz','w:gz') as archive:
-  for f in planning_implementation_files():archive.add(f,arcname='edgenode_planning/'+f.name)
+ summary['evidence_profile']='MINIMAL_DEVELOPMENT' if a.minimal_evidence else 'FULL_VALIDATION'
+ if not a.minimal_evidence:
+  summary['code_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+  summary['working_diff_sha256']=hashlib.sha256(subprocess.check_output(['git','diff'])).hexdigest()
+  changed=subprocess.check_output(['git','diff','--name-only'],text=True).splitlines()
+  changed+=subprocess.check_output(['git','ls-files','--others','--exclude-standard'],text=True).splitlines()
+  summary['working_files_sha256']={name:hashlib.sha256(Path(name).read_bytes()).hexdigest()
+                                  for name in changed if Path(name).is_file()}
+  with tarfile.open(a.output/'source-snapshot.tar.gz','w:gz') as archive:
+   for name in summary['working_files_sha256']:archive.add(name,arcname=name)
+  import edgenode_planning
+  from edgenode_planning.planning_provenance import implementation_files as planning_implementation_files
+  summary['runtime_planning_files_sha256']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in planning_implementation_files()}
+  with tarfile.open(a.output/'runtime-planning-source.tar.gz','w:gz') as archive:
+   for f in planning_implementation_files():archive.add(f,arcname='edgenode_planning/'+f.name)
  import edgenode_perception
  perception_source=Path(edgenode_perception.__file__).parent
  from edgenode_perception.provenance import implementation_files,implementation_manifest
  perception_files=implementation_manifest()
- summary['runtime_perception_files_sha256']=perception_files
+ if not a.minimal_evidence:summary['runtime_perception_files_sha256']=perception_files
  summary['expected_perception_implementation_sha256']=hashlib.sha256(json.dumps(perception_files,sort_keys=True).encode()).hexdigest()
  actual_perception=n.values.get('/perception/lidar_diagnostics',{}).get('implementation_sha256')
  summary['runtime_perception_implementation_sha256']=actual_perception
  if actual_perception!=summary['expected_perception_implementation_sha256']:
   raise RuntimeError('runtime Perception source fingerprint differs; reload the single stopped producer and Planning session')
- with tarfile.open(a.output/'runtime-perception-source.tar.gz','w:gz') as archive:
-  for f in implementation_files():archive.add(f,arcname='edgenode_perception/'+f.name)
+ if not a.minimal_evidence:
+  with tarfile.open(a.output/'runtime-perception-source.tar.gz','w:gz') as archive:
+   for f in implementation_files():archive.add(f,arcname='edgenode_perception/'+f.name)
  summary['original_parameters']=original;summary['original_mission']=mission
  inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True));summary['actors_before']=inventory
  ego=call('actor.Actor','GetActorState',dict(id={'value':'Ego'},object_type='OBJECT_TYPE_VEHICLE'))
@@ -743,7 +766,8 @@ try:
     summary['occlusion']=dict(actor=occluder,spawn_t_s=row['t'],reply=reply)
    if occluder is not None and time.monotonic()-occlusion_started>=a.occlusion_duration_s:
     summary['occlusion']['destroy']=call('actor.Actor','DestroyActor',occluder);summary['occlusion']['destroy_t_s']=row['t'];spawned_actors.remove(occluder);occluder=None
-   writer.emit('samples',row)
+   if a.minimal_evidence:rows[-1]=compact_sample(row)
+   else:writer.emit('samples',row)
    position=truth['transform']['location'];tracks=v.get('/dynamic_tracking/tracks',{}).get('tracks',[])
    near=[t for t in tracks if math.hypot(t['center_xy'][0]-position['x'],t['center_xy'][1]-position['y'])<5.]
    moving_match_sources.update((t['id'],t['observed_ns']) for t in near if t['motion']==('STATIC' if a.stationary_npc else 'MOVING') and t['age_s']<=.6)
@@ -928,6 +952,7 @@ finally:
    summary['authoritative_raw_closed_audit_error']=repr(error);summary['success']=False
  try:writer.close()
  except Exception as error:summary['recorder_error']=str(error);summary['success']=False
+ if a.minimal_evidence:rows[:]=[compact_sample(row) for row in rows]
  summary['observer_inbox_refresh_events']=[dict(t_s=row['t'],**row['observer_inbox_refresh']) for row in rows if 'observer_inbox_refresh' in row]
  summary['sample_seal']=finalize_samples(a.output,rows)
  (a.output/'summary.json').write_text(json.dumps(summary,indent=2))

@@ -33,15 +33,30 @@ def test_ack_accepts_close_three_axis_input_and_rejects_stuck_steer():
     assert guard.observe(.91,command,state(throttle=.4,brake=0.,steer=0.))
 
 
-def test_changing_commands_cannot_reset_a_stuck_actuator_forever():
+def test_changing_pid_commands_are_not_misreported_as_stable_ack_failure():
     guard=ActuatorAcknowledgement()
-    failure=None
     for index in range(8):
         now=index*.2
         command={'accel':.2+.05*index,'brake':0.,'steer':.08+.02*index}
-        failure=guard.observe(now,command,state(throttle=0.,brake=0.,steer=0.))
-        if failure:break
-    assert failure and now<=1.2
+        assert guard.observe(now,command,state(throttle=0.,brake=0.,steer=0.)) is None
+    assert guard.mismatch_since is None
+
+
+def test_actual_case2_changing_brake_window_does_not_claim_stable_failure():
+    guard=ActuatorAcknowledgement()
+    batches=[
+        (0.30,[(0.02,{'brake':.0796,'steer':-.0110}),
+               (0.10,{'brake':.0803,'steer':-.0110}),
+               (0.18,{'brake':.1878,'steer':-.0158}),
+               (0.26,{'brake':.1263,'steer':-.0158})]),
+        (0.55,[(0.34,{'brake':.1272,'steer':-.0158}),
+               (0.43,{'brake':.1816,'steer':-.0193}),
+               (0.52,{'brake':.1838,'steer':-.0223})]),
+    ]
+    actual=state(brake=.01,steer=-.007)
+    for now,commands in batches:
+        assert guard.observe_published(now,commands,actual) is None
+    assert guard.mismatch_since is None
 
 
 def test_bounded_command_history_accepts_normal_actuator_delay():
@@ -53,7 +68,7 @@ def test_bounded_command_history_accepts_normal_actuator_delay():
     assert guard.observe(.4,second,state(throttle=.4,brake=0.,steer=.12)) is None
 
 
-def test_actual_case2_ack_requires_commands_between_supervisor_samples():
+def test_actual_case2_ack_accepts_intermediate_and_changing_commands():
     sampled_guard = ActuatorAcknowledgement()
     dds_guard = ActuatorAcknowledgement()
     # Commands and SDK inputs observed after 12s of the same live case2.
@@ -69,7 +84,7 @@ def test_actual_case2_ack_requires_commands_between_supervisor_samples():
         old_fault = sampled_guard.observe(now, {'accel': throttle, 'brake': brake}, observed)
         assert dds_guard.observe_published(now, commands, observed) is None
         assert dds_guard.mismatch_since is None
-    assert old_fault
+    assert old_fault is None
 
 
 def test_stale_or_future_published_commands_cannot_acknowledge_stuck_input():

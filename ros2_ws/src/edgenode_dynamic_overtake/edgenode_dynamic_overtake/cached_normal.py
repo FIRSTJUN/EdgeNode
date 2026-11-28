@@ -3,8 +3,35 @@ from functools import lru_cache
 from types import FunctionType
 from shapely.geometry import Polygon,LineString
 from edgenode_normal_experiment.normal_safety import NormalSafetyPlanner
-from edgenode_planning.avoidance_geometry import swept_body
+from edgenode_planning.avoidance_geometry import (
+    obstacle_polygons as _obstacle_polygons,
+    swept_body,
+)
 from .geometry_ops import inflate
+
+
+class PreparedObstacleGroups:
+    """Carry convex hulls already validated in this Planning transaction.
+
+    ``DynamicPlanner`` needs the same exact hull tuple for its measured-body,
+    retained-NORMAL and future-static checks.  NORMAL still owns every later
+    memory, body, path and visibility predicate; this wrapper only prevents a
+    second conversion of the unchanged raw groups in the same serial callback.
+    """
+    __slots__ = ('polygons',)
+
+    def __init__(self, polygons):
+        self.polygons = polygons
+
+
+def prepared_obstacle_groups(polygons):
+    return PreparedObstacleGroups(polygons)
+
+
+def obstacle_polygons(groups):
+    if isinstance(groups, PreparedObstacleGroups):
+        return groups.polygons
+    return _obstacle_polygons(groups)
 
 class BufferedPolygon(Polygon):
     def __init__(self,points):
@@ -29,7 +56,9 @@ def line(points):return cached_line(tuple(tuple(float(v) for v in p) for p in po
 @lru_cache(maxsize=8192)
 def cached_swept(body,first,second):return swept_body(body,first,second)
 def swept(body,first,second):return cached_swept(body,tuple(first),tuple(second))
-_namespace=dict(NormalSafetyPlanner.plan.__globals__,Polygon=polygon,LineString=line,swept_body=swept,inflate=inflate)
+_namespace=dict(NormalSafetyPlanner.plan.__globals__,Polygon=polygon,
+    LineString=line,swept_body=swept,inflate=inflate,
+    obstacle_polygons=obstacle_polygons)
 _plan=FunctionType(NormalSafetyPlanner.plan.__code__,_namespace,'plan',NormalSafetyPlanner.plan.__defaults__,NormalSafetyPlanner.plan.__closure__)
 _plan.__kwdefaults__=NormalSafetyPlanner.plan.__kwdefaults__
 class CachedNormalSafetyPlanner(NormalSafetyPlanner):

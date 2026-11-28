@@ -56,7 +56,7 @@ def _identity_rows(rows):
     """Return every row which claims or names this identity ambiguity."""
     return [(index, row) for index, row in enumerate(rows)
             if (row.get('kind') in _IDENTITY_KINDS
-                or 'identity_ambiguous_stop_required' in row)]
+                or row.get('identity_ambiguous_stop_required') is True)]
 
 
 def _sha256(value):

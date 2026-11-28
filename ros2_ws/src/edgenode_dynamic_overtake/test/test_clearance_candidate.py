@@ -18,6 +18,33 @@ def test_additional_candidate_reserves_more_transition_length_and_preserves_nati
     assert extended.original==original.original and extended.ids==original.ids
 
 
+def test_transition_reserves_full_lateral_distance_ratio_for_body_heading():
+    original=pair();shifted=clearance_pair(original,.5)
+    assert transition_length(shifted,(5.,0.,0.),20.) == pytest.approx(
+        transition_length(original,(5.,0.,0.),20.)*4./3.5)
+
+
+def test_parallel_reservation_uses_current_age_without_relaxing_threshold_or_bound():
+    import numpy as np
+    from edgenode_planning.vehicle_geometry import sonata_geometry
+    track=dict(center_xy=(35.,0.),velocity_xy_mps=(2.4,0.),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        heading_rad=0.,road_motion_conditioned=True,
+        covariance=np.diag([.01,.01,.005,.005]).tolist())
+    shifted=clearance_pair(pair(),.5)
+    fresh=parallel_clearance(shifted,track,sonata_geometry(),.1)
+    bound=parallel_clearance(shifted,track,sonata_geometry())
+    assert fresh['minimum_gap_m']>bound['minimum_gap_m']
+    assert fresh['required_gap_m']==bound['required_gap_m']==.7
+    assert fresh['selection_required_gap_m']==bound['selection_required_gap_m']==.85
+    assert fresh['repeated_view_evolution_reserve_m']==.15
+    assert fresh['selection_ready'] == (fresh['minimum_gap_m']>=.85)
+    assert fresh['live_collision_and_tracking_margin_m']==.4
+    assert fresh['source_age_s']==.1 and fresh['source_age_bound_s']==.6
+    with pytest.raises(ValueError):parallel_clearance(
+        shifted,track,sonata_geometry(),.600001)
+
+
 def test_candidate_bound_is_finite_and_does_not_accept_larger_or_invalid_offsets():
     for value in (-.01,.600001,float('nan'),float('inf')):
         with pytest.raises(ValueError):clearance_pair(pair(),value)

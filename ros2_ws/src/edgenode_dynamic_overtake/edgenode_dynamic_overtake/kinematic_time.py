@@ -12,6 +12,11 @@ BASIS='ROS_EGO_POSITION_REPORTED_SPEED_INTEGRAL_V1'
 INDEPENDENT_INCREMENTS='INDEPENDENT_SOURCE_INCREMENT_SCATTER_V1'
 SHARED_ENDPOINTS='SHARED_POSITION_ENDPOINT_LAG1_WITH_FORECAST_FLOOR_V1'
 LONG_WINDOW='FIXED_1_8S_PRECISION_WITH_ORIGINAL_0_9S_FORECAST_ENVELOPE_V1'
+RECOVERY_VALIDATION_SOURCE_COUNT=3
+RECOVERY_VALIDATION_MAX_AGE_NS=600_000_000
+LOW_SPEED_CONTINUATION='BOUNDED_LOW_SPEED_LAST_VALID_RATE_V1'
+LOW_SPEED_CONTINUATION_MAX_AGE_NS=3_000_000_000
+LOW_SPEED_CONTINUATION_MAX_SPEED_MPS=1.7
 
 
 class KinematicTimeHistory:
@@ -21,6 +26,7 @@ class KinematicTimeHistory:
         self.uncertainty_model=uncertainty_model
         self.rows=deque(maxlen=500)
         self.max_gap_ns=round(max_gap_s*1e9)
+        self._last_native_estimate=None
 
     def add(self,stamp,position,reported_speed_mps):
         if (type(stamp) is not int or stamp<=0 or len(position) not in (2,3) or
@@ -32,7 +38,7 @@ class KinematicTimeHistory:
         if self.rows:
             dt=(stamp-self.rows[-1][0])/1e9
             if math.dist(position,self.rows[-1][1])>5.+80.*dt:
-                self.rows.clear();relocated=True
+                self.rows.clear();self._last_native_estimate=None;relocated=True
         self.rows.append((stamp,tuple(position),reported_speed_mps))
         return relocated
 
@@ -158,6 +164,112 @@ class KinematicTimeHistory:
                     value['reported_speed_source_integral_m']>=.3 and value['rate_std']<=.15):
                 return value
         return None
+
+    @staticmethod
+    def _recovery_validation_row(value,source):
+        if (not isinstance(value,dict) or value.get('basis')!=BASIS or
+                value.get('uncertainty_model')!=LONG_WINDOW or
+                value.get('last_source_ns')!=source or
+                value.get('source_timestamps_unchanged') is not True):
+            return None
+        rate=value.get('rate');std=value.get('rate_std')
+        if (type(rate)not in (int,float) or type(std)not in (int,float) or
+                not math.isfinite(rate) or not math.isfinite(std) or
+                not .2<=rate<=2. or not 0.<=std<=.15):
+            return None
+        return dict(source_ns=source,basis=BASIS,
+                    uncertainty_model=LONG_WINDOW,rate=rate,rate_std=std)
+
+    def estimate_with_recovery_sources(self,last):
+        """Attach three recent exact-source validations without changing time.
+
+        The ordinary current estimate remains the sole motion-time evidence.
+        This proof only records that the fixed LONG_WINDOW estimator also
+        accepted the three most recent exact original Ego sources.  It never
+        searches past a failing recent source and never rewrites a timestamp.
+        """
+        current=self.estimate(last)
+        if self.uncertainty_model!=LONG_WINDOW:
+            return current
+        if current is None:
+            return self._low_speed_continuation(last)
+        # Only an independently measured fixed-window estimate may replace
+        # the continuation anchor.  Retrospective recovery-source estimates
+        # below remain pure and cannot move this watermark backwards.
+        anchor=dict(current)
+        anchor.pop('recovery_validation_sources',None)
+        anchor.pop('low_speed_continuation',None)
+        anchor.pop('continuation_anchor_evidence',None)
+        self._last_native_estimate=(last,anchor)
+        if self._recovery_validation_row(current,last) is None:
+            return current
+        sources=[source for source,_,_ in self.rows if source<=last]
+        sources=sources[-RECOVERY_VALIDATION_SOURCE_COUNT:]
+        if (len(sources)!=RECOVERY_VALIDATION_SOURCE_COUNT or
+                any(b<=a for a,b in zip(sources,sources[1:])) or
+                any(not 0<=last-source<=RECOVERY_VALIDATION_MAX_AGE_NS
+                    for source in sources)):
+            return current
+        proof=[]
+        for source in sources:
+            value=current if source==last else self.estimate(source)
+            row=self._recovery_validation_row(value,source)
+            if row is None:return current
+            proof.append(row)
+        return dict(current,recovery_validation_sources=tuple(proof))
+
+    def _low_speed_continuation(self,last):
+        """Carry one measured clock rate only through a bounded low-speed gap.
+
+        Ego motion below the estimator's 0.5 m/s observability floor cannot
+        measure a new rate.  This does not invent a measurement: it retains
+        the last native fixed-window estimate, raises present precision to the
+        unchanged 0.15 limit, expands future timing uncertainty, and expires
+        after three seconds.  It can never count as recovery evidence.
+        """
+        anchor=self._last_native_estimate
+        if anchor is None or type(last)is not int:return None
+        anchor_source,evidence=anchor;age_ns=last-anchor_source
+        if not 0<age_ns<=LOW_SPEED_CONTINUATION_MAX_AGE_NS:return None
+        sample=self.sample(last)
+        if sample is None:return None
+        position,speed,bracket=sample
+        if (not math.isfinite(speed) or
+                speed>LOW_SPEED_CONTINUATION_MAX_SPEED_MPS):return None
+        rate=evidence.get('rate');future=evidence.get('future_rate_std')
+        if (type(rate)not in (int,float) or not math.isfinite(rate) or
+                type(future)not in (int,float) or not math.isfinite(future)):
+            return None
+        age_s=age_ns/1e9
+        result=dict(evidence)
+        result.pop('recovery_validation_sources',None)
+        result.update(
+            last_source_ns=last,
+            last_source_bracket_ns=bracket,
+            reported_ego_speed_mps_at_source=speed,
+            rate_std=.15,
+            future_rate_std=max(future,.15),
+            phase_time_bound_s=(evidence['phase_time_bound_s']+
+                age_s*max(future,.15)/max(.2,rate)),
+            observed_rate_change_per_source_s=max(
+                evidence['observed_rate_change_per_source_s'],
+                max(future,.15)/max(age_s,.05)),
+            low_speed_continuation=dict(
+                basis=LOW_SPEED_CONTINUATION,
+                anchor_source_ns=anchor_source,
+                current_source_ns=last,
+                age_s=age_s,
+                maximum_age_s=LOW_SPEED_CONTINUATION_MAX_AGE_NS/1e9,
+                reported_speed_mps=speed,
+                maximum_reported_speed_mps=
+                    LOW_SPEED_CONTINUATION_MAX_SPEED_MPS,
+                current_source_bracket_ns=bracket,
+                native_measurement_reused=False,
+                rate_carried_without_reestimation=True,
+                present_rate_std_raised_to_original_limit=True,
+                original_source_timestamps_unchanged=True),
+            continuation_anchor_evidence=evidence)
+        return result
 
     def _longest_measurement(self,last,minimum,maximum):
         for first,_,_ in self.rows:

@@ -54,6 +54,28 @@ def test_normal_ros_brake_ack_needs_both_actual_and_ros_stable_stop():
     assert result['elapsed_s'] >= .5
 
 
+def test_quiet_fsm_does_not_hide_fresh_ros_and_actual_stop():
+    clock = Clock(); monitor = Monitor(clock); monitor.stationary = True
+    monitor.values.update({
+        '/ego_vehicle_status': {'speed_kmh': 0.},
+        '/planning/target_speed': 0.,
+        '/ctrl_cmd': {'accel': 0., 'brake': .8, 'steer': 0.},
+    })
+    monitor.received = {topic: 0. for topic in
+        ('/ego_vehicle_status', '/planning/target_speed', '/ctrl_cmd')}
+    monitor.stopped = lambda: False  # stale, unrelated FSM topic
+    original_spin = monitor.spin
+    def spin(duration):
+        original_spin(duration)
+        for topic in monitor.received: monitor.received[topic] = clock()
+    monitor.spin = spin
+    def call(service, method, data):
+        assert method == 'GetActorState'
+        return state(.8, 0., 0.)
+    result = stop_with_actual_ack(monitor, {}, call, clock=clock)
+    assert result['success'] and result['ros_stop_confirmed']
+
+
 def test_successful_rpc_without_actual_brake_is_never_stop_success():
     clock = Clock(); monitor = Monitor(clock); monitor.stationary = True
     def call(service, method, data):

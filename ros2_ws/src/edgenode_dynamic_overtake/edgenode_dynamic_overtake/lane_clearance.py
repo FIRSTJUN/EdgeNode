@@ -18,14 +18,31 @@ def clearance_pair(pair,offset_m,*,maximum_offset_m=.6):
     shifted.clearance_offset_m=offset_m;shifted.native_adjacent=pair.adjacent
     return shifted
 
-def parallel_clearance(pair,track,body):
+def parallel_clearance(pair,track,body,source_age_s=.6):
     # This is an extra geometry reservation, not motion permission. It keeps
-    # the unchanged 2 s / 2-sigma prediction and the full .6 s source-age bound.
-    age=.6;t=2.;future=tuple(a+(t+age)*v for a,v in zip(track['center_xy'],track['velocity_xy_mps']))
+    # the unchanged 2 s / 2-sigma prediction and the full .6 s source-age
+    # bound.  The owner supplies the measured current age and rechecks it on
+    # every admission; the conservative .6 s default remains for callers
+    # without a current source clock.
+    if (isinstance(source_age_s,bool) or not isinstance(source_age_s,(int,float))
+            or not math.isfinite(source_age_s) or not 0.<=source_age_s<=.6):
+        raise ValueError('D parallel clearance source age outside freshness bound')
+    age=float(source_age_s);t=2.;future=tuple(a+(t+age)*v for a,v in zip(track['center_xy'],track['velocity_xy_mps']))
     station=pair.adjacent_index.project(future);station=max(0.,min(pair.adjacent_index.lengths[-1],station))
     point,tangent=sample(pair.adjacent,station);pose=(*point[:2],math.atan2(tangent[1],tangent[0]))
     ego=Polygon(swept_body(body,pose,pose));other=Polygon(projected_piece(track,t,age,1.5))
     gap=ego.distance(other)
     # Additional reservation for the changing visible surface during passing.
-    # The live .25m collision floor + .15m tracking envelope remain mandatory.
-    return dict(proven=gap>=.7,minimum_gap_m=gap,required_gap_m=.7,live_collision_and_tracking_margin_m=.4,view_change_reserve_m=.3,source_age_bound_s=age,prediction_s=t,offset_m=getattr(pair,'clearance_offset_m',0.))
+    # The unchanged .7 m proof remains the hard geometry reservation and the
+    # live .25 m collision floor + .15 m tracking envelope remain mandatory.
+    # Candidate selection additionally keeps .15 m for repeated-view evolution
+    # observed while drawing alongside the vehicle; it never relaxes either
+    # existing threshold.
+    required=.7;selection_required=.85
+    return dict(proven=gap>=required,selection_ready=gap>=selection_required,
+        minimum_gap_m=gap,required_gap_m=required,
+        selection_required_gap_m=selection_required,
+        live_collision_and_tracking_margin_m=.4,view_change_reserve_m=.3,
+        repeated_view_evolution_reserve_m=.15,source_age_s=age,
+        source_age_bound_s=.6,prediction_s=t,
+        offset_m=getattr(pair,'clearance_offset_m',0.))
