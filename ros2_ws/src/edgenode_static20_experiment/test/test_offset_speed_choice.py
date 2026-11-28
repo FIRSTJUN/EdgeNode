@@ -29,6 +29,19 @@ def test_bounded_high_speed_failures_select_a_lower_complete_proof_without_relax
   assert p.requested_avoidance_kmh==20. and p.config.avoid_speed_kmh==10. and result['speed_cap_kmh']==10.
  finally:p.close()
 
+def test_phase_e_speed_cap_runs_one_complete_low_speed_proof(monkeypatch):
+ calls=[]
+ def solve(self,*args,**kwargs):
+  calls.append(self.config.avoid_speed_kmh);self.state='AVOID_ENTRY';return self._result(PATH)
+ monkeypatch.setattr(StaticObstaclePlanner,'_search_entry',solve);p=planner()
+ p.road_offset_proof_speed_cap_kmh=10.
+ try:
+  result=p._offset_speed_search(PATH,(0.,0.,0.),20.)
+  assert not result['blocked'] and calls==[10.]
+  assert p.requested_avoidance_kmh==20. and p.config.avoid_speed_kmh==10.
+  assert result['speed_cap_kmh']==10.
+ finally:p.close()
+
 def test_map_rejection_remains_a_hard_rejection_at_all_speeds(monkeypatch):
  calls=[]
  def solve(self,*args,**kwargs):calls.append(self.config.avoid_speed_kmh);return self._block('ROAD_AREA_UNPROVEN')

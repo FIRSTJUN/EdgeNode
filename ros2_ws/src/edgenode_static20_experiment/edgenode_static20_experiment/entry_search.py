@@ -6,6 +6,7 @@ import math
 import os
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 from edgenode_planning.lattice_path import heading_error
 from edgenode_planning.lane_geometry import PolylineIndex,sample,curvature_at,arc
@@ -21,6 +22,50 @@ def matched_approach_prefix(guide,pose,curvature,station,advance):
     and turn instead; every ordinary curvature/body/PP gate still applies.
     """
     return transition(pose[:2],pose[2],curvature,guide,station+advance,advance)
+
+
+ENTRY_RESULT_FIELDS=('config','candidates','_entry_context','left_lane','right_lane',
+    'candidate_lane_batches','selected','pair','_road_area','_original',
+    '_entry_wait_path','_entry_wait_origin','_entry_wait_retry','_strategy',
+    '_maneuver_selection','state')
+
+
+def compact_entry_snapshot(snapshot):
+    """Return only fields adopted by the owner after isolated B search.
+
+    The full planner contains the MGeo network and global verified corridor.
+    Returning that immutable map through ``ProcessPoolExecutor`` stalls the
+    Python callback thread while its result is unpickled.  The owner already
+    has the exact corridor; transmit an identity token and bind that object
+    only after the result reaches the owner process.
+    """
+    values={name:getattr(snapshot,name) for name in ENTRY_RESULT_FIELDS}
+    network_corridor=getattr(getattr(snapshot,'network',None),'road_corridor',None)
+    road_area=values['_road_area'];pair=values['pair']
+    road_from_owner=network_corridor is not None and road_area is network_corridor
+    pair_from_owner=(network_corridor is not None and pair is not None and
+        getattr(pair,'road_area',None) is network_corridor)
+    if road_from_owner:values['_road_area']=None
+    if pair_from_owner:
+        pair=copy(pair);pair.road_area=None;values['pair']=pair
+    values.update(_road_area_from_owner_network=road_from_owner,
+        _pair_road_area_from_owner_network=pair_from_owner,
+        _owner_road_area_source=(getattr(network_corridor,'source',None)
+            if road_from_owner or pair_from_owner else None))
+    return SimpleNamespace(**values)
+
+
+def bind_owner_road_area(snapshot,planner):
+    if not (snapshot._road_area_from_owner_network or
+            snapshot._pair_road_area_from_owner_network):
+        return snapshot
+    corridor=getattr(getattr(planner,'network',None),'road_corridor',None)
+    if (corridor is None or
+            getattr(corridor,'source',None)!=snapshot._owner_road_area_source):
+        raise ValueError('entry worker road-area identity changed')
+    if snapshot._road_area_from_owner_network:snapshot._road_area=corridor
+    if snapshot._pair_road_area_from_owner_network:snapshot.pair.road_area=corridor
+    return snapshot
 
 
 class EntrySearch:
@@ -77,7 +122,8 @@ class EntrySearch:
             snapshot._search_deadline_sec=None
             if capture_prefix is not None:
                 capture_prefix.with_suffix('.result.pickle').write_bytes(pickle.dumps(snapshot))
-        return result,snapshot,snapshot.generated_transition_count-generated,(time.perf_counter()-started)*1000.
+        prepared=compact_entry_snapshot(snapshot)
+        return result,prepared,snapshot.generated_transition_count-generated,(time.perf_counter()-started)*1000.
 
     def __call__(self, planner, reference, pose, speed, curvature, current, route, route_index, distance, body_cache):
         context=(id(planner),id(planner._global_path),planner.config,tuple(route))
@@ -281,6 +327,7 @@ class EntrySearch:
         self._future=self._context=self._pose=None
         self._prefix=()
         result,snapshot,generated,self.elapsed_ms=future.result()
+        snapshot=bind_owner_road_area(snapshot,planner)
         speed_config_before=planner.config
         if not result['blocked']:
             if replace(snapshot.config,avoid_speed_kmh=planner.config.avoid_speed_kmh)!=planner.config:

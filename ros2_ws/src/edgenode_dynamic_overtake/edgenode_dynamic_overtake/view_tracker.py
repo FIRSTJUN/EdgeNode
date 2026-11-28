@@ -94,7 +94,7 @@ class ViewConsistentTracker(TrafficTracker):
                     if nearest is not None:
                         owner=nearest.identifier;hypothesis=self.stationary.get(owner)
                         if hypothesis is not None:
-                            if hypothesis.consistent(raw,ego):
+                            if hypothesis.consistent(raw,ego,fitted):
                                 fitted=Observation(tuple(hypothesis.center),raw.footprints,raw.center_xy,hypothesis.length,hypothesis.width)
                                 model.update(stationary_hypothesis=True,stationary_anchor_xy=hypothesis.center.tolist(),fitted_center_xy=fitted.center_xy)
                             else:
@@ -127,7 +127,7 @@ class ViewConsistentTracker(TrafficTracker):
                             continue
                         hypothesis=self.stationary.get(owner)
                         if hypothesis is not None:
-                            if hypothesis.consistent(combined,ego):joint=Observation(tuple(hypothesis.center),joint.footprints,joint.surface_center_xy,hypothesis.length,hypothesis.width)
+                            if hypothesis.consistent(combined,ego,joint):joint=Observation(tuple(hypothesis.center),joint.footprints,joint.surface_center_xy,hypothesis.length,hypothesis.width)
                             else:self.stationary.pop(owner,None)
                         observations[merge]=joint
                         if component_sidecars is not None:

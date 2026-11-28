@@ -553,12 +553,22 @@ class StaticObstaclePlanner:
                 self.body.wheelbase_m+self.body.front_overhang_m)+2*self.config.tracking_limit_m)
         return 2*velocity*self.config.rollout_seconds+lookahead+2*self.config.tracking_limit_m
 
+    def _actual_curvature_admissible(self, actual_curvature):
+        """Accept the measured initial turn only inside the configured limit.
+
+        Phase-specific planners may admit a narrowly bounded actuator/readback
+        tolerance here. The rollout still starts from the unmodified measured
+        curvature and applies all lateral-acceleration, steering-rate and body
+        collision gates below.
+        """
+        return abs(actual_curvature)<=self.config.curvature_limit
+
     def _rollout(self, points, pose, speed, actual_curvature, obstacles, duration_s=None):
         self._check_phase='PP_ROLLOUT'
         velocity=max(speed,self.config.avoid_speed_kmh)/3.6
         lookahead=calculate_lookahead_distance(velocity*3.6,self.config.lookahead_min_m,
             self.config.lookahead_max_m,self.config.lookahead_preview_time_sec)
-        if abs(actual_curvature)>self.config.curvature_limit:
+        if not self._actual_curvature_admissible(actual_curvature):
             return 'ACTUAL_CURVATURE'
         from .local_path_planner import LocalPathPlanner
         fixed_points=LocalPathPlanner().prepare(points)
@@ -657,6 +667,18 @@ class StaticObstaclePlanner:
         # Bound work independently of a pathological parameter value.
         count=min(16,math.ceil((high-low)/step)+1)
         return tuple(sorted(set(base)|{low+i*step for i in range(count)}))
+
+    def _road_entry_lengths(self):
+        """Return the finite road-offset entry family for this phase.
+
+        Completed A/B/C/D planners keep the zero default. Phase E may require
+        a longer bus-passing transition for repeatability; no geometric or
+        controller rejection is relaxed.
+        """
+        lengths=tuple(dict.fromkeys(self.config.transition_lengths_m+
+            self._entry_lengths()))
+        minimum=float(getattr(self,'minimum_road_offset_transition_m',0.))
+        return tuple(length for length in lengths if length+1e-9>=minimum)
 
     def _detection_entry_distance(self, pose, current, route, route_index):
         """Schedule detection from map geometry; never authorize a trajectory.
@@ -846,7 +868,9 @@ class StaticObstaclePlanner:
         This is an ordering probe only. Every accepted transition still gets
         the full swept road, marking, obstacle and controller checks.
         """
-        budget=max(0.,front-prepared_s-min(self._entry_lengths())-
+        road_lengths=self._road_entry_lengths()
+        if not road_lengths:return ()
+        budget=max(0.,front-prepared_s-min(road_lengths)-
                    self.body.wheelbase_m-self.body.front_overhang_m-self.config.obstacle_margin_m)
         values=sorted(set(self.config.entry_start_offsets_m)|
                       {2.*i for i in range(math.floor(min(budget,40.)/2)+1)})
@@ -865,11 +889,15 @@ class StaticObstaclePlanner:
             reason=self._map_sweep_reason(a,b,self._body_geometry(a,b),getattr(self.network,'boundaries',None))
             ranked.append((bool(reason),offset))
         # Prefer staying on the reference until the last supported onset.
-        # This only orders already enumerated proposals; full entry, passage,
+        # Phase E may instead test the earliest finite onset first so a long,
+        # low-curvature transition is proved before a bus consumes the later
+        # crossing space. This changes ordering only: full entry, passage,
         # return, body and PP proofs still decide admission. Legacy ordering
-        # remains unchanged outside the complete-maneuver search.
+        # remains the default for every A/B/C/D planner.
+        early=bool(getattr(self,'early_road_offset_entry',False))
         return tuple(value for _,value in sorted(ranked,key=lambda row:
-            (row[0],-row[1] if getattr(self,'complete_offset_search',False) else row[1])))
+            (row[0],row[1] if early or not getattr(self,'complete_offset_search',False)
+             else -row[1])))
 
     def _generate_entry(self, pair, pose, speed, actual_curvature, front, body_cache=None):
         """Search both transition length and entry position, without refitting
@@ -1003,7 +1031,7 @@ class StaticObstaclePlanner:
                         if not candidates[-1].rejection:break
                     if any(not c.rejection for c in candidates):break
             elif self.config.continuous_lane_follow and getattr(pair,'mode','lane')=='road_offset':
-                lengths=tuple(dict.fromkeys(self.config.transition_lengths_m+self._entry_lengths()))
+                lengths=self._road_entry_lengths()
                 for offset in self._road_entry_offsets(pair,prepared_s,front):
                     for length in lengths:
                         generate(length,offset)

@@ -38,13 +38,286 @@ TIME_HOLD_REACQUISITION_SPEED_KMH=5.0
 TIME_HOLD_STATIONARY_LIMIT_KMH=.15
 TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH=4.5
 
+def stationary_fragment_partition(tracks,*,phase_e_fragment_bridge=False):
+    """Separate unknown traffic from one stable static vehicle's fragments.
+
+    Long vehicles can expose more than one disjoint face.  The tracker keeps
+    the stable body and may also emit a short-lived, unusable UNKNOWN component
+    at the far face.  Near the vehicle, one of two mature components can also
+    lose its usable flag for one frame while the other component stays STATIC.
+    Treat either component as part of the static obstacle only when its center
+    is inside the same-source, same-lane vehicle prior.  A mature component
+    must retain bounded stationary speed uncertainty and cannot be missed.
+    Raw obstacle polygons remain untouched for B's body/path collision checks.
+    """
+    stable=[]
+    for track in tracks:
+        sigma=track.get('motion_sigma_mps')
+        if (track.get('motion')=='STATIC' and track.get('usable') is True and
+                track.get('missed') is False and track.get('velocity_valid') is True and
+                track.get('stationary_partial_view_hypothesis') is True and
+                type(track.get('frames')) is int and track['frames']>=20 and
+                type(sigma) in (int,float) and math.isfinite(sigma) and sigma<=.3):
+            stable.append(track)
+    recent_missed_static=[]
+    if phase_e_fragment_bridge is True:
+        for track in tracks:
+            sigma=track.get('motion_sigma_mps');age=track.get('age_s')
+            speed=track.get('speed_mps')
+            if (track.get('motion')=='STATIC' and track.get('usable') is True and
+                    track.get('missed') is True and track.get('velocity_valid') is True and
+                    track.get('stationary_partial_view_hypothesis') is True and
+                    track.get('stationary_support_tolerance_m')==.6 and
+                    type(track.get('frames')) is int and track['frames']>=20 and
+                    type(age) in (int,float) and math.isfinite(age) and 0.<=age<=.6 and
+                    type(speed) in (int,float) and math.isfinite(speed) and 0.<=speed<=.3 and
+                    type(sigma) in (int,float) and math.isfinite(sigma) and sigma<=.3):
+                recent_missed_static.append(track)
+    owner_candidates=stable+recent_missed_static
+    recent_owner_ids={track.get('id') for track in recent_missed_static}
+    shadowed=[];unresolved=[];stationary_hypothesis_ids=[]
+    for track in tracks:
+        if track.get('motion')!='UNKNOWN':continue
+        center=track.get('center_xy');source=track.get('observed_ns')
+        lane=(track.get('lane') or {}).get('link_id')
+        frames=track.get('frames');age=track.get('age_s');speed=track.get('speed_mps')
+        sigma=track.get('motion_sigma_mps')
+        anchored_static=(track.get('stationary_partial_view_hypothesis') is True and
+            track.get('stationary_support_tolerance_m')==.6 and
+            track.get('usable') is False and track.get('missed') is False and
+            track.get('velocity_valid') is False and
+            type(frames) is int and frames>=20 and
+            type(age) in (int,float) and math.isfinite(age) and 0.<=age<=.6 and
+            type(speed) in (int,float) and math.isfinite(speed) and speed<=.3 and
+            type(sigma) in (int,float) and math.isfinite(sigma) and sigma<=.3 and
+            isinstance(center,(list,tuple)) and len(center)==2 and
+            all(type(x) in (int,float) and math.isfinite(x) for x in center) and
+            type(source) is int)
+        if anchored_static:
+            stationary_hypothesis_ids.append(track.get('id'))
+            shadowed.append(dict(id=track.get('id'),owner_id=track.get('id'),
+                source_ns=source,lane=lane))
+            continue
+        fresh_fragment=type(frames) is int and 1<=frames<=8
+        speed_valid=type(speed) in (int,float) and math.isfinite(speed)
+        surface_reacquisition=(type(frames) is int and
+            1<=frames<=(8 if phase_e_fragment_bridge is True else 3) and
+            track.get('velocity_valid') is False and speed_valid and speed<=3.)
+        mature_static_component=(type(frames) is int and frames>=20 and
+            track.get('missed') is False and
+            type(sigma) in (int,float) and math.isfinite(sigma) and sigma<=.3)
+        eligible=(track.get('usable') is False and
+            (fresh_fragment or mature_static_component) and
+            type(age) in (int,float) and math.isfinite(age) and 0.<=age<=1.2 and
+            speed_valid and (speed<=.3 or surface_reacquisition) and
+            isinstance(center,(list,tuple)) and len(center)==2 and
+            all(type(x) in (int,float) and math.isfinite(x) for x in center) and
+            type(source) is int and (bool(lane) or track.get('missed') is True))
+        owner=None
+        if eligible:
+            for candidate in owner_candidates:
+                candidate_lane=(candidate.get('lane') or {}).get('link_id')
+                candidate_source=candidate.get('observed_ns')
+                if track.get('missed') is False:
+                    if candidate.get('id') in recent_owner_ids:
+                        if (not lane or candidate_lane!=lane or
+                                type(candidate_source) is not int or source<candidate_source or
+                                source-candidate_source>
+                                    STATIONARY_IDENTITY_GRACE_NS):continue
+                    elif candidate_lane!=lane or candidate_source!=source:continue
+                elif (type(candidate_source) is not int or
+                        source>candidate_source or
+                        candidate_source-source>1_200_000_000 or
+                        lane and candidate_lane!=lane):continue
+                origin=candidate.get('center_xy');heading=candidate.get('heading_rad')
+                length=candidate.get('vehicle_length_model_m');width=candidate.get('vehicle_width_model_m')
+                if (not isinstance(origin,(list,tuple)) or len(origin)!=2 or
+                        not all(type(x) in (int,float) and math.isfinite(x)
+                                for x in (*origin,heading,length,width)) or
+                        length<=0. or width<=0.):continue
+                dx=center[0]-origin[0];dy=center[1]-origin[1]
+                forward=abs(dx*math.cos(heading)+dy*math.sin(heading))
+                lateral=abs(-dx*math.sin(heading)+dy*math.cos(heading))
+                if forward<=length/2+.2 and lateral<=width/2+.2:
+                    owner=candidate;break
+        row=dict(id=track.get('id'),owner_id=owner.get('id') if owner else None,
+            source_ns=source,lane=lane or
+                ((owner.get('lane') or {}).get('link_id') if owner else None))
+        (shadowed if owner else unresolved).append(row)
+    return dict(stable_ids=[track.get('id') for track in stable],
+        recent_missed_static_owner_ids=sorted(recent_owner_ids),
+        stationary_hypothesis_ids=stationary_hypothesis_ids,
+        shadowed_unknown=shadowed,unresolved_unknown=unresolved,
+        raw_obstacle_geometry_preserved=True)
+
+
+def stationary_body_envelopes(tracks,admitted_ids):
+    """Build only bounded E static-body occupancy; never replace raw solids.
+
+    The tracker anchor and model dimensions come from the already active
+    partial-view hypothesis.  Its existing 0.6 m support tolerance is applied
+    to every side, so later visible faces cannot grow outside this envelope
+    without first invalidating the hypothesis.
+    """
+    admitted_ids=set(admitted_ids);result=[]
+    for track in tracks:
+        center=track.get('center_xy');heading=track.get('heading_rad')
+        length=track.get('vehicle_length_model_m');width=track.get('vehicle_width_model_m')
+        tolerance=track.get('stationary_support_tolerance_m')
+        frames=track.get('frames');age=track.get('age_s');speed=track.get('speed_mps')
+        numeric=(*center,heading,length,width,tolerance,age,speed) if (
+            isinstance(center,(list,tuple)) and len(center)==2) else ()
+        if (track.get('id') not in admitted_ids or
+                track.get('stationary_partial_view_hypothesis') is not True or
+                tolerance!=.6 or track.get('missed') is not False or
+                type(frames) is not int or frames<20 or len(numeric)!=8 or
+                not all(type(value) in (int,float) and math.isfinite(value)
+                    for value in numeric) or
+                length<=0. or width<=0. or not 0.<=age<=.6 or not 0.<=speed<=.3):
+            continue
+        polygon=rectangle(center,heading,length+2*tolerance,width+2*tolerance)
+        result.append(dict(id=track['id'],polygon=polygon,
+            model_length_m=length,model_width_m=width,
+            support_tolerance_m=tolerance))
+    return result
+
+
+STATIONARY_IDENTITY_GRACE_NS=600_000_000
+STATIONARY_PARTIAL_AXIS_E_GRACE_NS=800_000_000
+STATIONARY_PARTIAL_VIEW_JITTER_GRACE_NS=200_000_000
+STATIONARY_PARTIAL_VIEW_JITTER_SPEED_MPS=.35
+STATIONARY_PARTIAL_VIEW_JITTER_SIGMA_MPS=.15
+
+
+def stationary_identity_snapshot(track,tracker_session_id):
+    """Capture only the geometry needed for bounded static-ID continuity."""
+    identity=track.get('id');source=track.get('observed_ns')
+    center=track.get('center_xy');heading=track.get('heading_rad')
+    length=track.get('vehicle_length_model_m');width=track.get('vehicle_width_model_m')
+    frames=track.get('frames');lane=(track.get('lane') or {}).get('link_id')
+    if (type(identity) is not int or not isinstance(tracker_session_id,str) or
+            not tracker_session_id or type(source) is not int or
+            type(frames) is not int or frames<20 or
+            not isinstance(center,(list,tuple)) or len(center)!=2 or
+            not all(type(x) in (int,float) and math.isfinite(x)
+                    for x in (*center,heading,length,width)) or
+            length<=0. or width<=0.):
+        return None
+    return dict(id=identity,tracker_session_id=tracker_session_id,
+        last_static_source_ns=source,center_xy=tuple(center),heading_rad=heading,
+        vehicle_length_model_m=length,vehicle_width_model_m=width,
+        frames=frames,lane=lane)
+
+
+def stationary_identity_continuity(tracks,history,tracker_session_id,
+        *,phase_e_partial_view_bridge=False):
+    """Recognize a bounded UNKNOWN demotion of the exact mature static ID.
+
+    This does not remove obstacle geometry.  It only prevents a <=0.6 s
+    classification dropout from being treated as a new traffic participant
+    while the same tracker ID remains inside its last proven static body.
+    """
+    if not isinstance(history,dict) or not isinstance(tracker_session_id,str):
+        return []
+    output=[]
+    for track in tracks:
+        if track.get('motion')!='UNKNOWN':continue
+        previous=history.get(track.get('id'))
+        if not isinstance(previous,dict) or previous.get('tracker_session_id')!=tracker_session_id:
+            continue
+        source=track.get('observed_ns');frames=track.get('frames')
+        center=track.get('center_xy');heading=track.get('heading_rad')
+        length=track.get('vehicle_length_model_m');width=track.get('vehicle_width_model_m')
+        age=track.get('age_s');speed=track.get('speed_mps');sigma=track.get('motion_sigma_mps')
+        lane=(track.get('lane') or {}).get('link_id');old_lane=previous.get('lane')
+        delta=(source-previous['last_static_source_ns']
+            if type(source) is int and type(previous.get('last_static_source_ns')) is int
+            else None)
+        numeric=(*center,heading,length,width,age,speed) if (
+            isinstance(center,(list,tuple)) and len(center)==2) else ()
+        bounded_sigma=(type(sigma) in (int,float) and math.isfinite(sigma)
+            and 0.<=sigma<=.3)
+        partial_axis_sigma_gap=(
+            'motion_sigma_mps' in track and sigma is None and
+            track.get('stationary_partial_view_hypothesis') is True and
+            track.get('stationary_support_tolerance_m')==.6)
+        partial_view_centroid_jitter=(phase_e_partial_view_bridge is True and
+            track.get('stationary_partial_view_hypothesis') is True and
+            track.get('stationary_support_tolerance_m')==.6 and
+            type(delta) is int and 0<=delta<=STATIONARY_PARTIAL_VIEW_JITTER_GRACE_NS and
+            type(speed) in (int,float) and math.isfinite(speed) and
+            .3<speed<=STATIONARY_PARTIAL_VIEW_JITTER_SPEED_MPS and
+            type(sigma) in (int,float) and math.isfinite(sigma) and
+            0.<=sigma<=STATIONARY_PARTIAL_VIEW_JITTER_SIGMA_MPS)
+        identity_grace_ns=(STATIONARY_PARTIAL_AXIS_E_GRACE_NS
+            if phase_e_partial_view_bridge is True and partial_axis_sigma_gap
+            else STATIONARY_IDENTITY_GRACE_NS)
+        if (track.get('usable') is not False or track.get('missed') is not False or
+                track.get('velocity_valid') is not False or
+                type(frames) is not int or frames<previous.get('frames',20) or
+                delta is None or not 0<=delta<=identity_grace_ns or
+                len(numeric)!=7 or
+                not all(type(x) in (int,float) and math.isfinite(x) for x in numeric) or
+                not 0.<=age<=.6 or not (0.<=speed<=.3 or partial_view_centroid_jitter) or
+                not (bounded_sigma or partial_axis_sigma_gap) or
+                abs(length-previous['vehicle_length_model_m'])>.25 or
+                abs(width-previous['vehicle_width_model_m'])>.25 or
+                (lane and old_lane and lane!=old_lane)):
+            continue
+        heading_delta=abs(math.atan2(math.sin(heading-previous['heading_rad']),
+            math.cos(heading-previous['heading_rad'])))
+        if heading_delta>math.radians(10.):continue
+        dx=center[0]-previous['center_xy'][0];dy=center[1]-previous['center_xy'][1]
+        forward=abs(dx*math.cos(previous['heading_rad'])+
+            dy*math.sin(previous['heading_rad']))
+        lateral=abs(-dx*math.sin(previous['heading_rad'])+
+            dy*math.cos(previous['heading_rad']))
+        if (forward>previous['vehicle_length_model_m']/2+.3 or
+                lateral>previous['vehicle_width_model_m']/2+.3):
+            continue
+        row=dict(id=track['id'],last_static_source_ns=previous['last_static_source_ns'],
+            unknown_source_ns=source,grace_s=delta/1e9)
+        if partial_axis_sigma_gap:
+            row['uncertainty_basis']='RECENT_STATIC_ACTIVE_FIXED_BODY_PARTIAL_AXIS'
+        elif partial_view_centroid_jitter:
+            row['uncertainty_basis']='RECENT_STATIC_ACTIVE_FIXED_BODY_CENTROID_JITTER'
+        output.append(row)
+    return output
+
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,prediction_time_basis=SOURCE_CLOCK,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,prediction_time_basis=SOURCE_CLOCK,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,native_lane_clearance_headroom_m=0.,stationary_body_envelope_enabled=False,measured_steering_recovery_tolerance_rad=0.,early_road_offset_entry=False,minimum_road_offset_transition_m=0.,road_offset_proof_speed_cap_kmh=0.,**kwargs):
         if prediction_time_basis not in (SOURCE_CLOCK,*PHYSICAL_BASES):raise ValueError('Unsupported D prediction time basis')
         if prediction_time_basis in PHYSICAL_BASES and not reported_time_enabled:raise ValueError('Physical future requires reported-time current state')
         self.prediction_time_basis=prediction_time_basis
         if type(cached_observation_properties)is not bool:raise ValueError('D observation property reuse must be boolean')
         self.cached_observation_properties=cached_observation_properties
+        if (isinstance(native_lane_clearance_headroom_m,bool) or
+                not math.isfinite(native_lane_clearance_headroom_m) or
+                not 0.<=native_lane_clearance_headroom_m<=.5):
+            raise ValueError('E native lane clearance headroom outside supported domain')
+        self.native_lane_clearance_headroom_m=native_lane_clearance_headroom_m
+        if type(stationary_body_envelope_enabled)is not bool:
+            raise ValueError('E stationary body envelope flag must be boolean')
+        self.stationary_body_envelope_enabled=stationary_body_envelope_enabled
+        if (isinstance(measured_steering_recovery_tolerance_rad,bool) or
+                not math.isfinite(measured_steering_recovery_tolerance_rad) or
+                not 0.<=measured_steering_recovery_tolerance_rad<=math.radians(.5)):
+            raise ValueError('E measured steering recovery tolerance outside supported domain')
+        self.measured_steering_recovery_tolerance_rad=measured_steering_recovery_tolerance_rad
+        if type(early_road_offset_entry)is not bool:
+            raise ValueError('E early road offset entry flag must be boolean')
+        self.early_road_offset_entry=early_road_offset_entry
+        if (isinstance(minimum_road_offset_transition_m,bool) or
+                not math.isfinite(minimum_road_offset_transition_m) or
+                not 0.<=minimum_road_offset_transition_m<=40.):
+            raise ValueError('E minimum road offset transition outside supported domain')
+        self.minimum_road_offset_transition_m=minimum_road_offset_transition_m
+        if (isinstance(road_offset_proof_speed_cap_kmh,bool) or
+                not math.isfinite(road_offset_proof_speed_cap_kmh) or
+                not (road_offset_proof_speed_cap_kmh==0. or
+                     3.<=road_offset_proof_speed_cap_kmh<=20.)):
+            raise ValueError('E road offset proof speed cap outside supported domain')
+        self.road_offset_proof_speed_cap_kmh=road_offset_proof_speed_cap_kmh
         if type(refresh_prepared_geometry_during_follow)is not bool:raise ValueError('D follow geometry refresh must be boolean')
         self.refresh_prepared_geometry_during_follow=refresh_prepared_geometry_during_follow
         if not math.isfinite(native_global_handoff_m) or not 0.<=native_global_handoff_m<=12.:
@@ -67,17 +340,33 @@ class DynamicPlanner(Static20Planner):
         if not self.lane_clearance_offsets_m or any(not 0.<=x<=maximum_clearance_offset_m for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
         self.traffic_provider=traffic_provider;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
+        self._stationary_history_session=None;self._stationary_track_history={}
         self._d_path_corridor=None
         super().__init__(*args,**kwargs)
         self.entry_speed_kmh=entry_speed(self.config.avoid_speed_kmh,min(18.,self.config.avoid_speed_kmh) if entry_speed_kmh is None else entry_speed_kmh)
         self.normal_guard=CachedNormalSafetyPlanner.from_existing(self.normal_guard)
         self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=self.cached_observation_properties)
         self._proposal_executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=initialize,initargs=(copy(self),));self._proposal_warmup=self._proposal_executor.submit(os.getpid)
+    def _actual_curvature_admissible(self,actual_curvature):
+        if super()._actual_curvature_admissible(actual_curvature):return True
+        tolerance=self.measured_steering_recovery_tolerance_rad
+        if tolerance<=0. or not math.isfinite(actual_curvature):return False
+        measured_angle=abs(math.atan(actual_curvature*self.config.wheelbase_m))
+        command_limit=(self.config.max_wheel_angle_rad*
+            self.config.max_front_steer_normalized)
+        if measured_angle>command_limit+tolerance:return False
+        self._entry_context['measured_steering_recovery']=dict(
+            actual_curvature_m_inv=actual_curvature,
+            measured_wheel_angle_rad=measured_angle,
+            command_limit_rad=command_limit,
+            tolerance_rad=tolerance,
+            unmodified_rollout=True)
+        return True
     def close(self):
         super().close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
-        state=super().__getstate__();state['traffic_provider']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None
+        state=super().__getstate__();state['traffic_provider']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={}
         return state
     def reset(self):
         self._proposal_generation=getattr(self,'_proposal_generation',0)+1
@@ -89,7 +378,31 @@ class DynamicPlanner(Static20Planner):
         self._time_uncertainty_hold_active=False;self._time_uncertainty_hold_session=None
         self._time_uncertainty_hold_source_ns=None;self._time_uncertainty_validation_sources=[]
         self._time_uncertainty_reacquisition_active=False
+        self._stationary_history_session=None;self._stationary_track_history={}
         if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False))
+    def _stationary_continuity(self,value,tracks,stable_ids):
+        session=value.get('tracker_session_id');source=value.get('source_stamp_ns')
+        if getattr(self,'_stationary_history_session',None)!=session:
+            self._stationary_history_session=session;self._stationary_track_history={}
+        history=getattr(self,'_stationary_track_history',{})
+        history_grace_ns=(STATIONARY_PARTIAL_AXIS_E_GRACE_NS
+            if getattr(self,'stationary_body_envelope_enabled',False)
+            else STATIONARY_IDENTITY_GRACE_NS)
+        if type(source) is int:
+            history={identity:row for identity,row in history.items()
+                if type(row.get('last_static_source_ns')) is int and
+                0<=source-row['last_static_source_ns']<=history_grace_ns}
+        else:history={}
+        for track in tracks:
+            identity=track.get('id')
+            if track.get('motion')=='MOVING':history.pop(identity,None)
+            if identity in stable_ids:
+                snapshot=stationary_identity_snapshot(track,session)
+                if snapshot is not None:history[identity]=snapshot
+        self._stationary_track_history=history
+        return stationary_identity_continuity(tracks,history,session,
+            phase_e_partial_view_bridge=getattr(
+                self,'stationary_body_envelope_enabled',False))
     def _result(self,*args,**kwargs):
         result=super()._result(*args,**kwargs)
         result.update(phase_d_implementation_sha256=implementation_sha256(),dynamic_debug=self.dynamic_debug,dynamic_completed=self.dynamic_completed,collision_solids_never_removed=True)
@@ -798,9 +1111,50 @@ class DynamicPlanner(Static20Planner):
             result=self._result(path,speed_cap=0.);result['active']=self.dynamic is not None;return result
         if self.dynamic is not None:self.dynamic_debug['admitted_rear_sources']=rear_sources
         # A missing/expired moving track is uncertainty, never a static target.
-        traffic_risk=any(t.get('motion') in ('UNKNOWN','MOVING') for t in value.get('tracks',[]))
+        # Phase E additionally prevents a one-frame far-face fragment of one
+        # already stable static vehicle from cancelling B's static maneuver.
+        # The association grants no free space: all original LiDAR polygons
+        # continue through the unchanged static collision validation.
+        tracks=value.get('tracks',[])
+        fragment_partition=stationary_fragment_partition(tracks,
+            phase_e_fragment_bridge=self.stationary_body_envelope_enabled)
+        continuity_unknown=self._stationary_continuity(
+            value,tracks,set(fragment_partition['stable_ids']))
+        if continuity_unknown:
+            continuity_ids={row['id'] for row in continuity_unknown}
+            fragment_partition=dict(fragment_partition,
+                continuity_unknown=continuity_unknown,
+                unresolved_unknown=[row for row in fragment_partition['unresolved_unknown']
+                    if row['id'] not in continuity_ids])
+        current_moving=any(t.get('motion')=='MOVING' for t in tracks)
+        current_unknown=bool(fragment_partition['unresolved_unknown'])
+        traffic_risk=current_moving or current_unknown
         memory=getattr(getattr(self,'normal_guard',None),'occupancy',None)
-        retained_mover=any(v.get('motion') in ('UNKNOWN','MOVING') for v in getattr(memory,'vehicles',{}).values())
+        retained_values=getattr(memory,'vehicles',{}).values()
+        retained_moving=any(v.get('motion')=='MOVING' for v in retained_values)
+        retained_values=getattr(memory,'vehicles',{}).values()
+        retained_unknown=any(v.get('motion')=='UNKNOWN' for v in retained_values)
+        stable_static_dispatch=bool(fragment_partition['stable_ids'] or
+            fragment_partition['recent_missed_static_owner_ids'] or
+            fragment_partition['stationary_hypothesis_ids'] or
+            continuity_unknown) and not traffic_risk
+        if self.stationary_body_envelope_enabled and stable_static_dispatch:
+            admitted_ids=(set(fragment_partition['stable_ids'])|
+                set(fragment_partition['recent_missed_static_owner_ids'])|
+                set(fragment_partition['stationary_hypothesis_ids'])|
+                {row['id'] for row in continuity_unknown})
+            envelopes=stationary_body_envelopes(tracks,admitted_ids)
+            if envelopes:
+                groups=groups+tuple(row['polygon'] for row in envelopes)
+                fragment_partition=dict(fragment_partition,
+                    conservative_body_envelope_ids=[row['id'] for row in envelopes],
+                    body_envelope_support_tolerance_m=.6,
+                    raw_obstacle_geometry_preserved=True)
+        retained_mover=(retained_moving or
+            (retained_unknown and not stable_static_dispatch))
+        if fragment_partition['shadowed_unknown'] or continuity_unknown:
+            self.dynamic_debug=dict(getattr(self,'dynamic_debug',{}))
+            self.dynamic_debug['stationary_fragment_dispatch']=fragment_partition
         if self.dynamic is None and self.state!='NORMAL':
             if not (traffic_risk or retained_mover):
                 return super().plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)

@@ -33,7 +33,7 @@ from s4_d_departure_admission import (await_departure_admission,
     verify_planning_identity)
 from s4_d_samples import finalize_samples
 from s4_d_actuator_ack import (ActuatorAcknowledgement,
-    neutral_stopped_with_brake,input_pair)
+    neutral_stopped_with_brake,input_pair,requested_inputs)
 from s4_d_actual_stop import stop_with_actual_ack,request_parked_brake
 from s4_d_actor_truth import time_matched_inventory
 from s4_d_interface_guard import verify_process_ipv4
@@ -57,6 +57,8 @@ p.add_argument('--npc-model',default='2014_Kia_K7',help='Actual MORAI NPC model;
 p.add_argument('--tracking-ego-drive',action='store_true')
 p.add_argument('--stationary-startup-validation-seconds',type=float,default=0.,help='At most3s of sensor-ready validation before any departure; all samples remain recorded')
 p.add_argument('--stationary-npc',action='store_true')
+p.add_argument('--bus-stop-trial',action='store_true',
+ help='E trial: require a stationary bus-equivalent body to use preserved B static ENTRY/HOLD/RETURN while C/D health gates stay live')
 p.add_argument('--additional-motion-kmh',action='append',type=float,default=[])
 p.add_argument('--occlusion-at-s',type=float)
 p.add_argument('--occlusion-duration-s',type=float,default=.7)
@@ -83,6 +85,9 @@ if not 0.<=a.stationary_startup_validation_seconds<=3. or a.stationary_startup_v
 if not a.tracking_only_seconds:p.error('D runner requires --tracking-only-seconds')
 if a.tracking_ego_drive and not a.verify_actual_actuator:
  p.error('D tracking drive requires live MORAI actuator acknowledgement')
+if a.bus_stop_trial and (not a.tracking_ego_drive or not a.stationary_npc or
+  a.actor_motion_kmh!=0. or a.obstacle is None or a.obstacle_scale<1.5):
+ p.error('E bus-stop trial requires an armed stationary NPC with footprint scale >= 1.5 and zero actor motion')
 if not math.isfinite(a.normal_resume_seconds) or a.normal_resume_seconds<1. or not math.isfinite(a.normal_speed_floor_kmh) or a.normal_speed_floor_kmh<=0:p.error('positive normal speed floor and at least one second NORMAL hold required')
 if len(a.additional_motion_kmh)!=len(a.additional_obstacle):p.error('one speed per additional NPC required')
 if a.follow_distance_m is None and a.obstacle is None and not a.autonomous_goal:p.error('--obstacle, --follow-distance-m or --autonomous-goal required')
@@ -113,14 +118,43 @@ def compact_sample(row):
  compact_values={key:values[key] for key in topics if key in values}
  tracks=compact_values.get('/dynamic_tracking/tracks')
  if isinstance(tracks,dict):
-  compact_values['/dynamic_tracking/tracks']={key:tracks[key] for key in
+  compact_tracks={key:tracks[key] for key in
       ('schema_version','mode','tracker_session_id','ready','reason','source_stamp_ns',
-       'published_ns','source_age_s','tracks') if key in tracks}
+       'published_ns','source_age_s') if key in tracks}
+  compact_tracks['tracks']=[{key:track[key] for key in
+      ('id','center_xy','velocity_xy_mps','speed_mps','motion','motion_sigma_mps',
+       'observed_ns','age_s','missed','frames','usable','road_motion_conditioned',
+       'vehicle_length_model_m','vehicle_width_model_m','velocity_valid',
+       'stationary_partial_view_hypothesis','stationary_support_tolerance_m',
+       'heading_rad') if key in track} |
+      ({'lane_link_id':track.get('lane',{}).get('link_id')}
+       if track.get('lane') else {}) for track in tracks.get('tracks',[])]
+  compact_values['/dynamic_tracking/tracks']=compact_tracks
+ debug=compact_values.get('/planning/avoidance_debug')
+ if isinstance(debug,dict):
+  core={key:debug[key] for key in
+      ('state','stage','blocked','reason','selected_strategy','selected_side',
+       'selected_mode','speed_cap_kmh','entry_commits','return_commits',
+       'natural_rejoins','dynamic_completed','boundary_contact_reason',
+       'clearance_m','work_timing_ms','candidate_set_id','candidate_count',
+       'candidate_rejection_counts') if key in debug}
+  dynamic=debug.get('dynamic_debug')
+  if isinstance(dynamic,dict):
+   core['dynamic_debug']={key:dynamic[key] for key in
+       ('decision','reason','proposal_rejected','geometry_preparation_pending',
+        'stationary_fragment_dispatch','actual_estimated_front_gap_m',
+        'live_prediction','tracking_reacquisition') if key in dynamic}
+  compact_values['/planning/avoidance_debug']=core
  compact={'t':row.get('t'),'values':compact_values}
  if 'observer_inbox_refresh' in row:
   compact['observer_inbox_refresh']=row['observer_inbox_refresh']
  if 'actor_truth_audit_only' in row:
-  compact['actor_truth_audit_only']=row['actor_truth_audit_only']
+  truth=row['actor_truth_audit_only'];vehicle=truth.get('vehicle_state',{})
+  compact['actor_truth_audit_only']=dict(actor_info=truth.get('actor_info'),
+      transform=truth.get('transform'),velocity=truth.get('velocity'),
+      global_velocity=truth.get('global_velocity'),
+      vehicle_state={key:vehicle[key] for key in
+          ('brake','gear_mode','current_link_info') if key in vehicle})
  return compact
 def trial_route(planner,saved):
  if a.alternate_goal_node:
@@ -129,6 +163,57 @@ def trial_route(planner,saved):
   return dict(route,remaining_waypoints=[a.alternate_goal_node])
  full=yaml.safe_load(saved.read_text())
  return mission_suffix(planner,full.get('start_link_id') or 'A219BS010380',full['waypoint_node_ids'],a.link)
+def handoff_relocated_ego_to_ros(monitor,actor_info,transform,timeout_s=2.):
+ command=dict(monitor.values.get('/ctrl_cmd',{}))
+ requested=requested_inputs(command)
+ if (requested[0]!=0. or requested[1]<.6 or abs(requested[2])>.03):
+  raise RuntimeError('재배치 후 D단 인계 전 ROS 정지 명령 확인 실패')
+ release=call('actor.Actor','SetTransform',dict(
+     actor_info=actor_info,transform=transform))
+ keyboard=call('actor.Actor','SetVehicleControlMode',dict(
+     actor_info=actor_info,mode='VEHICLE_CONTROL_KEYBOARD'))
+ automatic=call('actor.Actor','SetVehicleControlMode',dict(
+     actor_info=actor_info,mode='VEHICLE_CONTROL_AUTO_MODE'))
+ gear=call('actor.Actor','SetVehicleGear',dict(
+     actor_info=actor_info,gear='GEAR_MODE_D'))
+ started=time.monotonic();samples=0;actual=None
+ while time.monotonic()-started<timeout_s:
+  monitor.spin(.05);samples+=1
+  command=dict(monitor.values.get('/ctrl_cmd',{}))
+  requested,observed=input_pair(command,actual:=call(
+      'actor.Actor','GetActorState',actor_info))
+  controls=actual.get('vehicle_state',{})
+  desired=transform['location'];location=actual['transform']['location']
+  position_error=math.hypot(
+      location['x']-desired['x'],location['y']-desired['y'])
+  matched=all(abs(want-got)<=limit for want,got,limit in
+      zip(requested,observed,(.05,.05,.03)))
+  if (controls.get('gear_mode')=='GEAR_MODE_D' and matched
+      and neutral_stopped_with_brake(actual) and position_error<.4):
+   mode=call('actor.Actor','GetVehicleControlMode',actor_info)
+   if mode.get('mode')!='VEHICLE_CONTROL_AUTO_MODE':
+    raise RuntimeError('재배치 후 MORAI AUTO_MODE 확인 실패')
+   return dict(release_transform=release,keyboard=keyboard,
+       automatic=automatic,gear=gear,mode=mode,actual=actual,
+       position_error_m=position_error,ros_command=command,
+       samples=samples,elapsed_s=time.monotonic()-started)
+ raise RuntimeError('재배치 후 기존 ROS D단 제어 인계 확인 실패')
+def relocate_stationary(monitor,actor_info,transform,verify_actual,attempts=3):
+ records=[];reply=None
+ for _ in range(attempts if verify_actual else 1):
+  reply=call('actor.Actor','SetTransform',dict(
+      actor_info=actor_info,transform=transform))
+  held=request_parked_brake(call,actor_info) if verify_actual else None
+  monitor.spin(.8)
+  actual=call('actor.Actor','GetActorState',actor_info)
+  desired=transform['location'];location=actual['transform']['location']
+  position_error=math.hypot(location['x']-desired['x'],location['y']-desired['y'])
+  stopped=(not verify_actual or neutral_stopped_with_brake(actual))
+  records.append(dict(reply=reply,position_error_m=position_error,
+      actual=actual,parked_brake_hold=held,actual_stopped=stopped))
+  if position_error<.4 and stopped:
+   return reply,records
+ raise RuntimeError('Ego preparation relocation not confirmed while stationary')
 class Recorder(Monitor):
  def __init__(self):
   super().__init__(reliable_supervision=True);self.paths={};self.solids=[]
@@ -401,8 +486,9 @@ try:
   prepare_before_spawn=a.prepare_before_spawn)
  summary['execution_argv']=list(sys.argv)
  summary['trial_spec']['autonomous_goal']=a.autonomous_goal
- summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
- summary['verification']='MORAI_DYNAMIC_OVERTAKE_REQUIRED'
+ summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,bus_stop_trial=a.bus_stop_trial,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
+ summary['verification']=('MORAI_BUS_STOP_EQUIVALENT_OVERTAKE_REQUIRED'
+  if a.bus_stop_trial else 'MORAI_DYNAMIC_OVERTAKE_REQUIRED')
  names=['clipped_footprints','tiled_minimum_area_bounds','native_geometry','footprint_tile_size_m','publish_debug_clouds','time_aligned_obstacles','roi_max_x','ground_z_threshold','source_pair_wait_sec','source_pose_max_gap_sec']
  summary['perception_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(
   n.create_client(GetParameters,'/lidar_obstacle_node/get_parameters'),GetParameters.Request(names=names)).values)))
@@ -471,7 +557,8 @@ try:
  if a.prepare_before_spawn:
   # This is experiment placement only. The planner receives no actor location.
   (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actors=[]),indent=2))
-  summary['preparation_relocation']=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=transform))
+  summary['preparation_relocation'],summary['preparation_relocation_attempts']=relocate_stationary(
+      n,ego['actor_info'],transform,a.verify_actual_actuator)
   n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and 'pose' in n.values and math.dist(n.values['pose'][:2],xyz[:2])<.4,15.)
   n.reset()
   prepared_route=trial_route(planner,saved)
@@ -538,7 +625,8 @@ try:
  summary['ego_before']=ego;summary['target']=transform;summary['obstacle_target']=obstacle_transform
  (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actor=new_actor,new_actors=spawned_actors),indent=2))
  if not a.prepare_before_spawn:
-  summary['relocation']=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=transform))
+  summary['relocation'],summary['relocation_attempts']=relocate_stationary(
+      n,ego['actor_info'],transform,a.verify_actual_actuator)
  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and 'pose' in n.values and math.dist(n.values['pose'][:2],xyz[:2])<.4,15.)
  n.reset()
  route=trial_route(planner,saved)
@@ -587,6 +675,11 @@ try:
   summary['npc_inventory_before_arming']=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
   if not any(x['actor_info']['id']['value']==new_actor['id']['value'] for x in summary['npc_inventory_before_arming'].get('states',[])):
    raise RuntimeError('NPC disappeared after unpause before Ego arming')
+ if (a.tracking_ego_drive and a.verify_actual_actuator
+     and (summary.get('preparation_relocation_attempts')
+          or summary.get('relocation_attempts'))):
+  summary['final_ros_drive_handoff']=handoff_relocated_ego_to_ros(
+      n,ego['actor_info'],transform)
  if a.tracking_ego_drive:
   try:summary['post_setup_departure_admission']=await_departure_admission(n)
   except DepartureAdmissionError as error:
@@ -717,19 +810,30 @@ try:
    if expected_state and expected_source:continue
   if sensor.get('latched_reason') and not a.tracking_only_seconds:raise RuntimeError('latched safety stop: '+sensor['latched_reason'])
   if not sensor.get('ready') and v.get('/planning/target_speed')!=0.:raise RuntimeError('sensor unavailable during motion command')
-  if stage in ('AVOID_ENTRY','AVOID_HOLD','RETURN') and debug.get('selected_strategy')!='DYNAMIC_OVERTAKE':raise RuntimeError('Moving trial entered static lateral strategy; D result invalid')
+  if stage in ('AVOID_ENTRY','AVOID_HOLD','RETURN'):
+   selected=debug.get('selected_strategy')
+   if a.bus_stop_trial:
+    if selected not in ('LANE_STATIC','OFFSET_STATIC','LANE_CANDIDATES'):
+     raise RuntimeError('E stationary bus did not retain the preserved B static maneuver owner')
+   elif selected!='DYNAMIC_OVERTAKE':
+    raise RuntimeError('Moving trial entered static lateral strategy; D result invalid')
   if a.expect_follow:
    if stage!='NORMAL' or debug.get('dynamic_completed',0):raise RuntimeError('Expected follow entered a lateral maneuver')
    if row['t']>=duration-.2 and ego_driving_samples>=20 and len(moving_match_sources)>=20:
     summary.update(success=True,verification='MORAI_NORMAL_DYNAMIC_FOLLOW_NOT_OVERTAKE',follow_observed_s=row['t'],dynamic_completed=0);break
-  if debug.get('dynamic_completed',0)>=1 and stage=='NORMAL' and v.get('/planning/fsm_state')=='NORMAL_DRIVE' and v['/ego_vehicle_status']['speed_kmh']>=a.normal_speed_floor_kmh and v.get('/planning/target_speed',0)>=a.normal_speed_floor_kmh and sensor.get('ready'):
-   normal_since=normal_since or time.monotonic()
-   if time.monotonic()-normal_since>=a.normal_resume_seconds:
-    summary.update(normal_resumed_s=time.monotonic()-normal_since,dynamic_completed=debug['dynamic_completed'])
-    if a.autonomous_goal:summary['overtake_return_verified_before_goal']=True
-    else:
-     summary.update(success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_REQUIRES_INDEPENDENT_AUDIT');break
-  else:normal_since=None
+  if not a.bus_stop_trial:
+   if (debug.get('dynamic_completed',0)>=1 and stage=='NORMAL' and
+       v.get('/planning/fsm_state')=='NORMAL_DRIVE' and
+       v['/ego_vehicle_status']['speed_kmh']>=a.normal_speed_floor_kmh and
+       v.get('/planning/target_speed',0)>=a.normal_speed_floor_kmh and
+       sensor.get('ready')):
+    normal_since=normal_since or time.monotonic()
+    if time.monotonic()-normal_since>=a.normal_resume_seconds:
+     summary.update(normal_resumed_s=time.monotonic()-normal_since,dynamic_completed=debug['dynamic_completed'])
+     if a.autonomous_goal:summary['overtake_return_verified_before_goal']=True
+     else:
+      summary.update(success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_REQUIRES_INDEPENDENT_AUDIT');break
+   else:normal_since=None
   if a.autonomous_goal:
    goal=goal_observation.observe(v,time.monotonic(),overtake_return_verified=summary.get('overtake_return_verified_before_goal',False))
    if goal is not None:
@@ -771,6 +875,31 @@ try:
    position=truth['transform']['location'];tracks=v.get('/dynamic_tracking/tracks',{}).get('tracks',[])
    near=[t for t in tracks if math.hypot(t['center_xy'][0]-position['x'],t['center_xy'][1]-position['y'])<5.]
    moving_match_sources.update((t['id'],t['observed_ns']) for t in near if t['motion']==('STATIC' if a.stationary_npc else 'MOVING') and t['age_s']<=.6)
+   if a.bus_stop_trial:
+    if debug.get('dynamic_completed',0):
+     raise RuntimeError('E stationary bus was incorrectly completed as a D moving overtake')
+    if stage=='RETURN':seen_return=True
+    if (stage in ('AVOID_ENTRY','AVOID_HOLD') and
+        debug.get('selected_strategy') in ('LANE_STATIC','OFFSET_STATIC','LANE_CANDIDATES')):
+     seen_avoid=True
+    resumed=(seen_avoid and seen_return and stage=='NORMAL' and
+        (debug.get('return_commits',0)>0 or debug.get('natural_rejoins',0)>0) and
+        v.get('/planning/fsm_state')=='NORMAL_DRIVE' and
+        v['/ego_vehicle_status']['speed_kmh']>=a.normal_speed_floor_kmh and
+        v.get('/planning/target_speed',0)>=a.normal_speed_floor_kmh and
+        sensor.get('ready') and len(moving_match_sources)>=20)
+    normal_since=(normal_since or time.monotonic()) if resumed else None
+    if normal_since is not None and time.monotonic()-normal_since>=a.normal_resume_seconds:
+     summary.update(success=True,
+         verification='MORAI_BUS_STOP_EQUIVALENT_STATIC_OVERTAKE_RETURN',
+         normal_resumed_s=time.monotonic()-normal_since,
+         static_track_source_count=len(moving_match_sources),
+         return_commits=debug.get('return_commits',0),
+         natural_rejoins=debug.get('natural_rejoins',0),
+         bus_equivalent_geometry=summary.get('placement_scale_verification'))
+     if a.minimal_evidence:rows[-1]=compact_sample(row)
+     else:writer.emit('samples',row)
+     break
    continue
   if state=='SENSOR_HOLD' and sensor_wait_started is None:sensor_wait_started=time.monotonic()
   if state not in ('SENSOR_HOLD','VALIDATING') and sensor.get('ready') and v.get('/planning/target_speed',0.)>0.:
@@ -807,7 +936,9 @@ try:
    if not math.isfinite(distance) or distance<=1. or len(moving_match_sources)<20 or not neutral_stopped_with_brake(actual):
     raise RuntimeError('disarmed moving NPC observation did not meet measurement and actual stop criteria')
    summary.update(success=True,verification='MORAI_DISARMED_TRACKING_ONLY_REQUIRES_INDEPENDENT_IDENTITY_AUDIT')
-  else:raise RuntimeError('D dynamic overtake and NORMAL return not completed within supervision duration')
+  else:raise RuntimeError(('E stationary bus overtake and NORMAL return'
+      if a.bus_stop_trial else 'D dynamic overtake and NORMAL return')+
+      ' not completed within supervision duration')
  summary['phases']=phases;summary['candidate_and_selected_paths']=path_fingerprints
 except BaseException as error:
  summary['error']=str(error) or type(error).__name__
@@ -954,7 +1085,8 @@ finally:
  except Exception as error:summary['recorder_error']=str(error);summary['success']=False
  if a.minimal_evidence:rows[:]=[compact_sample(row) for row in rows]
  summary['observer_inbox_refresh_events']=[dict(t_s=row['t'],**row['observer_inbox_refresh']) for row in rows if 'observer_inbox_refresh' in row]
- summary['sample_seal']=finalize_samples(a.output,rows)
+ summary['sample_seal']=finalize_samples(a.output,rows,
+     canonical_link=not a.minimal_evidence)
  (a.output/'summary.json').write_text(json.dumps(summary,indent=2))
  print(json.dumps({k:v for k,v in summary.items() if k not in ('actors_before','actors_after','preflight','candidate_and_selected_paths','before_restore','final','ego_before','obstacle_state')}),flush=True)
  if n.actuator_observer is not None:n.actuator_observer.destroy_node()

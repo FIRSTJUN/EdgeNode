@@ -111,6 +111,32 @@ class Static20Planner(LaneCandidatePlanner):
         self._entry_context['natural_join_waypoint_proof']=proof
         return True
 
+    def _native_candidates_with_headroom(self,candidates):
+        """Reserve E's measured side-reveal growth before native commitment.
+
+        The hard live collision floor is unchanged.  A zero reserve preserves
+        the completed B/D native-lane selection byte-for-byte; Phase E alone
+        asks the existing road-offset solver for more space when a bus-sized
+        surface leaves too little repeatability headroom.
+        """
+        reserve=getattr(self,'native_lane_clearance_headroom_m',0.)
+        if reserve==0.:return candidates
+        required=self.config.obstacle_margin_m+reserve;rows=[];evaluated=[]
+        for candidate in candidates:
+            if candidate.rejection or not candidate.entry_path:
+                evaluated.append(candidate);continue
+            clearance=self._hazard_clearance(candidate.entry_path)
+            accepted=not math.isnan(clearance) and clearance+1e-9>=required
+            rows.append(dict(clearance_m=clearance,required_m=required,
+                accepted=accepted,entry_end_s=candidate.entry_end_s,
+                transition_length_m=candidate.transition_length_m))
+            evaluated.append(replace(candidate,obstacle_clearance_m=clearance,
+                rejection=(candidate.rejection if accepted else
+                    'NATIVE_CLEARANCE_HEADROOM_UNPROVEN')))
+        self._entry_context['native_clearance_headroom']=dict(
+            reserve_m=reserve,required_m=required,candidates=rows)
+        return evaluated
+
     def _search_entry(self,reference,pose,speed_kmh,actual_curvature,current_link_id,
                       route_link_ids,route_link_index,distance,body_cache=None,*,_native_only=False):
         self._complete_offsets={}
@@ -143,6 +169,7 @@ class Static20Planner(LaneCandidatePlanner):
                 check['reason']='NATIVE_LANE_BLOCKED';continue
             front=min(option.pair.original_index.project(p) for o in self._hazards for p in o)
             candidates=self._generate_entry(option.pair,pose,speed_kmh,actual_curvature,front,body_cache)
+            candidates=self._native_candidates_with_headroom(candidates)
             generated.extend(candidates)
             self.candidates=tuple(generated)
             safe=[c for c in candidates if not c.rejection]
@@ -200,7 +227,9 @@ class Static20Planner(LaneCandidatePlanner):
 
     def _offset_speed_search(self,*args,**kwargs):
         requested=self.requested_avoidance_kmh
-        speeds=tuple(dict.fromkeys([requested]+[v for v in (15.,10.) if v<requested]))
+        proof_cap=float(getattr(self,'road_offset_proof_speed_cap_kmh',0.))
+        speeds=(min(requested,proof_cap),) if proof_cap>0. else tuple(
+            dict.fromkeys([requested]+[v for v in (15.,10.) if v<requested]))
         deadline=getattr(self,'_search_deadline_sec',None)
         if deadline is None:deadline=time.perf_counter()+12.
         probes=[];last=None

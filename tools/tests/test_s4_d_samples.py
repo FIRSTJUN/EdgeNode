@@ -19,3 +19,10 @@ def test_original_stream_survives_while_terminal_row_is_added_to_canonical_audit
     assert (tmp_path/'samples-stream.jsonl').read_text()==original
     assert proof['streaming_archive']=='samples-stream.jsonl'
     assert [json.loads(x)for x in (tmp_path/'samples.jsonl').read_text().splitlines()]==rows
+
+
+def test_minimal_capture_keeps_one_canonical_sample_file(tmp_path):
+    proof=finalize_samples(tmp_path,[dict(t=1)],canonical_link=False)
+    assert proof['canonical_link'] is False
+    assert (tmp_path/'samples-finalized.jsonl').is_file()
+    assert not (tmp_path/'samples.jsonl').exists()

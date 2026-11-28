@@ -1,0 +1,22 @@
+/dynamic_tracking_node:
+  ros__parameters:
+    d_relative_ego_velocity_basis: RAW_EGO_POSITION_ADAPTIVE_MEASURED_DISPLACEMENT_0_15_TO_0_45S
+    d_rear_tracking_roi_max_x_m: -3.0
+    d_rear_tracking_edge_margin_m: 0.25
+    mgeo_dir: /workspace/local_data/kcity_mgeo
+    hdmap_dir: /workspace/local_data/kcity_hdmap
+    measurement_std_m: 0.3
+    acceleration_std_mps2: 1.5
+    max_missed_sec: 1.2
+    # Phase E's MORAI bus-equivalent body was measured after scaling:
+    # 2*extent_y=7.7528915405m length, 2*extent_x=3.4763953686m width.
+    vehicle_length_prior_m: 7.752891540527344
+    vehicle_width_prior_m: 3.47639536857605
+    d_kinematic_time_basis: ROS_EGO_POSITION_REPORTED_SPEED_INTEGRAL_V1
+    d_source_body_part_ownership: SOURCE_CONTAINED_MOVING_BODY_ANCILLARY_V1
+    d_pair_fault_diagnostics: true
+    d_source_support_association: SAME_SOURCE_OVERLAP_AND_CONTAINED_PARTS_V1
+    d_atomic_snapshot_wire_format: D_EXACT_ATOMIC_SNAPSHOT_ZSTD_V1
+    d_kinematic_time_uncertainty_model: FIXED_1_8S_PRECISION_WITH_ORIGINAL_0_9S_FORECAST_ENVELOPE_V1
+    d_kinematic_motion_confidence_model: OBSERVED_POSITION_REGRESSION_ON_EGO_KINEMATIC_TIME_V1
+    d_exact_native_segment_projection: true
