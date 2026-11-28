@@ -37,12 +37,34 @@ def test_parallel_reservation_uses_current_age_without_relaxing_threshold_or_bou
     assert fresh['minimum_gap_m']>bound['minimum_gap_m']
     assert fresh['required_gap_m']==bound['required_gap_m']==.7
     assert fresh['selection_required_gap_m']==bound['selection_required_gap_m']==.85
-    assert fresh['repeated_view_evolution_reserve_m']==.15
-    assert fresh['selection_ready'] == (fresh['minimum_gap_m']>=.85)
+    assert fresh['repeated_view_evolution_reserve_m']==.35
+    assert fresh['preferred_repeatable_offset_m']==.5
+    assert fresh['candidate_selection_required_gap_m']==1.2
+    assert fresh['live_prediction_repeatability_reserve_m']==.35
+    assert fresh['subpreferred_offset_reserve_m']==0.
+    assert fresh['selection_ready'] == (
+        fresh['minimum_gap_m']>=fresh['candidate_selection_required_gap_m'])
     assert fresh['live_collision_and_tracking_margin_m']==.4
     assert fresh['source_age_s']==.1 and fresh['source_age_bound_s']==.6
     with pytest.raises(ValueError):parallel_clearance(
         shifted,track,sonata_geometry(),.600001)
+
+
+def test_sub_half_metre_candidate_compensates_missing_offset_with_extra_gap():
+    import numpy as np
+    from edgenode_planning.vehicle_geometry import sonata_geometry
+    track=dict(center_xy=(35.,.1),velocity_xy_mps=(2.4,0.),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        heading_rad=0.,road_motion_conditioned=True,
+        covariance=np.diag([.01,.01,.005,.005]).tolist())
+    narrow=parallel_clearance(clearance_pair(pair(),.35),track,
+        sonata_geometry(),.1)
+    assert narrow['proven']
+    assert not narrow['selection_ready']
+    assert narrow['offset_m']==.35
+    assert narrow['candidate_selection_required_gap_m']==pytest.approx(1.35)
+    assert narrow['live_prediction_repeatability_reserve_m']==pytest.approx(.35)
+    assert narrow['subpreferred_offset_reserve_m']==pytest.approx(.15)
 
 
 def test_candidate_bound_is_finite_and_does_not_accept_larger_or_invalid_offsets():

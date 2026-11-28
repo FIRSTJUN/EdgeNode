@@ -296,7 +296,7 @@ def test_post_hold_low_speed_time_reacquisition_stays_capped_until_native_speed(
     assert proof['precision_limit_unchanged']==.15
 
 
-def test_full_speed_validation_alone_releases_post_hold_reacquisition():
+def test_full_speed_rollout_waits_for_every_live_gate_before_release():
     p=object.__new__(DynamicPlanner)
     p.config=SimpleNamespace(avoid_speed_kmh=20.,tracking_limit_m=.15)
     p._time_uncertainty_reacquisition_active=True
@@ -305,8 +305,35 @@ def test_full_speed_validation_alone_releases_post_hold_reacquisition():
     p._time_uncertainty_hold_session='session-a'
     p.dynamic_debug={};p._dynamic_rollout=lambda *a,**k:''
     assert p._validate_live_rollout((),(),0.,0.,())==('',None)
+    assert p._time_uncertainty_reacquisition_active
+    assert p.dynamic_debug['tracking_reacquisition'][
+        'full_planning_validation_pending']
+    p._complete_time_uncertainty_reacquisition()
     assert not p._time_uncertainty_reacquisition_active
     assert p._time_uncertainty_hold_events[-1]['kind']=='steering_reacquired'
+    assert p._time_uncertainty_hold_events[-1]['full_planning_validation']
+
+
+def test_post_hold_live_traffic_rejection_stops_without_terminal_block():
+    p=object.__new__(DynamicPlanner)
+    p.state='AVOID_HOLD';p.dynamic_debug={}
+    p._time_uncertainty_hold_active=False
+    p._time_uncertainty_hold_session='session-a'
+    p._time_uncertainty_hold_source_ns=103
+    p._time_uncertainty_validation_sources=[101,102,103]
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_reacquisition_active=True
+    p._result=lambda points,speed_cap:{'points':points,'speed_cap':speed_cap}
+    result=p._live_traffic_reacquisition_hold_result(
+        ((0.,0.),(1.,0.)),{'ready':False,
+            'reason':'D_PREDICTED_TRAFFIC_CONFLICT'})
+    assert result['speed_cap']==0.
+    assert result['reason']=='D_LIVE_TRAFFIC_REACQUISITION_HOLD'
+    assert result['kinematic_time_hold']
+    assert p.state=='AVOID_HOLD'
+    assert p._time_uncertainty_reacquisition_active
+    assert not p.dynamic_debug['tracking_reacquisition'][
+        'live_prediction_ready']
 
 
 def test_non_recovery_tracking_error_keeps_original_terminal_result():

@@ -35,14 +35,36 @@ def parallel_clearance(pair,track,body,source_age_s=.6):
     # Additional reservation for the changing visible surface during passing.
     # The unchanged .7 m proof remains the hard geometry reservation and the
     # live .25 m collision floor + .15 m tracking envelope remain mandatory.
-    # Candidate selection additionally keeps .15 m for repeated-view evolution
+    # Candidate selection additionally keeps .35 m for repeated-view evolution
     # observed while drawing alongside the vehicle; it never relaxes either
-    # existing threshold.
-    required=.7;selection_required=.85
-    return dict(proven=gap>=required,selection_ready=gap>=selection_required,
+    # existing threshold. Two independent Case2 passes consumed about .69 m
+    # between the preparation view and the closest live 2 s view. Together
+    # with the original .15 m selection margin above the hard .7 m proof, this
+    # selects the smallest map/body-safe candidate that preserves the .4 m
+    # live collision/tracking envelope.
+    required=.7;selection_required=.85;preferred_offset=.5
+    internal_offset=getattr(pair,'clearance_offset_m',None)
+    offset=0. if internal_offset is None else internal_offset
+    # A narrower lane-internal candidate must compensate for its missing
+    # lateral offset with the same amount of additional predicted clearance.
+    # This keeps 0.35 m available on a genuinely wider scene instead of
+    # banning it outright. The repeatability reserve moves marginal candidates
+    # to the next map/body-safe offset without weakening any gate.
+    # Native adjacent-lane candidates keep the original 0.85 m contract.
+    repeatability_reserve=.35 if internal_offset is not None else 0.
+    offset_reserve=(max(0.,preferred_offset-offset)
+                    if internal_offset is not None else 0.)
+    candidate_selection_required=(selection_required+repeatability_reserve+
+                                  offset_reserve)
+    return dict(proven=gap>=required,
+        selection_ready=gap>=candidate_selection_required,
         minimum_gap_m=gap,required_gap_m=required,
         selection_required_gap_m=selection_required,
+        candidate_selection_required_gap_m=candidate_selection_required,
+        preferred_repeatable_offset_m=preferred_offset,
+        live_prediction_repeatability_reserve_m=repeatability_reserve,
+        subpreferred_offset_reserve_m=offset_reserve,
         live_collision_and_tracking_margin_m=.4,view_change_reserve_m=.3,
-        repeated_view_evolution_reserve_m=.15,source_age_s=age,
+        repeated_view_evolution_reserve_m=.35,source_age_s=age,
         source_age_bound_s=.6,prediction_s=t,
-        offset_m=getattr(pair,'clearance_offset_m',0.))
+        offset_m=offset,lane_internal_offset_applied=internal_offset is not None)

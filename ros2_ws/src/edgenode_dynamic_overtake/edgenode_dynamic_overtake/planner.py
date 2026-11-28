@@ -24,7 +24,7 @@ from .motion_occupancy import future_fixed_pieces
 from .geometry_ops import inflate as exact_inflate
 from .prepared_pp import PreparedPurePursuit
 from .command_envelope import command_limit,BoundedPurePursuit
-from .dynamic_rollout import dynamic_rollout
+from .dynamic_rollout import dynamic_rollout,CertifiedPathCorridor
 from .vector_pp import VectorPreparedPurePursuit
 from .cached_normal import CachedNormalSafetyPlanner,prepared_obstacle_groups
 from .return_safety import return_clearance
@@ -67,6 +67,7 @@ class DynamicPlanner(Static20Planner):
         if not self.lane_clearance_offsets_m or any(not 0.<=x<=maximum_clearance_offset_m for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
         self.traffic_provider=traffic_provider;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
+        self._d_path_corridor=None
         super().__init__(*args,**kwargs)
         self.entry_speed_kmh=entry_speed(self.config.avoid_speed_kmh,min(18.,self.config.avoid_speed_kmh) if entry_speed_kmh is None else entry_speed_kmh)
         self.normal_guard=CachedNormalSafetyPlanner.from_existing(self.normal_guard)
@@ -84,6 +85,7 @@ class DynamicPlanner(Static20Planner):
         if pending is not None:pending.cancel()
         self._proposal_future=None
         super().reset();self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
+        self._d_path_corridor=None
         self._time_uncertainty_hold_active=False;self._time_uncertainty_hold_session=None
         self._time_uncertainty_hold_source_ns=None;self._time_uncertainty_validation_sources=[]
         self._time_uncertainty_reacquisition_active=False
@@ -225,6 +227,27 @@ class DynamicPlanner(Static20Planner):
             self._d_rollout_collision_bounds=previous_bounds
             if isinstance(getattr(self,'dynamic_debug',None),dict):
                 self.dynamic_debug['rollout_collision_work']=bounds.diagnostics()
+                certificate=getattr(self,'_d_path_corridor',None)
+                if certificate is not None:
+                    self.dynamic_debug['rollout_map_certificate']=certificate.diagnostics()
+
+    def _install_path_corridor(self,points):
+        """Install an optimization certificate after exact path safety passed."""
+        try:self._d_path_corridor=CertifiedPathCorridor(self,points)
+        except (AttributeError,TypeError,ValueError,ArithmeticError,ShapelyError):
+            self._d_path_corridor=None
+
+    def _body_safety(self,first,second,obstacles,*,prepared=None):
+        certificate=getattr(self,'_d_path_corridor',None)
+        if self._check_phase=='PP_ROLLOUT' and certificate is not None:
+            geometry=self._body_geometry(first,second) if prepared is None else prepared
+            if certificate.covers(self,geometry):
+                # The certified tube replaces immutable map/boundary work
+                # only.  Every current LiDAR obstacle is still checked by the
+                # unchanged owner method and rollout collision bounds.
+                return self._obstacle_safety(first,second,obstacles,
+                    prepared=geometry)
+        return super()._body_safety(first,second,obstacles,prepared=prepared)
     def _validate_live_rollout(self,path,pose,speed,actual_curvature,obstacles,
             *,force_reacquisition_cap=False):
         """Validate full speed, or a strictly capped post-HOLD reacquisition.
@@ -257,14 +280,16 @@ class DynamicPlanner(Static20Planner):
                 if low_reason:return low_reason,None
                 return '',cap
             if reacquiring:
-                self._time_uncertainty_reacquisition_active=False
-                self._time_uncertainty_hold_events.append(dict(
-                    kind='steering_reacquired',
-                    source_ns=self._time_uncertainty_hold_source_ns,
-                    session=self._time_uncertainty_hold_session,
-                    full_speed_validation=True,
-                    precision_limit_unchanged=.15))
-                del self._time_uncertainty_hold_events[:-16]
+                # Rollout success alone is not a complete reacquisition.  In
+                # particular, a traffic prediction can still reject this
+                # exact source.  Keep the zero-motion recovery ownership until
+                # every live planning gate has passed in the owner thread.
+                self.dynamic_debug['tracking_reacquisition']=dict(
+                    active=True,full_speed_rollout_ready=True,
+                    full_planning_validation_pending=True,
+                    actual_tracking_limit_m=self.config.tracking_limit_m,
+                    precision_limit_unchanged=.15,
+                    committed_path_preserved=True)
             return '',None
         if reason!='TRACKING_ERROR' or not reacquiring:return reason,None
         full_context=dict(getattr(self,'_collision_context',{}))
@@ -283,6 +308,43 @@ class DynamicPlanner(Static20Planner):
         if low_reason:return low_reason,None
         self._collision_context={}
         return '',cap
+    def _complete_time_uncertainty_reacquisition(self):
+        if not self._time_uncertainty_reacquisition_active:return
+        self._time_uncertainty_reacquisition_active=False
+        self._time_uncertainty_hold_events.append(dict(
+            kind='steering_reacquired',
+            source_ns=self._time_uncertainty_hold_source_ns,
+            session=self._time_uncertainty_hold_session,
+            full_speed_validation=True,
+            full_planning_validation=True,
+            live_prediction_ready=True,
+            precision_limit_unchanged=.15))
+        del self._time_uncertainty_hold_events[:-16]
+        proof=self.dynamic_debug.setdefault('tracking_reacquisition',{})
+        proof.update(active=False,full_speed_rollout_ready=True,
+            full_planning_validation_pending=False,
+            full_planning_validation_complete=True,
+            live_prediction_ready=True)
+    def _live_traffic_reacquisition_hold_result(self,path,risk):
+        """Stop on a transient post-time-HOLD prediction without blocking.
+
+        The current path remains committed and motion remains closed.  A
+        newer source must rerun the unchanged map, obstacle, rollout and
+        traffic gates before reacquisition can complete.
+        """
+        reason='D_LIVE_TRAFFIC_REACQUISITION_HOLD'
+        proof=self.dynamic_debug.setdefault('tracking_reacquisition',{})
+        proof.update(active=True,full_planning_validation_pending=True,
+            live_prediction_ready=False,live_prediction_reason=risk.get('reason'),
+            zero_speed_required=True,committed_path_preserved=True,
+            precision_limit_unchanged=.15)
+        self.dynamic_debug.update(decision=self.state,reason=reason,
+            kinematic_time_ready=True,
+            kinematic_time_hold=self.time_uncertainty_hold_snapshot())
+        result=self._result(path,speed_cap=0.)
+        result.update(reason=reason,kinematic_time_hold=True,
+            kinematic_time_precision_limit=.15)
+        return result
     def _obstacle_safety(self,first,second,obstacles,*,prepared=None):
         original=super()._obstacle_safety
         bounds=getattr(self,'_d_rollout_collision_bounds',None)
@@ -425,9 +487,17 @@ class DynamicPlanner(Static20Planner):
                     and not isinstance(gap,(bool,np.bool_))
                     and math.isfinite(float(gap)) else -math.inf)
                 proven=isinstance(hint,dict) and hint.get('proven') is True
-                selection_ready=(isinstance(hint,dict) and
-                    (hint.get('selection_ready') is True or
-                     (score>=float(hint.get('selection_required_gap_m',.85)))))
+                selection_ready=False
+                if isinstance(hint,dict):
+                    # An explicit owner result may carry candidate-specific
+                    # repeatability reserve.  The legacy score fallback is
+                    # only for old/test providers that omit selection_ready;
+                    # it must never override an explicit False.
+                    if 'selection_ready' in hint:
+                        selection_ready=hint.get('selection_ready') is True
+                    else:
+                        selection_ready=(score>=float(
+                            hint.get('selection_required_gap_m',.85)))
                 ranked.append((option,offset,hint,score,ordinal,proven,
                     selection_ready))
             # Prefer the smallest candidate that also carries the repeated-
@@ -509,6 +579,8 @@ class DynamicPlanner(Static20Planner):
                 for section in ('approach','entry','back'):
                     reason=self._path_safety(m[section],(),self.config.avoid_speed_kmh,geometry_check=False)
                     if reason:check['rejected_primitive']=section;break
+            if not reason and not geometry_only:
+                self._install_path_corridor(m['points'])
             if not reason:reason=self._dynamic_rollout(m['points'],pose,self.config.avoid_speed_kmh,kwargs['actual_curvature'],safe_raw)
             if not reason and hasattr(pair,'native_handoff_reference'):
                 from edgenode_planning.lane_geometry import curvature_at
@@ -518,11 +590,11 @@ class DynamicPlanner(Static20Planner):
                     curvature_at(pair.original,m['return_end_s']),safe_raw)
                 check['native_handoff_controller_proof']=dict(ready=not reason,reason=reason,
                     all_original_gates_retained=True,no_current_motion_permission=True)
-            if reason:check['rejected']=reason;self.selected=None;self.pair=None;self._road_area=None;continue
+            if reason:check['rejected']=reason;self.selected=None;self.pair=None;self._road_area=None;self._d_path_corridor=None;continue
             if not geometry_only:
                 risk=assess(m['points'],pose,max(kwargs['speed_kmh'],self.config.avoid_speed_kmh),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=measured_speed,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)
                 check['timed_prediction']=risk
-                if not risk['ready']:check['rejected']=risk['reason'];self.selected=None;self.pair=None;self._road_area=None;continue
+                if not risk['ready']:check['rejected']=risk['reason'];self.selected=None;self.pair=None;self._road_area=None;self._d_path_corridor=None;continue
             else:check['timed_permission_not_evaluated']=True
             self.dynamic=dict(m,lead_id=lead['track']['id'],tracker_session=value['tracker_session_id'],original_ids=ids)
             self._original=pair.original;setattr(self,pair.side+'_lane',pair.adjacent);self.state='AVOID_ENTRY';self.reason='';self.entry_commits+=1;self.dynamic_pose=pose
@@ -530,7 +602,7 @@ class DynamicPlanner(Static20Planner):
             return True
         return False
     def _clear_proposed_selection(self):
-        self.selected=None;self.pair=None;self._road_area=None;self._boundary_check_mode='diagnostic'
+        self.selected=None;self.pair=None;self._road_area=None;self._boundary_check_mode='diagnostic';self._d_path_corridor=None
     def _optional_source_budget(self,value,reserve_s):
         # Optional lateral work may yield, never publish a new command, when
         # the ORIGINAL source cannot cover the next measured work segment.
@@ -603,7 +675,9 @@ class DynamicPlanner(Static20Planner):
         reason=self._path_safety(d['points'],raw+static,speed,native_reference=True)
         timing['path_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         self._optional_source_budget(value,.085)
-        if not reason:reason=self._dynamic_rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
+        if not reason:
+            self._install_path_corridor(d['points'])
+            reason=self._dynamic_rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
         timing['rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
         self._optional_source_budget(value,.025)
         if reason:
@@ -832,11 +906,18 @@ class DynamicPlanner(Static20Planner):
         if not risk['ready']:
             observer=getattr(self,'live_prediction_failure_observer',None)
             if observer is not None:observer(path,pose,prediction_speed,prediction_tracks,self.body,prediction_options,risk)
-        if reason or not risk['ready']:return self.stop('D_LIVE_'+(reason or risk['reason']))
+        if reason:return self.stop('D_LIVE_'+reason)
+        if not risk['ready']:
+            if self._time_uncertainty_reacquisition_active:
+                return self._live_traffic_reacquisition_hold_result(path,risk)
+            return self.stop('D_LIVE_'+risk['reason'])
+        if (self._time_uncertainty_reacquisition_active and
+                reacquisition_cap is None):
+            self._complete_time_uncertainty_reacquisition()
         if self.state=='RETURN' and station>=d['return_end_s']:
             original=sample(self.pair.original,station);lateral=math.dist(pose[:2],original[0][:2]);heading=abs(heading_error(pose[2],math.atan2(original[1][1],original[1][0])))
             if lateral<=.15 and heading<=math.radians(8):
-                self.dynamic=None;self.dynamic_completed+=1;self.state='NORMAL';self.selected=None;self.pair=None;self._road_area=None;self.normal_guard.previous_pose=pose
+                self.dynamic=None;self.dynamic_completed+=1;self.state='NORMAL';self.selected=None;self.pair=None;self._road_area=None;self._d_path_corridor=None;self.normal_guard.previous_pose=pose
                 self.dynamic_debug.update(decision='COMPLETED',actual_return_lateral_m=lateral)
                 return self._result(reference)
         self.dynamic_debug['decision']=self.state

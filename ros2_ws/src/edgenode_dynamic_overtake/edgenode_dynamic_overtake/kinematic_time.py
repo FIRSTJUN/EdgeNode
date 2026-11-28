@@ -27,6 +27,9 @@ class KinematicTimeHistory:
         self.rows=deque(maxlen=500)
         self.max_gap_ns=round(max_gap_s*1e9)
         self._last_native_estimate=None
+        self._recovery_estimate_cache={}
+        self._recovery_cache_hits=0
+        self._recovery_cache_misses=0
 
     def add(self,stamp,position,reported_speed_mps):
         if (type(stamp) is not int or stamp<=0 or len(position) not in (2,3) or
@@ -38,7 +41,8 @@ class KinematicTimeHistory:
         if self.rows:
             dt=(stamp-self.rows[-1][0])/1e9
             if math.dist(position,self.rows[-1][1])>5.+80.*dt:
-                self.rows.clear();self._last_native_estimate=None;relocated=True
+                self.rows.clear();self._last_native_estimate=None
+                self._recovery_estimate_cache.clear();relocated=True
         self.rows.append((stamp,tuple(position),reported_speed_mps))
         return relocated
 
@@ -212,7 +216,22 @@ class KinematicTimeHistory:
             return current
         proof=[]
         for source in sources:
-            value=current if source==last else self.estimate(source)
+            if source==last:value=current
+            elif source in self._recovery_estimate_cache:
+                value=self._recovery_estimate_cache[source]
+                self._recovery_cache_hits+=1
+            else:
+                # A recovery source comes directly from ``self.rows`` and is
+                # therefore an exact past source.  Its fixed-window estimate
+                # cannot change when newer rows arrive; cache the result
+                # instead of rebuilding both 1.8 s and 0.9 s windows on every
+                # publication.
+                value=self.estimate(source)
+                self._recovery_estimate_cache[source]=value
+                self._recovery_cache_misses+=1
+                if len(self._recovery_estimate_cache)>64:
+                    del self._recovery_estimate_cache[
+                        min(self._recovery_estimate_cache)]
             row=self._recovery_validation_row(value,source)
             if row is None:return current
             proof.append(row)

@@ -12,8 +12,55 @@ from .fixed_path_work import control_local_path,prepare
 from edgenode_planning.lane_geometry import arc
 from edgenode_planning.search_budget import check as check_search_budget
 from edgenode_planning.static_obstacle_planner import bicycle_step
+from edgenode_planning.lattice_path import poses
 from .command_envelope import D_PREDICTION_TIME_SEC
 from .vector_pp import PreparedLookahead
+
+
+class CertifiedPathCorridor:
+    """Exact map-safe tube proved by the immediately preceding path sweep.
+
+    The certificate never proves obstacle clearance or controller tracking.
+    It only lets a rollout skip duplicate immutable-map queries when its exact
+    swept body is wholly covered by the union of path sweeps that were already
+    checked with the unchanged tracking margin.  Any context mismatch or
+    coverage miss falls back to the original map and boundary checks.
+    """
+    def __init__(self,owner,points):
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        from shapely.prepared import prep
+        margin=owner.config.tracking_limit_m+owner._planning_tracking_reserve
+        shapes=[];path_poses=poses(points)
+        for first,second in zip(path_poses,path_poses[1:]):
+            swept=owner._fixed_body_geometry(first,second)[0]
+            shape=Polygon(owner._inflate(swept,margin))
+            if shape.is_empty or not shape.is_valid:
+                raise ValueError('invalid certified path sweep')
+            shapes.append(shape)
+        if not shapes:raise ValueError('empty certified path corridor')
+        geometry=unary_union(shapes)
+        if geometry.is_empty or not geometry.is_valid:
+            raise ValueError('invalid certified path corridor union')
+        self.points=points;self.context=owner._geometry_context()
+        self.geometry=geometry;self.prepared=prep(geometry)
+        self.queries=0;self.hits=0
+
+    def covers(self,owner,geometry):
+        from shapely.geometry import Polygon
+        self.queries+=1
+        if self.context!=owner._geometry_context():return False
+        shape=Polygon(geometry[0])
+        if not shape.is_valid:return False
+        result=self.prepared.covers(shape)
+        self.hits+=int(result)
+        return result
+
+    def diagnostics(self):
+        return dict(queries=self.queries,hits=self.hits,
+            fallbacks=self.queries-self.hits,
+            only_immutable_map_queries_skipped=True,
+            obstacle_and_tracking_gates_retained=True)
 
 def _rollout_distance(self, speed, validation_speed_floor_kmh):
     """Return the unchanged rollout support for an explicitly capped speed.

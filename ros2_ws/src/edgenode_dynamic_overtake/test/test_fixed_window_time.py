@@ -120,6 +120,10 @@ def test_current_long_estimate_adds_three_recent_exact_ego_source_proofs():
         assert 0<=source-row['source_ns']<=RECOVERY_VALIDATION_MAX_AGE_NS
     assert {k:v for k,v in value.items()if k!='recovery_validation_sources'}==ordinary
     assert list(h.rows)==before
+    misses=h._recovery_cache_misses;hits=h._recovery_cache_hits
+    repeated=h.estimate_with_recovery_sources(source)
+    assert repeated==value and h._recovery_cache_misses==misses
+    assert h._recovery_cache_hits==hits+2
 
 
 def test_recovery_proof_never_searches_past_a_failing_recent_exact_source(monkeypatch):

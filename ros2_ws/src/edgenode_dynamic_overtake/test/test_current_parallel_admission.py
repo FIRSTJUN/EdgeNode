@@ -211,8 +211,9 @@ def test_geometry_worker_prefers_smallest_candidate_with_repeated_view_reserve(m
     p.network=SimpleNamespace(road_corridor=None)
     monkeypatch.setattr('edgenode_dynamic_overtake.native_section.first_native_section',lambda pair,network:pair)
     def clearance(candidate,*args,**kwargs):
-        gap={.35:.78,.5:.93}[candidate.clearance_offset_m]
-        return dict(proven=True,selection_ready=gap>=.85,minimum_gap_m=gap,
+        gap={.35:.90,.5:.93}[candidate.clearance_offset_m]
+        return dict(proven=True,selection_ready=candidate.clearance_offset_m==.5,
+            minimum_gap_m=gap,
             required_gap_m=.7,selection_required_gap_m=.85,
             live_collision_and_tracking_margin_m=.4,source_age_bound_s=.6,
             prediction_s=2.)
