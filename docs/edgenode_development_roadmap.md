@@ -1,3 +1,14 @@
+# 2026-11-29 Phase F 완료 — 전체 기본 경로 안정화는 후속
+
+F 통합 Launch에서 60 km/h 혼합 교통 두 주행이 모두 `NORMAL → AVOID_ENTRY →
+AVOID_HOLD → RETURN → NORMAL`, `dynamic_completed=1`, 충돌0, 실제 정지·복원을
+통과했다. r144는 RETURN 중 passed lead 소실과 공분산 포함 commit 간격 기반
+prediction handoff를 직접 관측했다. 관련204검사와 선택2패키지 빌드도 통과했다.
+[Phase F 완료 기록](s4_f_mixed_traffic.md)과
+[최소 증거](validation/s4_f_evidence.json)를 현재 기준으로 삼는다. 사용자가 Phase
+A와 현재 F에서 모두 관측한 기본 곡선 구간 정지는 별도 후속 이슈이며, F 추월·복귀
+완료 판정과 전체 경로 안정화 작업을 구분한다. 아래 기록은 각 당시 상태로 보존한다.
+
 # 2026-11-28 Phase E 완료 — Phase F 착수 위치
 
 A~D 성능 최적화 후 E 전용 Launch/설정에서 정차 버스 동치 차량 추월을 구현했다. 시작·장애물 위치를 바꾼 실제 MORAI 두 배치가 모두 `NORMAL → DETECT → AVOID_ENTRY → AVOID_HOLD → RETURN → NORMAL`, 충돌0, 실제 정지·복원을 통과했다. 변경 범위 집중42검사와 관련3패키지 빌드도 통과했다. [Phase E 구현·실주행 결과](s4_e_busstop_overtake.md)와 [최소 증거](validation/s4_e_evidence.json)를 현재 기준으로 삼는다. Phase E는 완료했으며 다음 작업은 Phase F 60 km/h 혼합 교통이다. 아래 기록은 당시 진행 상태로 보존한다.

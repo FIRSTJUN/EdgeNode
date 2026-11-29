@@ -1202,10 +1202,14 @@ class DynamicPlanner(Static20Planner):
             # reused only if the same mature ID returns below.
             persisted=getattr(self,'_phase_f_longitudinal_recovery',None)
             if persisted is not None:
-                missing_since=persisted.setdefault(
-                    'lead_missing_since_monotonic_s',time.monotonic())
-                if time.monotonic()-missing_since>.6:
+                if persisted.get('tracker_session')!=kwargs.get(
+                        'tracker_session_id'):
                     self._phase_f_longitudinal_recovery=None
+                else:
+                    missing_since=persisted.setdefault(
+                        'lead_missing_since_monotonic_s',time.monotonic())
+                    if time.monotonic()-missing_since>.6:
+                        self._phase_f_longitudinal_recovery=None
         current=normal.get('speed_cap_kmh');cap=cap if current is None else min(cap,current)
         if (lead is not None and
                 getattr(self,'mixed_traffic_normal_enabled',False) and
@@ -1228,7 +1232,7 @@ class DynamicPlanner(Static20Planner):
                 lead_track.get('motion_sigma_mps',math.inf))
             identity_sigma_valid=(isinstance(identity_sigma,(int,float)) and
                 not isinstance(identity_sigma,bool) and
-                math.isfinite(identity_sigma))
+                math.isfinite(identity_sigma) and identity_sigma>=0.)
             mature_lead=(lead_track.get('frames',0)>=25 and
                 lead_track.get('usable',True) and
                 not lead_track.get('missed',False) and
@@ -1236,7 +1240,9 @@ class DynamicPlanner(Static20Planner):
             same_persisted_lead=(kwargs.get('motion_authorized',False) and
                 reason in ('D_PASSING_UNPROVEN','D_KINEMATIC_TIME_WARMUP',
                     'D_VELOCITY_WARMUP') and mature_lead and
-                persisted.get('lead_id')==lead_track.get('id'))
+                persisted.get('lead_id')==lead_track.get('id') and
+                persisted.get('tracker_session')==kwargs.get(
+                    'tracker_session_id'))
             if not same_persisted_lead:
                 self._phase_f_longitudinal_recovery=None
                 persisted={}
@@ -2147,6 +2153,10 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug=dict(decision='WAIT_TRACKING_SOURCE',source_age_s=age if math.isfinite(age) else None)
             path=self.dynamic['points'] if self.dynamic is not None else reference
             result=self._result(path,speed_cap=0.);result['active']=self.dynamic is not None;return result
+        # Bind any persisted Phase-F longitudinal-only recovery proof to the
+        # current tracker owner session.  A tracker reset must never revive a
+        # same-numbered lead ID from an earlier session.
+        kwargs['tracker_session_id']=value.get('tracker_session_id')
         if self.dynamic is not None:self.dynamic_debug['admitted_rear_sources']=rear_sources
         # A missing/expired moving track is uncertainty, never a static target.
         # Phase E additionally prevents a one-frame far-face fragment of one

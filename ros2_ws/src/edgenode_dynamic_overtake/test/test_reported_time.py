@@ -29,6 +29,23 @@ def test_input_source_track_covariance_and_timestamps_remain_byte_value_exact():
     assert converted['tracks'][0]['d_source_motion']['covariance']==raw['tracks'][0]['covariance']
 
 
+def test_source_identity_sigma_survives_reported_time_warmup_inflation():
+    raw=fixture(.75,.15);original=deepcopy(raw)
+    track=reported_time_view(raw)['tracks'][0]
+
+    assert raw==original and 'reported_motion_confidence' not in raw['tracks'][0]
+    assert track['motion_sigma_mps']>.3
+    assert track['d_source_motion']['motion_sigma_source_mps']==pytest.approx(.2)
+    assert 'd_motion_sigma_basis' not in track
+
+
+@pytest.mark.parametrize('sigma',[None,True,-.1,float('nan'),float('inf'),'bad'])
+def test_invalid_source_identity_sigma_is_never_preserved(sigma):
+    raw=fixture();raw['tracks'][0]['motion_sigma_mps']=sigma
+    track=reported_time_view(raw)['tracks'][0]
+    assert 'motion_sigma_source_mps' not in track['d_source_motion']
+
+
 def test_relative_velocity_uses_actual_nested_source_pose_contract():
     raw=fixture();raw['ego_source_pose']=[[0.,0.,0.],1.]
     raw['kinematic_time']['reported_ego_speed_mps_at_source']=3.

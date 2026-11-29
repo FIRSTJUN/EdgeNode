@@ -122,8 +122,16 @@ def reported_time_view(value):
                                         rate_std=std,basis=BASIS,**extra),
                    d_velocity_basis='EGO_REPORTED_SPEED_TIME_UNITS')
         sigma=raw.get('motion_sigma_mps')
-        if isinstance(sigma,(float,int))and math.isfinite(sigma):
+        if (type(sigma) in (float,int) and math.isfinite(sigma) and
+                sigma>=0.):
             track['motion_sigma_mps']=math.hypot(sigma/rate,float(np.linalg.norm(velocity))*future_std/rate**2)
+            # Preserve the original source-clock identity uncertainty even
+            # when the stricter physical-motion fit is temporarily absent.
+            # This value is never the reported-time motion gate below; Phase
+            # F may only use it to retain an already-proved, same-ID native-
+            # lane longitudinal recovery token.  Lateral/ENTRY admission
+            # continues to use the converted uncertainty and all live gates.
+            track['d_source_motion']['motion_sigma_source_mps']=sigma
         confidence=raw.get('reported_motion_confidence')
         if confidence is not None:
             numbers=('motion_sigma_mps','position_sigma_mps','clock_time_error_speed_bound_mps','position_measurement_variance','kinematic_span_s','source_span_s','position_regression_denominator_s2')
@@ -149,7 +157,6 @@ def reported_time_view(value):
             # unchanged and retains the independent-scatter/phase/drift floor.
             track['motion_sigma_mps']=confidence['motion_sigma_mps']
             track['d_motion_sigma_basis']=MOTION_CONFIDENCE_BASIS
-            track['d_source_motion']['motion_sigma_source_mps']=sigma
         track['speed_mps']=float(np.linalg.norm(velocity)/rate)
         ego=value.get('ego_source_pose');ego_speed=evidence.get('reported_ego_speed_mps_at_source')
         if ego is not None and isinstance(ego_speed,(float,int))and math.isfinite(ego_speed):

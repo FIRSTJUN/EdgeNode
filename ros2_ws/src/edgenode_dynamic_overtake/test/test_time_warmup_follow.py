@@ -180,7 +180,10 @@ def test_phase_f_time_warmup_uses_raw_conflict_as_stationary_lead():
 def test_phase_f_known_lead_preserves_approach_at_reacquisition_speed():
     planner = follow_owner()
     planner._proposal_future = object()
-    lead = dict(gap_m=74.0, forward_speed_mps=14.0 / 3.6)
+    lead = dict(track=dict(id=7, frames=30, usable=True, missed=False,
+                motion_sigma_mps=.6,
+                d_source_motion=dict(motion_sigma_source_mps=.1)),
+                gap_m=74.0, forward_speed_mps=14.0 / 3.6)
 
     result = planner._follow(
         REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
@@ -193,6 +196,27 @@ def test_phase_f_known_lead_preserves_approach_at_reacquisition_speed():
     assert proof['preparation_speed_basis'] == 'SAFE_REACQUISITION_ONLY'
     assert proof['geometry_preparation_grants_no_lateral_permission'] is True
     assert proof['current_raw_stopping_cap_unchanged'] is True
+
+
+def test_phase_f_recovery_never_crosses_tracker_session():
+    planner = follow_owner()
+    planner._proposal_future = object()
+    planner._entry_speed = lambda: 30.0
+    planner._phase_f_longitudinal_recovery = dict(
+        ready=True, lead_id=7, tracker_session='old-session',
+        lateral_permission=False, entry_permission=False)
+    lead = dict(track=dict(id=7, frames=30, usable=True, missed=False,
+                motion_sigma_mps=.6,
+                d_source_motion=dict(motion_sigma_source_mps=.1)),
+                gap_m=42.0, forward_speed_mps=8.0 / 3.6)
+
+    result = planner._follow(
+        REFERENCE, (), POSE,
+        dict(motion_authorized=True, tracker_session_id='new-session'),
+        lead=lead, reason='D_VELOCITY_WARMUP')
+
+    assert result['speed_cap_kmh'] == pytest.approx(5.0)
+    assert planner._phase_f_longitudinal_recovery is None
 
 
 def test_phase_f_current_owner_proof_can_recover_to_entry_speed_only():

@@ -1,11 +1,30 @@
 """Phase F 60 km/h mixed traffic using the preserved A through E stack."""
 import os
+from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription,
+    OpaqueFunction, SetEnvironmentVariable)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration
+
+
+_REQUIRED_RMEM_MAX = 8 * 1024 * 1024
+
+
+def _require_udp_receive_buffer(_context):
+    path = Path('/proc/sys/net/core/rmem_max')
+    try:
+        actual = int(path.read_text().strip())
+    except (OSError, ValueError) as error:
+        raise RuntimeError(
+            f'Phase F cannot verify net.core.rmem_max from {path}: {error}') from error
+    if actual < _REQUIRED_RMEM_MAX:
+        raise RuntimeError(
+            'Phase F requires net.core.rmem_max >= 8388608 before Launch; '
+            f'current value is {actual}. Set it on the MORAI host first.')
+    return []
 
 
 def generate_launch_description():
@@ -96,8 +115,18 @@ def generate_launch_description():
         'fallback_transport_profile_file')
     e_launch = os.path.join(get_package_share_directory('edgenode_bringup'),
         'launch', 's4_e_busstop.launch.py')
-    arguments.append(IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(e_launch),
-        launch_arguments={name: LaunchConfiguration(name)
-            for name in names}.items()))
+    profile = LaunchConfiguration('fallback_transport_profile_file')
+    arguments.extend([
+        OpaqueFunction(function=_require_udp_receive_buffer),
+        # Every DDS participant must request the proved 8 MiB UDP receive
+        # buffer. Passing the profile only to the rear fallback participant
+        # leaves the main/coordinator/planning sockets at the kernel default.
+        SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', profile),
+        SetEnvironmentVariable('FASTDDS_DEFAULT_PROFILES_FILE', profile),
+        SetEnvironmentVariable('EDGENODE_D_FALLBACK_DDS_PROFILE', profile),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(e_launch),
+            launch_arguments={name: LaunchConfiguration(name)
+                for name in names}.items()),
+    ])
     return LaunchDescription(arguments)
