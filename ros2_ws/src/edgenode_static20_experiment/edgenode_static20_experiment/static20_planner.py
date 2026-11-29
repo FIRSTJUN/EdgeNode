@@ -74,7 +74,9 @@ class Static20Planner(LaneCandidatePlanner):
                 self._last_pose=pose;self._detected_count=normal['detected_object_count'];self._path_obstacle_count=normal['path_obstacle_count']
                 result=self._result(reference);result.update(active=False,speed_cap_kmh=normal['speed_cap_kmh'],
                     phase_a_normal_guard_implementation_sha256=normal['phase_a_implementation_sha256'],
-                    phase_a_normal_safety=normal['phase_a_normal_safety'],clearance_m=normal['clearance_m'])
+                    phase_a_normal_safety=normal['phase_a_normal_safety'],clearance_m=normal['clearance_m'],
+                    boundary_contact_reason=normal['boundary_contact_reason'],
+                    boundary_check_mode=normal['boundary_check_mode'])
                 return result
         elif guard is not None and len(reference)>=2 and kwargs.get('observation_valid',True):
             index=PolylineIndex(reference);ego=max(0.,min(index.lengths[-1],index.project(pose[:2])))

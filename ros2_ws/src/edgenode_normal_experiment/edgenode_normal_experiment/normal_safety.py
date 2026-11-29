@@ -12,7 +12,6 @@ from edgenode_planning.static_obstacle_planner import StaticObstaclePlanner
 from edgenode_planning.avoidance_geometry import obstacle_polygons,inflate,swept_body
 from edgenode_planning.lane_geometry import PolylineIndex,arc,sample
 from edgenode_planning.lattice_path import poses
-from edgenode_planning.route_clearance import boundary_contacts,_permission
 from .provenance import implementation_sha256
 from .observation_memory import NormalObservationMemory
 
@@ -62,21 +61,19 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
     def _map_reason(self,first,second):
         polygon=swept_body(self.body,first,second);boundaries=self.network.boundaries
         road=getattr(self.network,'road_corridor',None)
-        if road is None or not road.covers(polygon):return 'NORMAL_ROAD_CONTAINMENT_UNPROVEN'
+        if road is None or not road.covers(polygon):
+            self._boundary_check_mode='normal_safety'
+            return 'NORMAL_ROAD_CONTAINMENT_UNPROVEN'
         reason=boundaries.swept_reason(polygon)
-        if reason.startswith('PHYSICAL_BOUNDARY_COLLISION'):return reason
-        contacts=boundary_contacts(boundaries,polygon)
-        if not contacts:return ''
-        route=self.route_provider() or {};allowed=set()
-        for certificate in route.get('normal_merge_corrections',[]):
-            original=certificate['original_link_id'];target=certificate['target_link_id'];side=certificate['direction']
-            source=_permission(boundaries,original,target,side)
-            if source is None or source['ID']!=certificate['shared_boundary_id']:continue
-            index=PolylineIndex(self.network.links[original]['points']);station=index.project(second[:2])
-            if certificate['merge_start_m']-self.body.wheelbase_m-self.body.front_overhang_m<=station<=certificate['merge_start_m']+certificate['transition_m']+self.body.rear_overhang_m:
-                allowed.add(source['ID'])
-        forbidden=contacts-allowed
-        return 'NORMAL_FORBIDDEN_BOUNDARY:'+next(iter(sorted(forbidden))) if forbidden else ''
+        self._boundary_contact_reason=reason
+        # Preserve the completed base contract: an ordinary B2 marking is a
+        # diagnostic while NORMAL owns the unchanged route.  The same marking
+        # remains a hard gate in every active avoidance body/candidate check.
+        if reason.startswith('LANE_BOUNDARY_COLLISION:'):return ''
+        # C3 physical contacts, invalid physical sweeps and any future unknown
+        # boundary reason stay fail-closed.
+        if reason:self._boundary_check_mode='normal_safety'
+        return reason
     def plan(self,reference,groups,pose,**kwargs):
         began=time.perf_counter();speed=kwargs.get('speed_kmh',0.);now=kwargs.get('now_sec',time.monotonic())
         if self.state=='BLOCKED':return self._result()
@@ -84,7 +81,7 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             not kwargs.get('observation_valid',True) or self._last_now is not None and now<self._last_now):
             return self._block('NORMAL_INVALID_OR_STALE_INPUT')
         detected=obstacle_polygons(groups);self._last_now=now;self._last_pose=pose;self._detected_count=len(detected)
-        self.normal_cap=None;self.reason='';self.normal_debug={};self._boundary_check_mode='normal_safety'
+        self.normal_cap=None;self.reason='';self.normal_debug={};self._boundary_check_mode='diagnostic'
         reason=self._map_reason(self.previous_pose or pose,pose);self.previous_pose=pose
         if reason:return self._block(reason)
         index=PolylineIndex(reference);ego=max(0.,min(index.lengths[-1],index.project(pose[:2])))

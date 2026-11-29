@@ -62,7 +62,7 @@
     avoidance_transition_search_step_m: 2.0
     avoidance_use_ego_status: true
     avoidance_wheelbase_m: 2.84
-    cruise_speed_kmh: 20.0
+    cruise_speed_kmh: 60.0
     current_link_topic: /planning/current_link
     curve_curvature_threshold: 0.02
     drive_duration_sec: 3600.0
@@ -100,7 +100,9 @@
     normal_occlusion_speed_enabled: true
     normal_physical_lateral_acceleration_mps2: 9.0
     normal_surveyed_center_correction_enabled: true
-    normal_tracking_lateral_acceleration_mps2: 3.0
+    # Keep the 60 km/h cruise from overrunning the certified 0.15 m curve
+    # tracking reserve.  This matches the proved avoidance lateral limit.
+    normal_tracking_lateral_acceleration_mps2: 1.5
     obstacle_points_per_cluster: 8
     obstacle_topic: /planning/obstacles
     phase_b_normal_tracking_clearance_enabled: true
@@ -147,7 +149,7 @@
     s4_sensor_timeout_sec: 0.6
     s4_sensor_validation_enabled: true
     sharp_curvature_threshold: 0.03
-    sharp_curve_speed_kmh: 20.0
+    sharp_curve_speed_kmh: 30.0
     speed_anticipatory_enabled: true
     speed_curvature_hysteresis: 0.005
     speed_curvature_persistence_m: 2.0

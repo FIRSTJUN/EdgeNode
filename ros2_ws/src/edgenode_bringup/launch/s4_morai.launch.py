@@ -138,7 +138,7 @@ def generate_launch_description():
         ('enable_drive','false'),('speed_kmh','60.0'),
         ('planning_profile_file',''),
         ('cruise_speed_kmh',LaunchConfiguration('speed_kmh')),
-        ('sharp_curve_speed_kmh','30.0'),('avoidance_speed_kmh','10.0'),
+        ('sharp_curve_speed_kmh','30.0'),('avoidance_speed_kmh','20.0'),
         ('avoid_speed_kmh',LaunchConfiguration('avoidance_speed_kmh')),
         ('hold_duration_s','3.0'),('drive_duration_sec','3600.0'),
         ('s4_deceleration_mps2','2.0'),

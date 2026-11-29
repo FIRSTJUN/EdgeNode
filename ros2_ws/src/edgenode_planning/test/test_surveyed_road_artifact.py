@@ -33,6 +33,10 @@ def test_surveyed_island_remains_excluded_from_overlapping_positive_surfaces_and
     with patch('edgenode_planning.hdmap_audit.read_layer',side_effect=reader):road=load_artifact(file,digest,network)
     body=morai_sonata_collision_envelope()
     for candidate in [road,pickle.loads(pickle.dumps(road))]:
+        assert len(candidate._surveyed_negative_islands)==1
+        assert candidate._surveyed_negative_islands[0][0]==('I',)
+        assert candidate._surveyed_negative_islands[0][1].bounds==(
+            8.,-.5,10.,.5)
         assert candidate.covers(body.polygon(3.,0.,0.))
         assert not candidate.covers(body.polygon(8.,0.,0.))
         assert not any(low<=0<=high for low,high in candidate.cross_section((9.,0.),(0.,1.)))

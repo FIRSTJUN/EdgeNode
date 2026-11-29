@@ -26,7 +26,13 @@ def remaining_route(planner, saved_start, waypoints, current):
     return result['remaining_waypoints'],result
 
 
-def active_mission_matches(full_points,current_suffix_points,active_points):
+def _same_point(first,second,tolerance=1e-6):
+    return (len(first)>=3 and len(second)>=3 and
+        math.dist(first[:3],second[:3])<=tolerance)
+
+
+def active_mission_matches(full_points,current_suffix_points,active_points,
+                           required_waypoints=()):
     """Accept the fixed saved mission, including its already travelled prefix.
 
     Reapplying identical parameters intentionally preserves protected progress.
@@ -34,7 +40,24 @@ def active_mission_matches(full_points,current_suffix_points,active_points):
     """
     offset=len(full_points)-len(active_points)
     current_offset=len(full_points)-len(current_suffix_points)
-    return bool(active_points) and 0<=offset<=current_offset and active_points==full_points[offset:]
+    exact=(bool(active_points) and 0<=offset<=current_offset and
+        active_points==full_points[offset:])
+    if exact:return True
+    # Surveyed-center and directed-merge corrections intentionally add and
+    # move interior samples.  They preserve every requested route node and
+    # the mission endpoints, so validate that route identity instead of
+    # requiring the corrected path to equal raw MGeo point-for-point.
+    if (not active_points or not required_waypoints or current_offset<0 or
+            not _same_point(active_points[-1],full_points[-1])):return False
+    if not any(_same_point(active_points[0],point)
+               for point in full_points[:current_offset+1]):return False
+    cursor=0
+    for waypoint in required_waypoints:
+        match=next((index for index in range(cursor,len(active_points))
+                    if _same_point(active_points[index],waypoint)),None)
+        if match is None:return False
+        cursor=match
+    return True
 
 
 def main():
@@ -97,6 +120,13 @@ def main():
             Parameter('route_start_link_id',value=args.saved_start_link).to_parameter_msg(),
             Parameter('route_node_ids',Parameter.Type.STRING_ARRAY,saved).to_parameter_msg()])).result
         if not response.successful:raise RuntimeError(response.reason)
+        route_names=['enable_drive','route_start_link_id','route_node_ids']
+        route_params=dict(zip(route_names,map(parameter_value_to_python,
+            call(getter,GetParameters.Request(names=route_names)).values)))
+        if (route_params['enable_drive'] or
+                route_params['route_start_link_id']!=args.saved_start_link or
+                route_params['route_node_ids']!=saved):
+            raise RuntimeError('saved route parameter readback mismatch')
         applied=time.monotonic()
         if args.start:
             reset=call(node.create_client(Trigger,'/planning/reset_avoidance'),Trigger.Request())
@@ -112,7 +142,10 @@ def main():
                         and not sensor.get('latched_reason') and latest['fsm'].data=='READY'):continue
                 if received.get('global',0)<=applied:continue
                 points=[[p.pose.position.x,p.pose.position.y,p.pose.position.z] for p in latest['global'].poses]
-                if not active_mission_matches(full_points,result['points'],points):continue
+                required=[planner.nodes_by_id[node_id]['point']
+                          for node_id in remaining]
+                if not active_mission_matches(full_points,result['points'],points,
+                                              required):continue
                 ego=latest['ego']
                 if math.hypot(ego.velocity.x,ego.velocity.y,ego.velocity.z)*3.6>=.2:continue
                 if node.count_publishers('/ctrl_cmd')!=1:raise RuntimeError('exactly one Control publisher required')

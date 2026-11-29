@@ -5,8 +5,8 @@ from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
 
 fixture=runpy.run_path(str(pathlib.Path(__file__).parents[2]/'edgenode_normal_experiment/test/test_normal_safety.py'))
 PATH=fixture['PATH'];box=fixture['box']
-def planner():
-    normal=fixture['planner']()
+def planner(**normal_overrides):
+    normal=fixture['planner'](**normal_overrides)
     p=Static20Planner(normal.network,config=replace(normal.config,integrated_strategy=True),weights=normal.weights,body=normal.body,route_provider=lambda:{})
     p._refresh_normal_bank=lambda kwargs:None
     return p
@@ -18,6 +18,23 @@ def test_clear_normal_path_keeps_phase_a_guard_and_never_invokes_lateral_plannin
         result=p.plan(PATH,[],(0.,0.,0.),speed_kmh=60.,now_sec=0.,observation_stamp_ns=1)
         assert not result['blocked'] and not result['active'] and result['points']==PATH
         assert result['phase_a_normal_guard_implementation_sha256'] and result['phase_b_implementation_sha256']
+    finally:p.close()
+
+def test_b2_diagnostic_is_not_promoted_to_a_phase_b_stop(monkeypatch):
+    def forbidden(*args,**kwargs):raise AssertionError('unexpected lateral planner invocation')
+    monkeypatch.setattr(LaneCandidatePlanner,'plan',forbidden)
+    reason='LANE_BOUNDARY_COLLISION:B219BS011367';p=planner(boundary_reason=reason)
+    try:
+        result=p.plan(PATH,[],(0.,0.,0.),speed_kmh=20.,now_sec=0.,observation_stamp_ns=1)
+        assert not result['blocked'] and result['state']=='NORMAL' and result['points']==PATH
+        assert result['boundary_contact_reason']==reason
+    finally:p.close()
+
+def test_physical_boundary_is_still_promoted_to_a_phase_b_stop():
+    p=planner(boundary_reason='PHYSICAL_BOUNDARY_COLLISION:C3')
+    try:
+        result=p.plan(PATH,[],(0.,0.,0.),speed_kmh=20.,now_sec=0.,observation_stamp_ns=1)
+        assert result['blocked'] and result['reason']=='B_NORMAL_PHYSICAL_BOUNDARY_COLLISION:C3'
     finally:p.close()
 
 def test_current_risk_starts_original_confirmation_without_waiting_for_surface_shape_confirmation(monkeypatch):

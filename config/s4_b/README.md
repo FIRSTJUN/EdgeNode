@@ -1,10 +1,8 @@
 # Phase B opt-in profiles
 
-These profiles are separate from `config/s4_v61` and `config/s4_a`.
-`planning_10.yaml` and `planning_15.yaml` preserve the corresponding v61
-qualified Planning values, adding the explicit B-only
-`phase_b_normal_tracking_clearance_enabled` startup choice. `planning_20.yaml` changes only the avoidance
-ceiling from the 15 profile to 20 km/h. Cruise/sharp targets remain 60/30.
+The canonical B profile is `planning_20.yaml`: NORMAL/SHARP targets are
+60/30 km/h and static avoidance is 20 km/h. Historical 10/15 km/h profiles
+were removed so they cannot be selected accidentally.
 The dedicated B node, not the original v61 planner, owns B integration.
 
 ```bash

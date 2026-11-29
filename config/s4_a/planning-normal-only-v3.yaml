@@ -4,7 +4,7 @@
     avoidance_acquisition_end_region_m: 2.0
     avoidance_acquisition_heading_rad: 0.13962634015954636
     avoidance_acquisition_lateral_m: 0.15
-    avoidance_avoid_speed_kmh: 10.0
+    avoidance_avoid_speed_kmh: 20.0
     avoidance_boundary_dir: /workspace/local_data/kcity_hdmap
     avoidance_command_delay_s: 0.1
     avoidance_continuous_lane_follow: true
@@ -98,7 +98,9 @@
     normal_occlusion_speed_enabled: true
     normal_physical_lateral_acceleration_mps2: 9.0
     normal_surveyed_center_correction_enabled: true
-    normal_tracking_lateral_acceleration_mps2: 3.0
+    # Keep the 60 km/h cruise from overrunning the certified 0.15 m curve
+    # tracking reserve.  This matches the proved avoidance lateral limit.
+    normal_tracking_lateral_acceleration_mps2: 1.5
     obstacle_points_per_cluster: 8
     obstacle_topic: /planning/obstacles
     phase_a_motion_mode: NORMAL_SAFETY_ONLY

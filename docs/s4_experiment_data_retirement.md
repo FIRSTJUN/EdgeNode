@@ -1,5 +1,69 @@
 # 사용 완료 실험 원본 정리 — 2026-11-22
 
+## 2026-11-29 A~F 완료 후 프로젝트 최소화
+
+Phase F 완료 커밋 `29a218d` 이후 현재 실행 의존성을 기준으로 과거 rosbag,
+ray/CDR, 중복 samples/Global Path 사본, 임시 복원 자료, 로그와 디버그 프레임을
+삭제했다. `local_data`는 약 186GB에서 약 90MB로 축소했다. 원시 자료는 로컬에서
+복구할 수 없으며 완료 결과는 커밋된 `docs/validation/` 요약으로 보존한다.
+
+실행에 필요한 `kcity_mgeo`, `kcity_hdmap`, `kcity_routes`, `map_original`,
+`surveyed-roads-v37.json`, v61 최소 재현 묶음과 F r143/r144 결과는 유지했다.
+고정 센서 런타임 설정 `config/s4_d/user_fixed_sensors_20261120.json`도 유지한다.
+사용자 MORAI 저장 `new_sonata.json`은 컨테이너 작업공간에서 발견되지 않았으므로
+호스트 원본을 건드리지 않았으며 별도 보존 확인이 필요하다.
+
+추가로 root 소유 D83 압축 원본 약 11.8MB는 관리자 비밀번호가 없어 남아 있다.
+그 외 별도 `rosbags` Git/LFS 캐시, `logs`, `debug_frames`, ROS root log는
+삭제했다. 아래 과거 영수증 경로는 당시 작업의 역사 기록이며 현재 파일이
+존재하거나 원시 재생이 가능하다는 뜻이 아니다.
+
+## 2026-11-29 기본 주행 안정화 일시 중단 체크포인트
+
+Phase F 완료 커밋 `29a218d`를 기준으로 A~F 기능을 보존하면서 프로젝트 정리와
+기본 주행 안정화를 진행했다. 일반 주행 60km/h, 급커브 30km/h, 정적 장애물
+회피 20km/h, F 동적 차량 추월 30km/h를 활성 통합 설정의 목표값으로 정리했다.
+일반 주행에 남아 있던 과거 시험용 저속 프로필과 중복 실행기·감독/감사 도구는
+제거했다. 안전 상태에 한정된 HOLD·proved-prefix 감속과 Phase E road-offset
+fallback 10km/h는 제거하지 않았다. 마지막 값은 일반 주행 제한이 아니며 정적
+회피 20km/h 실주행 검증 전까지 유지한 미완료 항목이다.
+
+장애물 없는 기본 곡선의 false stop 개선으로 정상 주행의 B2 도색 경계는 진단
+판정으로 분리하고 C3 물리 경계와 도로 containment hard gate는 유지했다. 고정
+C3 구조물은 pin된 surveyed artifact와 현재 source의 원시 조각으로만 식별하고,
+현재 원시 충돌 형상은 그대로 보존하면서 동일 구조물의 누적 static history만
+중복 제거하도록 했다. 음영 섬 상단 센서 jitter는 기존 0.25m 장애물 margin
+안에서 centroid와 조각 조건을 동일하게 맞췄다. MOVING/STATIC, velocity-valid,
+actor 이력, 현재 source 불일치 및 support 밖 형상은 계속 기존 fail-closed 경로를
+사용한다. 이 상태에서 집중 검사 45개와 `edgenode_planning`,
+`edgenode_dynamic_overtake`, `edgenode_bringup` 세 패키지 빌드가 통과했으며,
+이번 일시 중단 요청 뒤에는 추가 빌드·검사·실주행을 수행하지 않았다.
+
+기본 주행 안정화는 아직 완료되지 않았다. A102의 `A219BS010111` 부근에서
+센서 HOLD 복구 직후 `D_FOLLOW_NORMAL_BODY_OR_REFERENCE_COLLISION`이 재발했다.
+실제 현재 raw와 reference clearance는 안전했지만 SceneMemory가 새
+`missed=True`, `motion=UNKNOWN`, `velocity_valid=False` 트랙을 4.93x2.12m
+passenger prior로 팽창시키는 경로를 재현했다. 다음 재개점은 현재 exact
+pinned-island raw proof가 있고 같은 island의 raw 조각이 2개 이상이거나 이전
+raw-only 증명이 있을 때에만 padded raw union을 유지하는 것이다. MOVING/STATIC,
+velocity/actor 이력, 현재 proof 부재, malformed 형상 또는 0.25m support 밖은
+반드시 기존 passenger projection을 유지한다. 이 후속 수정은 아직 구현·빌드·
+실주행하지 않았다.
+
+재개 시 위 missed-UNKNOWN 최소 수정부터 적용하고 A102 구간을 다시 통과한 뒤,
+18개 경유지 전체 경로에서 직선 60km/h 가속, 급커브/S자 30km/h 감속, 곡선 후
+60km/h 복귀와 목적지 자동 정지를 반복 확인한다. 전체 경로 반복 완주와 영구
+`/etc/sysctl.d` DDS 수신 버퍼 설정은 미완료다. 런타임 `rmem_max`는 8MiB였지만
+영구 호스트 설정은 관리자 승인 전 적용하지 않았다.
+
+일시 중단 시 센서 Wi-Fi `192.168.0.149`와 DDS를 복구한 뒤 정상 parameter
+서비스로 `enable_drive=false`를 적용했다. `DISABLED`, 실제 차량 속도 약
+0m/s, 실제 브레이크 0.8, 제어 명령 속도 0·브레이크 0.8을 확인하고 에이전트가
+기동한 단일 ROS2 launch와 자식 노드만 정상 종료했다. 사용자 MORAI
+Launcher/Simulator는 종료하거나 재시작하지 않았다. 최신 사용자 지시에 따라
+`local_data` 90MB 상태에서 추가 데이터 삭제·백업을 중단했으며, 이 체크포인트는
+`s4-finish`에 커밋·Push한다.
+
 사용자는 성공·실패 모두 분석이 끝난 rosbag·압축본·ray/CDR·임시 복원본을 실제 삭제하도록 정책을 변경했다. 코드·ROS 패키지·Python/C++·YAML/Launch·센서 고정값·지도/Global Path·모델/실행 리소스·완료 커밋·최종 JSON/안전 감사/성능·테스트/빌드·실제 실행 명령은 유지한다. 미해결 D85 분석과 수정 검증에 필요한 원본은 현재 정리 대상에서 제외했다.
 
 첫 정리는 완료 v61/A/B/C 네 실험 루트의 bag만 대상으로 했다. 완료 커밋, 종료 metadata, 성공 또는 terminal error, rosbag exit0, 최종 보고서/색인 SHA, 소스 파일 미사용을 확인했다. 파일별 절대 경로·크기·inode·mtime을 기록한 명시 목록 외에는 삭제하지 않았다. 다른 사용자 데이터·NAS·프로젝트 외부 파일·D 원본을 삭제하지 않았다. 삭제 보호4검사가 통과했다.

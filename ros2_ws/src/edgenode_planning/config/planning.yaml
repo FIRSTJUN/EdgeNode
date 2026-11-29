@@ -86,7 +86,7 @@ planning_node:
     avoidance_return_margin_m: 0.5
     avoidance_hold_duration_s: 3.0
     avoidance_hold_clearance_m: 1.0
-    avoidance_avoid_speed_kmh: 10.0
+    avoidance_avoid_speed_kmh: 20.0
     avoidance_deceleration_mps2: 2.0
     avoidance_reaction_time_s: 0.3
     avoidance_max_lateral_acceleration_mps2: 1.5

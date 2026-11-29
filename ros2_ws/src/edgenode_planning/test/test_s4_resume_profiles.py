@@ -2,34 +2,13 @@
 
 These models never initialize ROS or authorize a MORAI speed increase.
 """
-import math
 import json
 from pathlib import Path
 
 import pytest
 
 from edgenode_planning.speed_planner import SpeedPlanner
-from offline_static_avoidance import run
 from test_speed_planner import curvature_profile_path
-
-
-@pytest.mark.parametrize('side', ['left', 'right'])
-@pytest.mark.parametrize('radius', [math.inf, 300.])
-def test_s4_fifteen_to_ten_avoids_and_returns_with_configured_steering_limit(side, radius):
-    result = run(15., side, radius=radius, brake_to_default=True,
-        reference_horizon_m=80., duration=85., config_overrides=dict(
-            avoid_speed_kmh=10., steering_slew_limit_radps=.6,
-            normal_obstacle_confirmations=2, normal_detection_latency_s=1.6))
-    assert result['success'], result['failure']
-    assert result['phases'] == ['NORMAL', 'DETECT', 'AVOID_ENTRY', 'AVOID_HOLD', 'RETURN', 'NORMAL']
-    assert result['entry_commits'] == result['return_commits'] == 1
-    assert result['entry_path_objects'] == result['return_path_objects'] == 1
-    assert result['max_tracking_m'] <= .30
-    assert result['min_body_clearance_m'] > .25
-    assert result['max_wheel_rate_radps'] <= .6 + 1e-9
-    assert result['clamp_count'] == 0
-    assert all(row['speed_kmh'] <= 10.2 for row in result['rows']
-               if row['state'] in ('AVOID_ENTRY', 'AVOID_HOLD', 'RETURN'))
 
 
 def speed_planner(**overrides):
@@ -71,6 +50,17 @@ def test_normal_target_has_no_independent_admission_ceiling():
     recommendation = speed_planner().plan(curvature_profile_path([(0., 80., .5)]),
                                           measured_speed_kmh=15.)['target_speed_kmh']
     assert recommendation == 60.
+
+
+def test_tracking_envelope_slows_the_basic_curve_and_recovers_to_sixty():
+    planner = speed_planner(tracking_lateral_acceleration_mps2=1.5)
+    curve = planner.plan(curvature_profile_path([(.02, 80., .25)]),
+                         measured_speed_kmh=44.708)
+    straight = planner.plan(curvature_profile_path([(0., 80., .25)]),
+                            measured_speed_kmh=30.)
+    assert curve['constraint_reason'] == 'TRACKING_CURVATURE'
+    assert curve['target_speed_kmh'] == pytest.approx(3.6 * (1.5 / .02) ** .5)
+    assert straight['target_speed_kmh'] == 60.
 
 
 def test_recorded_short_corner_requests_braking_before_the_actual_tracking_failure():

@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import pytest
 from shapely.geometry import Polygon,Point
 from shapely.ops import unary_union
 from edgenode_normal_experiment.normal_safety import ExactObservedTiles,NormalSafetyPlanner
@@ -9,12 +10,12 @@ from edgenode_planning.lane_geometry import PolylineIndex
 PATH=tuple((float(i),0.,0.) for i in range(81))
 def box(x,y,width=1.,length=2.):return ((x,y),(x+length,y),(x+length,y+width),(x,y+width))
 
-def planner():
+def planner(*,road_covers=True,boundary_reason=''):
     class Road:
-        def covers(self,polygon):return True
+        def covers(self,polygon):return road_covers
     class Boundaries:
         cells={};forbidden=[]
-        def swept_reason(self,polygon):return ''
+        def swept_reason(self,polygon):return boundary_reason
     return NormalSafetyPlanner(SimpleNamespace(road_corridor=Road(),boundaries=Boundaries()),config=AvoidanceConfig(native_obstacle_geometry=True,continuous_lane_follow=True,deceleration_mps2=4.,observation_padding_m=.1),weights=None,body=morai_sonata_collision_envelope(),route_provider=lambda:{})
 
 def test_exact_tiles_never_fill_empty_inside_of_observed_corner():
@@ -47,6 +48,31 @@ def test_imminent_real_blocker_stops_and_never_searches():
 def test_invalid_source_stops_instead_of_being_treated_as_free_space():
     result=planner().plan(PATH,[],(0.,0.,0.),speed_kmh=20.,observation_valid=False)
     assert result['blocked']
+
+
+def test_normal_b2_contact_is_diagnostic_and_keeps_the_original_path():
+    reason='LANE_BOUNDARY_COLLISION:B219BS011367'
+    result=planner(boundary_reason=reason).plan(PATH,[],(0.,0.,0.),speed_kmh=20.,now_sec=0.)
+    assert not result['blocked'] and result['points']==PATH
+    assert result['boundary_check_mode']=='diagnostic'
+    assert result['boundary_contact_reason']==reason
+
+
+@pytest.mark.parametrize('reason', [
+    'PHYSICAL_BOUNDARY_COLLISION:C3',
+    'INVALID_PHYSICAL_BOUNDARY_SWEEP',
+])
+def test_normal_physical_or_invalid_boundary_reason_stays_fail_closed(reason):
+    result=planner(boundary_reason=reason).plan(PATH,[],(0.,0.,0.),speed_kmh=20.,now_sec=0.)
+    assert result['blocked'] and result['reason']==reason
+    assert result['boundary_check_mode']=='normal_safety'
+
+
+def test_missing_road_containment_stops_before_a_b2_diagnostic():
+    result=planner(road_covers=False,boundary_reason='LANE_BOUNDARY_COLLISION:B2').plan(
+        PATH,[],(0.,0.,0.),speed_kmh=20.,now_sec=0.)
+    assert result['blocked'] and result['reason']=='NORMAL_ROAD_CONTAINMENT_UNPROVEN'
+    assert result['boundary_check_mode']=='normal_safety'
 
 
 def test_confirmed_real_object_survives_missing_views():

@@ -9,9 +9,10 @@ from edgenode_planning.dynamic_traffic import following_speed_kmh
 
 REFERENCE = [(0., 0., 0.), (100., 0., 0.)]
 POSE = (0., 0., 0.)
+SOURCE = 1_000_000_000
 
 
-def moving_track(**changes):
+def moving_track(*, source_ns=SOURCE, **changes):
     value = dict(
         id=7,
         center_xy=[30., 0.],
@@ -22,9 +23,18 @@ def moving_track(**changes):
         vehicle_length_model_m=4.93,
         vehicle_width_model_m=2.12,
         velocity_xy_mps=[1., 0.],
+        observed_ns=source_ns,
+        state_source_ns=source_ns,
+        source_footprints_raw=[[(27.5, -1.), (32.5, -1.),
+                                (32.5, 1.), (27.5, 1.)]],
     )
     value.update(changes)
     return value
+
+
+def current_value(track, *, source_ns=SOURCE):
+    return dict(ready=True, source_stamp_ns=source_ns,
+                observation_scene=dict(source_ns=source_ns), tracks=[track])
 
 
 def planner_with_body():
@@ -39,7 +49,7 @@ def test_time_unproved_lead_uses_current_position_and_zero_assumed_speed():
     planner = planner_with_body()
     track = moving_track(velocity_xy_mps=['not', 'consumed'])
     lead = planner._stationary_time_warmup_lead(
-        dict(tracks=[track]), REFERENCE, POSE)
+        current_value(track), REFERENCE, POSE)
     assert lead['track'] is track
     assert lead['forward_speed_mps'] == 0.
     assert lead['gap_m'] == pytest.approx(30. - 4.93 / 2 - 2.8 - .9)
@@ -57,7 +67,31 @@ def test_time_unproved_lead_uses_current_position_and_zero_assumed_speed():
 def test_time_unproved_lead_rejects_non_current_lane_risk(change):
     planner = planner_with_body()
     assert planner._stationary_time_warmup_lead(
-        dict(tracks=[moving_track(**change)]), REFERENCE, POSE) is None
+        current_value(moving_track(**change)), REFERENCE, POSE) is None
+
+
+@pytest.mark.parametrize('change', (
+    dict(observed_ns=SOURCE - 1),
+    dict(state_source_ns=SOURCE - 1),
+    dict(source_footprints_raw=[]),
+))
+def test_time_unproved_lead_requires_current_source_body_support(change):
+    planner = planner_with_body()
+    assert planner._stationary_time_warmup_lead(
+        current_value(moving_track(**change)), REFERENCE, POSE) is None
+
+
+@pytest.mark.parametrize('value', (
+    dict(ready=False, source_stamp_ns=SOURCE,
+         observation_scene=dict(source_ns=SOURCE)),
+    dict(ready=True, source_stamp_ns=SOURCE,
+         observation_scene=dict(source_ns=SOURCE - 1)),
+))
+def test_time_unproved_lead_requires_coherent_ready_source(value):
+    planner = planner_with_body()
+    value = dict(value, tracks=[moving_track()])
+    assert planner._stationary_time_warmup_lead(
+        value, REFERENCE, POSE) is None
 
 
 def test_clipped_face_center_is_a_conservative_lead_but_adjacent_lane_is_not():
@@ -66,13 +100,13 @@ def test_clipped_face_center_is_a_conservative_lead_but_adjacent_lane_is_not():
     adjacent = moving_track(center_xy=[30., 3.5])
 
     warmup = planner._stationary_time_warmup_lead(
-        dict(tracks=[clipped]), REFERENCE, POSE)
+        current_value(clipped), REFERENCE, POSE)
     measured = planner._lead(dict(tracks=[clipped]), REFERENCE, POSE)
 
     assert warmup['track'] is clipped
     assert measured['track'] is clipped
     assert planner._stationary_time_warmup_lead(
-        dict(tracks=[adjacent]), REFERENCE, POSE) is None
+        current_value(adjacent), REFERENCE, POSE) is None
     assert planner._lead(dict(tracks=[adjacent]), REFERENCE, POSE) is None
 
 
@@ -82,8 +116,9 @@ def test_plan_keeps_lateral_closed_but_uses_stationary_lead_during_time_warmup()
     value = dict(
         ready=True,
         source_stamp_ns=source,
+        observation_scene=dict(source_ns=source),
         tracker_session_id='warmup-session',
-        tracks=[moving_track()],
+        tracks=[moving_track(source_ns=source)],
     )
     planner.input_admitter = None
     planner.coverage_provider = lambda: {}
@@ -118,11 +153,13 @@ def test_plan_keeps_lateral_closed_but_uses_stationary_lead_during_time_warmup()
 
 def test_disarmed_time_warmup_does_not_raise_the_existing_blind_cap():
     planner = planner_with_body()
+    source = time.time_ns()
     value = dict(
         ready=True,
-        source_stamp_ns=time.time_ns(),
+        source_stamp_ns=source,
+        observation_scene=dict(source_ns=source),
         tracker_session_id='warmup-session',
-        tracks=[moving_track()],
+        tracks=[moving_track(source_ns=source)],
     )
     planner.input_admitter = None
     planner.coverage_provider = lambda: {}
@@ -142,7 +179,7 @@ def test_disarmed_time_warmup_does_not_raise_the_existing_blind_cap():
     assert 'time_warmup_longitudinal_proof' not in planner.dynamic_debug
 
 
-def follow_owner(*, mixed=True):
+def follow_owner(*, mixed=True, normal_cap=64.6, available_distance=74.0):
     planner = DynamicPlanner.__new__(DynamicPlanner)
     planner.mixed_traffic_normal_enabled = mixed
     planner.maximum_rear_traffic_speed_kmh = 60.0
@@ -150,10 +187,10 @@ def follow_owner(*, mixed=True):
     planner.config = SimpleNamespace(avoid_speed_kmh=20.0)
     planner.normal_guard = SimpleNamespace(
         _distance_context=dict(
-            available_distance_m=74.0,
+            available_distance_m=available_distance,
             scope='NORMAL_ONLY_NO_LATERAL_MANEUVER'),
         plan=lambda *args, **kwargs: dict(
-            blocked=False, speed_cap_kmh=64.6,
+            blocked=False, speed_cap_kmh=normal_cap,
             phase_a_normal_safety={}))
     planner.dynamic_debug = {}
     planner.state = 'NORMAL'
@@ -162,19 +199,16 @@ def follow_owner(*, mixed=True):
     return planner
 
 
-def test_phase_f_time_warmup_uses_raw_conflict_as_stationary_lead():
-    planner = follow_owner()
+def test_phase_f_time_warmup_keeps_raw_conflict_in_normal_braking_only():
+    planner = follow_owner(normal_cap=3.1265674746,
+                           available_distance=3.0496246313)
 
     result = planner._follow(
         REFERENCE, (), POSE, dict(motion_authorized=True),
         reason='D_KINEMATIC_TIME_WARMUP')
 
-    assert result['speed_cap_kmh'] == pytest.approx(60.0)
-    proof = planner.dynamic_debug['phase_f_known_lead_follow']
-    assert proof['basis'] == \
-        'CURRENT_RAW_PATH_CONFLICT_STATIONARY_ASSUMPTION'
-    assert proof['tracked_velocity_consumed'] is False
-    assert proof['entry_permission'] is False
+    assert result['speed_cap_kmh'] == pytest.approx(3.1265674746)
+    assert 'phase_f_known_lead_follow' not in planner.dynamic_debug
 
 
 def test_phase_f_known_lead_preserves_approach_at_reacquisition_speed():

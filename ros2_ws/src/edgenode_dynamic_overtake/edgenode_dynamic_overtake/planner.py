@@ -809,7 +809,9 @@ class DynamicPlanner(Static20Planner):
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
         if not self.lane_clearance_offsets_m or any(not 0.<=x<=maximum_clearance_offset_m for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
-        self.traffic_provider=traffic_provider;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
+        self._raw_traffic_provider=traffic_provider
+        self._mapped_physical_filter=None;self._mapped_traffic_cache=None
+        self.traffic_provider=self._mapped_traffic_value;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         self._phase_f_longitudinal_recovery=None
         self._stationary_history_session=None;self._stationary_track_history={}
         self._d_path_corridor=None
@@ -851,8 +853,24 @@ class DynamicPlanner(Static20Planner):
         super().close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
-        state=super().__getstate__();state['traffic_provider']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None
+        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None
         return state
+    def _mapped_traffic_value(self):
+        value=self._raw_traffic_provider()
+        source=value.get('source_stamp_ns') if isinstance(value,dict) else None
+        session=value.get('tracker_session_id') if isinstance(value,dict) else None
+        cached=getattr(self,'_mapped_traffic_cache',None)
+        if cached is not None and cached[0:2]==(session,source):return cached[2]
+        classifier=getattr(self,'_mapped_physical_filter',None)
+        if classifier is None:
+            from .mapped_infrastructure import MappedPhysicalInfrastructureFilter
+            classifier=MappedPhysicalInfrastructureFilter(self.network,self.body,
+                band_m=self.config.tracking_limit_m+
+                    self.config.obstacle_margin_m)
+            self._mapped_physical_filter=classifier
+        filtered=classifier.filter_snapshot(value)
+        self._mapped_traffic_cache=(session,source,filtered)
+        return filtered
     def reset(self):
         self._proposal_generation=getattr(self,'_proposal_generation',0)+1
         pending=getattr(self,'_proposal_future',None)
@@ -864,6 +882,7 @@ class DynamicPlanner(Static20Planner):
         self._time_uncertainty_hold_source_ns=None;self._time_uncertainty_validation_sources=[]
         self._time_uncertainty_reacquisition_active=False
         self._phase_f_longitudinal_recovery=None
+        self._mapped_traffic_cache=None
         self._stationary_history_session=None;self._stationary_track_history={}
         if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False))
     def _stationary_continuity(self,value,tracks,stable_ids):
@@ -1155,32 +1174,15 @@ class DynamicPlanner(Static20Planner):
         self.dynamic_debug['normal_follow_distance_context']=dict(getattr(self.normal_guard,'_distance_context',{}))
         if normal['blocked']:return self.stop('D_FOLLOW_'+normal['reason'])
         if lead is None:
-            context=self.dynamic_debug['normal_follow_distance_context']
-            raw_gap=context.get('available_distance_m')
-            phase_f_raw_warmup=(
-                getattr(self,'mixed_traffic_normal_enabled',False) and
-                reason=='D_KINEMATIC_TIME_WARMUP' and
-                kwargs.get('motion_authorized',False) and
-                isinstance(raw_gap,(int,float)) and
-                not isinstance(raw_gap,bool) and math.isfinite(raw_gap) and
-                raw_gap>0.)
-            if phase_f_raw_warmup:
-                follow_context=dict(context)
-                follow_context['normal_safety_cap_kmh']=normal.get(
-                    'speed_cap_kmh')
-                cap,follow_proof=mixed_traffic_follow_speed_kmh(
-                    raw_gap,0.,self._dynamic_speed(),getattr(
-                        self,'maximum_rear_traffic_speed_kmh',
-                        self._dynamic_speed()),follow_context,enabled=True)
-                follow_proof.update(
-                    basis='CURRENT_RAW_PATH_CONFLICT_STATIONARY_ASSUMPTION',
-                    tracked_velocity_consumed=False,
-                    current_raw_obstacle_required=True,
-                    lateral_permission=False,entry_permission=False)
-                self.dynamic_debug[
-                    'phase_f_known_lead_follow']=follow_proof
-            else:
-                cap=self._dynamic_speed() if native_clear else 5.
+            # The Phase A normal guard already converts every current or
+            # retained raw conflict into its conservative braking cap.  A raw
+            # polygon alone is not a measured vehicle and must not also be
+            # promoted to F's six-metre vehicle headway rule.  That duplicate
+            # classification made an old UNKNOWN polygon at A428 alternate a
+            # safe 3.1 km/h crawl with a zero command forever.  A genuine
+            # current-source lead still enters the branch below and retains
+            # the unchanged stationary-lead headway cap.
+            cap=self._dynamic_speed() if native_clear else 5.
         else:
             follow_context=dict(
                 self.dynamic_debug['normal_follow_distance_context'])
@@ -1442,11 +1444,20 @@ class DynamicPlanner(Static20Planner):
         track velocity is deliberately not consumed, and this result can
         never grant lateral preparation or ENTRY.
         """
+        source=value.get('source_stamp_ns')
+        scene=value.get('observation_scene',{})
+        if (value.get('ready') is not True or type(source) is not int or
+                source<=0 or not isinstance(scene,dict) or
+                scene.get('source_ns')!=source):
+            return None
         index=PolylineIndex(reference);ego=index.project(pose[:2]);candidates=[]
         for track in value.get('tracks',[]):
             if (not track.get('usable') or track.get('missed') or
                     track.get('motion') not in ('MOVING','UNKNOWN') or
-                    not track.get('road_motion_conditioned',False)):
+                    not track.get('road_motion_conditioned',False) or
+                    track.get('observed_ns')!=source or
+                    track.get('state_source_ns')!=source or
+                    not track.get('source_footprints_raw')):
                 continue
             center=track.get('center_xy');length=track.get('vehicle_length_model_m')
             if (not isinstance(center,(list,tuple)) or len(center)!=2 or

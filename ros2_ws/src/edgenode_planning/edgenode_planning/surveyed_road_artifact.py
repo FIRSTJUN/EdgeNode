@@ -33,7 +33,7 @@ def load_artifact(path,digest,network):
         for f in read_layer(boundaries.directory/'C3_VEHICLEPROTECTIONSAFETY')
         if f['attributes']['Type'] in permitted and f['attributes']['LowHigh']=='2'}
     lines={k:[LineString([p[:2] for p in part]) for part in parts if len(part)>1] for k,parts in raw.items()}
-    negatives=[]
+    negatives=[];negative_records=[]
     for island in data.get('negative_islands',[]):
         if version.endswith('v1'):raise ValueError('survey exclusions require v2 provenance')
         ids=island['source_ids']
@@ -48,6 +48,10 @@ def load_artifact(path,digest,network):
                for key,link in network.links.items() if not link.get('lazy_init') and len(link['points'])>1):
             raise ValueError('survey exclusion contains a native driving center')
         negatives.append(shape)
+        # Preserve only the already pin-validated, centerline-free enclosure
+        # metadata.  Consumers can distinguish a physical island reflection
+        # from an actor without reopening an unpinned map file.
+        negative_records.append((tuple(ids),shape))
     exclusion_union=unary_union(negatives)
     cells=[];surfaces=[]
     for cell,bounds in base.cells:
@@ -88,5 +92,6 @@ def load_artifact(path,digest,network):
     corridor._exact_geometry=unary_union(surfaces).difference(exclusion_union)
     if not corridor._exact_geometry.is_valid:raise ValueError('invalid surveyed road/exclusion union')
     corridor.provenance=tuple(getattr(base,'provenance',()))+('SURVEYED_C3_ARTIFACT:'+digest,)
+    corridor._surveyed_negative_islands=tuple(negative_records)
     if version.endswith('v2'):boundaries.install_physical_segments(raw)
     return corridor

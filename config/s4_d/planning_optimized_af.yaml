@@ -1,6 +1,16 @@
 /planning_node:
   ros__parameters:
-    phase_d_entry_speed_kmh: 18.0
+    # Canonical integrated A-F targets.  The F launch repeats these as
+    # explicit overrides, but this profile must remain safe and usable on its
+    # own instead of silently falling back to the old 20 km/h trial values.
+    phase_d_entry_speed_kmh: 30.0
+    phase_f_dynamic_avoid_speed_kmh: 30.0
+    phase_f_entry_command_speed_kmh: 30.0
+    phase_f_max_rear_traffic_speed_kmh: 60.0
+    phase_f_mixed_traffic_normal_enabled: true
+    # The road-offset proof remains at its separately validated safety cap.
+    # It applies only while that static-avoidance proof is active.
+    phase_e_road_offset_proof_speed_cap_kmh: 10.0
     phase_d_lane_clearance_offsets_m:
     - 0.0
     - 0.2
@@ -75,7 +85,7 @@
     avoidance_transition_search_step_m: 2.0
     avoidance_use_ego_status: true
     avoidance_wheelbase_m: 2.84
-    cruise_speed_kmh: 20.0
+    cruise_speed_kmh: 60.0
     current_link_topic: /planning/current_link
     curve_curvature_threshold: 0.02
     drive_duration_sec: 3600.0
@@ -113,7 +123,9 @@
     normal_occlusion_speed_enabled: true
     normal_physical_lateral_acceleration_mps2: 9.0
     normal_surveyed_center_correction_enabled: true
-    normal_tracking_lateral_acceleration_mps2: 3.0
+    # Keep the 60 km/h cruise from overrunning the certified 0.15 m curve
+    # tracking reserve.  This matches the proved avoidance lateral limit.
+    normal_tracking_lateral_acceleration_mps2: 1.5
     obstacle_points_per_cluster: 8
     obstacle_topic: /planning/obstacles
     phase_b_normal_tracking_clearance_enabled: true
@@ -142,7 +154,7 @@
     route_start_link_id: A219BS010380
     s4_atomic_sensor_frames: true
     s4_control_config_file: ''
-    s4_control_horizon_m: 20.0
+    s4_control_horizon_m: 30.0
     s4_distance_control_horizon_m: 20.0
     s4_distance_control_watchdog_s: 0.6
     s4_distance_perception_budget_s: 0.2
@@ -160,7 +172,7 @@
     s4_sensor_timeout_sec: 0.6
     s4_sensor_validation_enabled: true
     sharp_curvature_threshold: 0.03
-    sharp_curve_speed_kmh: 20.0
+    sharp_curve_speed_kmh: 30.0
     speed_anticipatory_enabled: true
     speed_curvature_hysteresis: 0.005
     speed_curvature_persistence_m: 2.0
@@ -186,7 +198,7 @@
     phase_d_cancel_expired_normal_for_queued_source: true
     phase_d_independent_warmup_geometry: true
     phase_d_refresh_prepared_geometry_during_follow: true
-    phase_d_native_global_handoff_m: 12.0
+    phase_d_native_global_handoff_m: 16.0
     phase_d_source_budget_retry_period_sec: 0.02
     phase_d_active_minimum_source_slack_sec: 0.4
     phase_d_cached_observation_properties: true
