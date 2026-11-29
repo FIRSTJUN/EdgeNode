@@ -54,6 +54,19 @@ def test_normal_ros_brake_ack_needs_both_actual_and_ros_stable_stop():
     assert result['elapsed_s'] >= .5
 
 
+def test_ros_only_stop_never_requests_sdk_emergency_control():
+    clock = Clock(); monitor = Monitor(clock); calls = []
+    def call(service, method, data):
+        calls.append(method)
+        assert method == 'GetActorState'
+        return state()
+    result = stop_with_actual_ack(
+        monitor, {}, call, clock=clock, allow_sdk_emergency=False)
+    assert not result['success'] and not result['emergency_brake_requested']
+    assert result['sdk_emergency_allowed'] is False
+    assert set(calls) == {'GetActorState'}
+
+
 def test_quiet_fsm_does_not_hide_fresh_ros_and_actual_stop():
     clock = Clock(); monitor = Monitor(clock); monitor.stationary = True
     monitor.values.update({

@@ -104,6 +104,8 @@ class RoadTrackingNode(DynamicTrackingNode):
         self.declare_parameter('d_atomic_snapshot_wire_format','json',ParameterDescriptor(read_only=True))
         self.declare_parameter('d_pair_fault_diagnostics',False,ParameterDescriptor(read_only=True))
         self.declare_parameter('d_source_support_association','disabled',ParameterDescriptor(read_only=True))
+        self.declare_parameter('phase_f_vehicle_center_native_distance_m',
+            2.2,ParameterDescriptor(read_only=True))
         source_association=self.get_parameter('d_source_support_association').value
         if source_association not in ('disabled',SOURCE_ASSOCIATION_BASIS):raise ValueError('Unsupported D source support association')
         self.pair_fault_diagnostics=self.get_parameter('d_pair_fault_diagnostics').value
@@ -129,6 +131,16 @@ class RoadTrackingNode(DynamicTrackingNode):
         self._d_ego_upper_timer.cancel()
         self.raw_ego_position_sub=self.create_subscription(EgoVehicleStatus,'/ego_vehicle_status',self.receive_original_ego,EGO_INGRESS_DEPTH)
         self.tracker=ViewConsistentTracker.from_existing(self.tracker)
+        fitted_native_distance=self.get_parameter(
+            'phase_f_vehicle_center_native_distance_m').value
+        if (isinstance(fitted_native_distance,bool) or
+                not isinstance(fitted_native_distance,(int,float)) or
+                not math.isfinite(fitted_native_distance) or
+                not 1.0<=fitted_native_distance<=2.2):
+            raise ValueError(
+                'F vehicle center native distance must be in [1.0, 2.2] m')
+        self.tracker.maximum_fitted_native_distance_m=float(
+            fitted_native_distance)
         # The R8 unconditioned duplicate fallback is legal only when its
         # same-snapshot STOP interlock is installed by this D producer.
         self.tracker.identity_ambiguity_hold_enabled=(source_association==SOURCE_ASSOCIATION_BASIS)

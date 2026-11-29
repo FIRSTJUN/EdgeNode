@@ -4,7 +4,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
 from s4_d_actuator_ack import (ActuatorAcknowledgement,
-    neutral_stopped_with_brake)
+    neutral_stopped_with_brake,neutral_stop_command_acknowledged)
 
 
 def state(*,throttle=0.,brake=.65,steer=0.,speed=0.):
@@ -18,6 +18,19 @@ def test_prearm_neutral_stop_requires_throttle_brake_steer_and_speed():
     for candidate in (state(throttle=.02),state(brake=.59),
                       state(steer=.031),state(speed=.15)):
         assert not neutral_stopped_with_brake(candidate)
+
+
+def test_relocation_handoff_accepts_stronger_actual_stop_brake_only():
+    command={'accel':0.,'brake':.65,'steer':0.}
+    assert neutral_stop_command_acknowledged(command,state(brake=1.))
+    assert neutral_stop_command_acknowledged(command,state(brake=.65))
+    for candidate in (state(throttle=.02,brake=1.),state(brake=.59),
+                      state(brake=1.,steer=.031),state(brake=1.,speed=.15)):
+        assert not neutral_stop_command_acknowledged(command,candidate)
+    for unsafe in ({'accel':.01,'brake':.65,'steer':0.},
+                   {'accel':0.,'brake':.59,'steer':0.},
+                   {'accel':0.,'brake':.65,'steer':.031}):
+        assert not neutral_stop_command_acknowledged(unsafe,state(brake=1.))
 
 
 def test_ack_accepts_close_three_axis_input_and_rejects_stuck_steer():

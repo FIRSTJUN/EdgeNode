@@ -14,7 +14,7 @@ from rclpy.qos import qos_profile_sensor_data,QoSProfile,ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from nav_msgs.msg import Path as NavPath,Odometry
 from geometry_msgs.msg import PoseArray
-from morai_ros2_msgs.msg import CtrlCmd
+from morai_ros2_msgs.msg import CtrlCmd,MultiEgoSetting
 from std_srvs.srv import Trigger
 from std_msgs.msg import String,Float32
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
@@ -33,8 +33,8 @@ from s4_d_departure_admission import (await_departure_admission,
     verify_planning_identity)
 from s4_d_samples import finalize_samples
 from s4_d_actuator_ack import (ActuatorAcknowledgement,
-    neutral_stopped_with_brake,input_pair,requested_inputs)
-from s4_d_actual_stop import stop_with_actual_ack,request_parked_brake
+    neutral_stopped_with_brake,neutral_stop_command_acknowledged)
+from s4_d_actual_stop import stop_with_actual_ack
 from s4_d_actor_truth import time_matched_inventory
 from s4_d_interface_guard import verify_process_ipv4
 from s4_d_goal_observation import GoalObservation
@@ -59,6 +59,10 @@ p.add_argument('--stationary-startup-validation-seconds',type=float,default=0.,h
 p.add_argument('--stationary-npc',action='store_true')
 p.add_argument('--bus-stop-trial',action='store_true',
  help='E trial: require a stationary bus-equivalent body to use preserved B static ENTRY/HOLD/RETURN while C/D health gates stay live')
+p.add_argument('--phase-f-mixed-traffic',action='store_true',
+ help='F trial: require a 60 km/h NORMAL segment, measured deceleration, 60 km/h rear proof, multiple moving NPC tracks, D overtake/return and high-speed NORMAL resume')
+p.add_argument('--phase-f-primary-staging',metavar='LINK:STATION:YAW_DEG',
+ help='F-only: keep the primary NPC paused at a downstream staging pose, then place it at --obstacle after measured 55 km/h NORMAL; deployment requires at least 40 m route gap')
 p.add_argument('--additional-motion-kmh',action='append',type=float,default=[])
 p.add_argument('--occlusion-at-s',type=float)
 p.add_argument('--occlusion-duration-s',type=float,default=.7)
@@ -88,6 +92,12 @@ if a.tracking_ego_drive and not a.verify_actual_actuator:
 if a.bus_stop_trial and (not a.tracking_ego_drive or not a.stationary_npc or
   a.actor_motion_kmh!=0. or a.obstacle is None or a.obstacle_scale<1.5):
  p.error('E bus-stop trial requires an armed stationary NPC with footprint scale >= 1.5 and zero actor motion')
+if a.phase_f_mixed_traffic and (not a.tracking_ego_drive or a.stationary_npc or
+  a.bus_stop_trial or a.obstacle is None or a.actor_motion_kmh<=0. or
+  a.approach_speed_kmh<59. or not a.additional_obstacle):
+ p.error('F mixed traffic requires armed moving primary/additional NPCs and a 60 km/h NORMAL target')
+if a.phase_f_primary_staging and not a.phase_f_mixed_traffic:
+ p.error('delayed primary staging is only valid for F mixed traffic')
 if not math.isfinite(a.normal_resume_seconds) or a.normal_resume_seconds<1. or not math.isfinite(a.normal_speed_floor_kmh) or a.normal_speed_floor_kmh<=0:p.error('positive normal speed floor and at least one second NORMAL hold required')
 if len(a.additional_motion_kmh)!=len(a.additional_obstacle):p.error('one speed per additional NPC required')
 if a.follow_distance_m is None and a.obstacle is None and not a.autonomous_goal:p.error('--obstacle, --follow-distance-m or --autonomous-goal required')
@@ -142,8 +152,31 @@ def compact_sample(row):
   if isinstance(dynamic,dict):
    core['dynamic_debug']={key:dynamic[key] for key in
        ('decision','reason','proposal_rejected','geometry_preparation_pending',
+        'prepared_geometry_rejections','prepared_geometry_options',
         'stationary_fragment_dispatch','actual_estimated_front_gap_m',
-        'live_prediction','tracking_reacquisition') if key in dynamic}
+        'live_prediction','tracking_reacquisition','kinematic_time_ready',
+        'time_warmup_longitudinal_proof','normal_follow_safety',
+        'normal_follow_distance_context','phase_f_adjacent_traffic',
+        'phase_f_known_lead_follow',
+        'current_parallel_reservation','current_completion_space',
+        'entry_speed_completion_space','entry_speed_rear_coverage',
+        'entry_command_rear_coverage','entry_command_regulation',
+        'proposal_kinematic_recovery',
+        'latest_rear')
+       if key in dynamic}
+   prepared=dynamic.get('prepared_geometry_checks')
+   if isinstance(prepared,list):
+    core['dynamic_debug']['prepared_geometry_rejections']=[
+        {key:check[key] for key in
+         ('lane','clearance_offset_m','rejected','rejected_primitive')
+         if key in check}
+        for check in prepared if isinstance(check,dict)]
+   options=dynamic.get('prepared_geometry_options')
+   if isinstance(options,list):
+    core['dynamic_debug']['prepared_geometry_options']=[
+        {key:option[key] for key in
+         ('lane','hops','pair','exit_reason') if key in option}
+        for option in options if isinstance(option,dict)]
   compact_values['/planning/avoidance_debug']=core
  compact={'t':row.get('t'),'values':compact_values}
  if 'observer_inbox_refresh' in row:
@@ -163,60 +196,32 @@ def trial_route(planner,saved):
   return dict(route,remaining_waypoints=[a.alternate_goal_node])
  full=yaml.safe_load(saved.read_text())
  return mission_suffix(planner,full.get('start_link_id') or 'A219BS010380',full['waypoint_node_ids'],a.link)
-def handoff_relocated_ego_to_ros(monitor,actor_info,transform,timeout_s=2.):
- command=dict(monitor.values.get('/ctrl_cmd',{}))
- requested=requested_inputs(command)
- if (requested[0]!=0. or requested[1]<.6 or abs(requested[2])>.03):
-  raise RuntimeError('재배치 후 D단 인계 전 ROS 정지 명령 확인 실패')
- release=call('actor.Actor','SetTransform',dict(
-     actor_info=actor_info,transform=transform))
- keyboard=call('actor.Actor','SetVehicleControlMode',dict(
-     actor_info=actor_info,mode='VEHICLE_CONTROL_KEYBOARD'))
- automatic=call('actor.Actor','SetVehicleControlMode',dict(
-     actor_info=actor_info,mode='VEHICLE_CONTROL_AUTO_MODE'))
- gear=call('actor.Actor','SetVehicleGear',dict(
-     actor_info=actor_info,gear='GEAR_MODE_D'))
- started=time.monotonic();samples=0;actual=None
- while time.monotonic()-started<timeout_s:
-  monitor.spin(.05);samples+=1
-  command=dict(monitor.values.get('/ctrl_cmd',{}))
-  requested,observed=input_pair(command,actual:=call(
-      'actor.Actor','GetActorState',actor_info))
-  controls=actual.get('vehicle_state',{})
-  desired=transform['location'];location=actual['transform']['location']
-  position_error=math.hypot(
-      location['x']-desired['x'],location['y']-desired['y'])
-  matched=all(abs(want-got)<=limit for want,got,limit in
-      zip(requested,observed,(.05,.05,.03)))
-  if (controls.get('gear_mode')=='GEAR_MODE_D' and matched
-      and neutral_stopped_with_brake(actual) and position_error<.4):
-   mode=call('actor.Actor','GetVehicleControlMode',actor_info)
-   if mode.get('mode')!='VEHICLE_CONTROL_AUTO_MODE':
-    raise RuntimeError('재배치 후 MORAI AUTO_MODE 확인 실패')
-   return dict(release_transform=release,keyboard=keyboard,
-       automatic=automatic,gear=gear,mode=mode,actual=actual,
-       position_error_m=position_error,ros_command=command,
-       samples=samples,elapsed_s=time.monotonic()-started)
- raise RuntimeError('재배치 후 기존 ROS D단 제어 인계 확인 실패')
 def relocate_stationary(monitor,actor_info,transform,verify_actual,attempts=3):
  records=[];reply=None
  for _ in range(attempts if verify_actual else 1):
   reply=call('actor.Actor','SetTransform',dict(
       actor_info=actor_info,transform=transform))
-  held=request_parked_brake(call,actor_info) if verify_actual else None
   monitor.spin(.8)
   actual=call('actor.Actor','GetActorState',actor_info)
   desired=transform['location'];location=actual['transform']['location']
   position_error=math.hypot(location['x']-desired['x'],location['y']-desired['y'])
   stopped=(not verify_actual or neutral_stopped_with_brake(actual))
+  mode=(call('actor.Actor','GetVehicleControlMode',actor_info)
+      if verify_actual else None)
   records.append(dict(reply=reply,position_error_m=position_error,
-      actual=actual,parked_brake_hold=held,actual_stopped=stopped))
-  if position_error<.4 and stopped:
+      actual=actual,actual_stopped=stopped,mode=mode,
+      ego_control='ROS2_CTRL_CMD_ONLY_SETTRANSFORM_IS_PLACEMENT'))
+  if (position_error<.4 and stopped and (not verify_actual or
+      actual.get('vehicle_state',{}).get('gear_mode')=='GEAR_MODE_D'
+      and mode.get('mode')=='VEHICLE_CONTROL_AUTO_MODE')):
    return reply,records
  raise RuntimeError('Ego preparation relocation not confirmed while stationary')
 class Recorder(Monitor):
  def __init__(self):
   super().__init__(reliable_supervision=True);self.paths={};self.solids=[]
+  self.ego_unique_id=None
+  self.native_ego_setting_pub=self.create_publisher(
+      MultiEgoSetting,'/multi_ego_setting',1)
   self.actuator_observer=None
   if a.verify_actual_actuator:
    # This observer stays outside the executor so DDS origin timestamps remain
@@ -251,6 +256,7 @@ class Recorder(Monitor):
   departure=getattr(self,'_d_departure_observation',None)
   if departure is not None:departure.observe(topic,self.values[topic])
   if topic=='/ego_vehicle_status':
+   self.ego_unique_id=m.unique_id
    self.values[topic]['front_steer_deg']=m.front_steer_angle
    self.values[topic]['source_stamp_ns']=m.header.stamp.sec*1_000_000_000+m.header.stamp.nanosec
   if topic=='/planning/local_path':self.path('control_local_path',m)
@@ -486,9 +492,12 @@ try:
   prepare_before_spawn=a.prepare_before_spawn)
  summary['execution_argv']=list(sys.argv)
  summary['trial_spec']['autonomous_goal']=a.autonomous_goal
- summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,bus_stop_trial=a.bus_stop_trial,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
- summary['verification']=('MORAI_BUS_STOP_EQUIVALENT_OVERTAKE_REQUIRED'
-  if a.bus_stop_trial else 'MORAI_DYNAMIC_OVERTAKE_REQUIRED')
+ summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,bus_stop_trial=a.bus_stop_trial,phase_f_mixed_traffic=a.phase_f_mixed_traffic,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
+ summary['trial_spec']['phase_f_primary_staging']=a.phase_f_primary_staging
+ summary['verification']=('MORAI_F_60_MIXED_TRAFFIC_REQUIRED'
+  if a.phase_f_mixed_traffic else
+  ('MORAI_BUS_STOP_EQUIVALENT_OVERTAKE_REQUIRED'
+   if a.bus_stop_trial else 'MORAI_DYNAMIC_OVERTAKE_REQUIRED'))
  names=['clipped_footprints','tiled_minimum_area_bounds','native_geometry','footprint_tile_size_m','publish_debug_clouds','time_aligned_obstacles','roi_max_x','ground_z_threshold','source_pair_wait_sec','source_pose_max_gap_sec']
  summary['perception_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(
   n.create_client(GetParameters,'/lidar_obstacle_node/get_parameters'),GetParameters.Request(names=names)).values)))
@@ -501,7 +510,12 @@ try:
         'normal_occlusion_speed_enabled','normal_occlusion_sensor_forward_m','surveyed_road_file','surveyed_road_sha256']
  names+=['avoidance_native_reference_rollout','avoidance_observed_union_memory','avoidance_native_obstacle_geometry']
  names+=['traffic_tracking_diagnostics_enabled']
+ names+=['phase_f_dynamic_avoid_speed_kmh','phase_d_entry_speed_kmh',
+         'phase_f_max_rear_traffic_speed_kmh']
  summary['s4_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(n.getter,GetParameters.Request(names=names)).values)))
+ f_dynamic_avoid_speed=summary['s4_parameters'].get(
+  'phase_f_dynamic_avoid_speed_kmh') or summary['s4_parameters'][
+   'avoidance_avoid_speed_kmh']
  summary['evidence_profile']='MINIMAL_DEVELOPMENT' if a.minimal_evidence else 'FULL_VALIDATION'
  if not a.minimal_evidence:
   summary['code_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
@@ -547,13 +561,28 @@ try:
   obstacle_xyz=[obstacle_xyz[0]-a.obstacle_lateral_m*obstacle_tangent[1],
                 obstacle_xyz[1]+a.obstacle_lateral_m*obstacle_tangent[0],obstacle_xyz[2]]
   obstacle_transform=dict(location=dict(x=obstacle_xyz[0],y=obstacle_xyz[1],z=obstacle_xyz[2]+.35),rotation=dict(z=math.degrees(math.atan2(obstacle_tangent[1],obstacle_tangent[0]))+a.obstacle_yaw_deg))
+ staging_transform=None;staging_link=None;staging_station=None;staging_yaw=None
+ if a.phase_f_primary_staging:
+  fields=a.phase_f_primary_staging.split(':')
+  if len(fields)!=3:raise RuntimeError('F primary staging requires LINK:STATION:YAW_DEG')
+  staging_link=fields[0];staging_station,staging_yaw=map(float,fields[1:])
+  if (staging_link not in planner.links_by_id or
+      not all(math.isfinite(value) for value in (staging_station,staging_yaw))):
+   raise RuntimeError('F primary staging requires a valid link and finite station/yaw')
+  staging_xyz,staging_tangent=sample(
+      planner.links_by_id[staging_link]['points'],staging_station)
+  staging_transform=dict(
+      location=dict(x=staging_xyz[0],y=staging_xyz[1],z=staging_xyz[2]+.35),
+      rotation=dict(z=math.degrees(math.atan2(
+          staging_tangent[1],staging_tangent[0]))+staging_yaw))
  for actor in inventory.get('states',[]):
   if actor['actor_info']['id']['value']=='Ego':continue
   location=actor['transform']['location']
-  for target in (transform,obstacle_transform):
+  for target in (transform,obstacle_transform,staging_transform):
    if target is None:continue
    assert math.hypot(target['location']['x']-location['x'],target['location']['y']-location['y'])>10.,'trial overlaps an original actor'
  summary['ego_before']=ego;summary['target']=transform;summary['obstacle_target']=obstacle_transform
+ if staging_transform is not None:summary['phase_f_primary_staging_target']=staging_transform
  if a.prepare_before_spawn:
   # This is experiment placement only. The planner receives no actor location.
   (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actors=[]),indent=2))
@@ -578,8 +607,9 @@ try:
  identifier='s4_generalized_'+str(time.time_ns());initial_ids={x['actor_info']['id']['value'] for x in inventory.get('states',[])};assert identifier not in initial_ids
  spawn=None
  if obstacle_transform is not None:
+  spawn_transform=staging_transform or obstacle_transform
   summary['spawn_requested_ros_ns']=n.get_clock().now().nanoseconds
-  spawn=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=dict(id={'value':identifier},object_type='OBJECT_TYPE_VEHICLE'),transform=obstacle_transform,model_name=a.npc_model,label='independent S4 validation'),velocity=0.,pause=True))
+  spawn=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=dict(id={'value':identifier},object_type='OBJECT_TYPE_VEHICLE'),transform=spawn_transform,model_name=a.npc_model,label='independent S4 validation'),velocity=0.,pause=True))
   summary['spawn']=spawn
  # The service response contract is inspected before any cleanup ID is used.
  if spawn is None:pass
@@ -592,13 +622,13 @@ try:
   assert new_actor['id']['value'] not in initial_ids
   requested_actor=new_actor
   actual_inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
-  new_actor,identity=resolve_spawned_actor(requested_actor,actual_inventory,initial_ids,obstacle_transform)
+  new_actor,identity=resolve_spawned_actor(requested_actor,actual_inventory,initial_ids,spawn_transform)
   summary['spawn_identity_verification']=identity
   spawned_actors.append(new_actor)
   height=a.obstacle_height_scale if a.obstacle_height_scale is not None else a.obstacle_scale
   unscaled,scaled,verification=resize_trial_actor(n,new_actor,a.obstacle_scale,height)
   summary['obstacle_unscaled_state']=unscaled;summary['placement_scale_verification']=verification
- summary['additional_obstacles']=[]
+ summary['additional_obstacles']=[];additional_deployment_targets={}
  for number,specification in enumerate(a.additional_obstacle):
   fields=specification.split(':')
   if not 3<=len(fields)<=5:raise RuntimeError('additional actor requires LINK:STATION:YAW[:LATERAL[:SCALE]]')
@@ -608,19 +638,41 @@ try:
   position=[position[0]-lateral*direction[1],position[1]+lateral*direction[0],position[2]]
   target=dict(location=dict(x=position[0],y=position[1],z=position[2]+.35),
    rotation=dict(z=math.degrees(math.atan2(direction[1],direction[0]))+yaw))
+  spawn_target=target
+  if staging_transform is not None:
+   # Stage each additional actor at a distinct, remote pose beside the
+   # primary staging area.  Keeping it at the eventual road pose while paused
+   # turns a moving-traffic witness into a static obstacle before the F scene
+   # starts.  The audited target is applied only at the measured deployment
+   # condition below.
+   additional_station=staging_station+20.*(number+1)
+   staging_position,staging_direction=sample(
+       planner.links_by_id[staging_link]['points'],additional_station)
+   spawn_target=dict(location=dict(x=staging_position[0],
+       y=staging_position[1],z=staging_position[2]+.35),
+       rotation=dict(z=math.degrees(math.atan2(
+           staging_direction[1],staging_direction[0]))+staging_yaw))
   locations=[x['transform']['location'] for x in inventory['states']]
   locations+=[call('actor.Actor','GetActorState',x)['transform']['location'] for x in spawned_actors]
-  if any(math.hypot(q['x']-position[0],q['y']-position[1])<10. for q in locations):raise RuntimeError('additional actor overlaps existing scene')
+  if any(math.hypot(q['x']-spawn_target['location']['x'],
+      q['y']-spawn_target['location']['y'])<10. for q in locations):
+   raise RuntimeError('additional actor staging overlaps existing scene')
+  if obstacle_transform is not None and math.hypot(
+      obstacle_transform['location']['x']-target['location']['x'],
+      obstacle_transform['location']['y']-target['location']['y'])<10.:
+   raise RuntimeError('additional actor deployment overlaps primary target')
   identifier='s4_additional_'+str(time.time_ns());actor=dict(id={'value':identifier},object_type='OBJECT_TYPE_VEHICLE')
-  reply=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=actor,transform=target,
+  reply=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=actor,transform=spawn_target,
     model_name='2014_Kia_K7',label='independent next-lane obstacle'),velocity=0.,pause=True))
   if reply.get('status')!='STATUS_CODE_SUCCESS':raise RuntimeError('additional actor spawn failed: '+str(reply))
   requested_actor=actor
   actual_inventory=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
-  actor,identity=resolve_spawned_actor(requested_actor,actual_inventory,initial_ids|{x['id']['value'] for x in spawned_actors},target)
+  actor,identity=resolve_spawned_actor(requested_actor,actual_inventory,initial_ids|{x['id']['value'] for x in spawned_actors},spawn_target)
   spawned_actors.append(actor)
+  additional_deployment_targets[actor['id']['value']]=target
   unscaled,actual,verification=resize_trial_actor(n,actor,scale,scale)
   summary['additional_obstacles'].append(dict(specification=specification,state=actual,
+   deployment_target=target,staging_target=spawn_target,
    unscaled_state=unscaled,placement_scale_verification=verification,spawn_identity_verification=identity))
  summary['ego_before']=ego;summary['target']=transform;summary['obstacle_target']=obstacle_transform
  (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actor=new_actor,new_actors=spawned_actors),indent=2))
@@ -665,28 +717,48 @@ try:
    limit=call('actor.Actor','SetVehicleDynamicsSpeedLimit',dict(actor_info=new_actor,
                speed_limiter=True,speed_limit=a.actor_motion_kmh/3.6,reset=False))
    if limit.get('status')!='STATUS_CODE_SUCCESS':raise RuntimeError('NPC speed limit unavailable: '+str(limit))
-   summary['npc_motion_setup']=[limit,call('actor.Actor','SetPause',dict(actor_info=new_actor,enable=False))]
+   summary['npc_motion_setup']=[limit]
+   if not a.phase_f_primary_staging:
+    summary['npc_motion_setup'].append(call('actor.Actor','SetPause',dict(actor_info=new_actor,enable=False)))
+   else:
+    summary['npc_motion_setup'].append(dict(
+        delayed_primary_paused=True,
+        deployment_condition='MEASURED_55_KMH_NORMAL_AND_40M_ROUTE_GAP'))
    for actor,speed in zip([actor for actor in spawned_actors if actor!=new_actor],a.additional_motion_kmh):
     assert speed>0
     reply=call('actor.Actor','SetVehicleDynamicsSpeedLimit',dict(actor_info=actor,speed_limiter=True,speed_limit=speed/3.6,reset=False));assert reply.get('status')=='STATUS_CODE_SUCCESS'
-    summary['npc_motion_setup'].extend([reply,call('actor.Actor','SetPause',dict(actor_info=actor,enable=False))])
+    summary['npc_motion_setup'].append(reply)
+    if a.phase_f_primary_staging:
+     # Keep the mixed-traffic witness at its audited pose until the same
+     # measured 55 km/h condition that deploys the primary actor.  Releasing
+     # it during the stationary setup lets it leave LiDAR range before the F
+     # scenario begins and can create an unrelated sensor-edge UNKNOWN track
+     # during acceleration.  This changes experiment timing only: Planning
+     # receives neither actor identity nor pose, and all live raw/tracking
+     # safety gates remain authoritative after release.
+     summary['npc_motion_setup'].append(dict(
+         delayed_additional_paused=True,
+         deployment_condition='MEASURED_55_KMH_NORMAL_WITH_PRIMARY'))
+    else:
+     summary['npc_motion_setup'].append(call('actor.Actor','SetPause',dict(
+         actor_info=actor,enable=False)))
   reply=n.call(n.create_client(Trigger,'/dynamic_tracking/reset'),Trigger.Request());assert reply.success
   n.spin(.5)
   summary['npc_inventory_before_arming']=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
   if not any(x['actor_info']['id']['value']==new_actor['id']['value'] for x in summary['npc_inventory_before_arming'].get('states',[])):
    raise RuntimeError('NPC disappeared after unpause before Ego arming')
- if (a.tracking_ego_drive and a.verify_actual_actuator
-     and (summary.get('preparation_relocation_attempts')
-          or summary.get('relocation_attempts'))):
-  summary['final_ros_drive_handoff']=handoff_relocated_ego_to_ros(
-      n,ego['actor_info'],transform)
  if a.tracking_ego_drive:
   try:summary['post_setup_departure_admission']=await_departure_admission(n)
   except DepartureAdmissionError as error:
    summary['post_setup_departure_admission']=dict(success=False,rows=error.rows)
    raise
   try:
-   summary['prearming_tracking_motion_permission']=await_tracking_motion_permission(n)
+   # The runtime proof is published at 1 Hz.  Dense F sensor callbacks can
+   # delay observer delivery without delaying Planning itself, so allow two
+   # genuinely new coherent publications to arrive; every zero-output,
+   # freshness and monotonic-source requirement remains unchanged.
+   summary['prearming_tracking_motion_permission']=await_tracking_motion_permission(
+       n,timeout_s=10.)
   except MotionPermissionAdmissionError as error:
    summary['prearming_tracking_motion_permission']=dict(
        success=False,rows=error.rows)
@@ -694,8 +766,12 @@ try:
  if a.verify_actual_actuator:
   summary['actual_actuator_before_arming']=call('actor.Actor','GetActorState',ego['actor_info'])
   assert neutral_stopped_with_brake(summary['actual_actuator_before_arming']),'출발 전 실제 가속 0·조향 중립·브레이크·정지 확인 실패'
-  expected,actual=input_pair(n.values['/ctrl_cmd'],summary['actual_actuator_before_arming'])
-  assert all(abs(x-y)<=limit for x,y,limit in zip(expected,actual,(.05,.05,.03))),'출발 전 실제 ROS 3축 actuator ACK 불일치'
+  assert summary['actual_actuator_before_arming'].get(
+      'vehicle_state',{}).get('gear_mode')=='GEAR_MODE_D',(
+      '출발 명령 전 ROS2 Native 실제 D단 확인 실패')
+  assert neutral_stop_command_acknowledged(
+      n.values['/ctrl_cmd'],summary['actual_actuator_before_arming']),(
+      '출발 전 ROS 정지 명령과 실제 안전 제동 불일치')
   assert abs(n.values['/ego_vehicle_status'].get('front_steer_deg',float('inf')))<=.5,'출발 전 Ego 실제 전륜 조향 중립 확인 실패'
   initial_commands=n.take_actuator_commands()
   now_ns=n.get_clock().now().nanoseconds
@@ -710,13 +786,111 @@ try:
  tracking_permission_token=tracking_permission_proof.get('permission_token')
  if a.tracking_ego_drive and not isinstance(tracking_permission_token,dict):
   raise RuntimeError('fresh tracking motion permission token missing before arming')
+ tracking_permission_revalidations=[]
  n.set_parameters_remote({'enable_drive':bool(a.tracking_ego_drive)})
  arming_ack=time.monotonic()
  summary['arming_acknowledgement']=dict(ros_ns=n.get_clock().now().nanoseconds,elapsed_from_original_drive_start_s=arming_ack-started,original_drive_start_and_bag_times_unchanged=True)
  duration=a.tracking_only_seconds;departure_observed=False;moving_match_sources=set();occluder=None;occlusion_done=False;ego_driving_samples=0
+ f_high_speed_seen=False;f_high_speed_first_s=None;f_deceleration_seen=False
+ f_rear_speed_bound_seen=False;f_peak_before_deceleration_kmh=0.
+ f_min_decelerated_speed_kmh=math.inf
+ f_additional_track_sources={actor['id']['value']:set() for actor in spawned_actors
+     if new_actor is None or actor['id']['value']!=new_actor['id']['value']}
+ f_primary_deployed=not bool(a.phase_f_primary_staging)
+ def phase_f_proof():
+  counts={key:len(value) for key,value in f_additional_track_sources.items()}
+  return dict(configured_cruise_speed_kmh=a.approach_speed_kmh,
+      high_speed_normal_seen=f_high_speed_seen,
+      high_speed_first_s=f_high_speed_first_s,
+      peak_before_deceleration_kmh=f_peak_before_deceleration_kmh,
+      situation_deceleration_seen=f_deceleration_seen,
+      minimum_decelerated_speed_kmh=(f_min_decelerated_speed_kmh
+          if math.isfinite(f_min_decelerated_speed_kmh) else None),
+      configured_dynamic_overtake_speed_kmh=f_dynamic_avoid_speed,
+      rear_traffic_speed_bound_kmh=60.,
+      rear_speed_bound_proven=f_rear_speed_bound_seen,
+      additional_moving_track_sources=counts,
+      additional_moving_tracks_ready=bool(counts) and
+          all(count>=10 for count in counts.values()))
  n._collision_seen=False
  while time.monotonic()-started<duration:
   n.spin(.05);n.admit_latest_supervision();row=n.record(started);rows.append(row);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
+  if a.phase_f_mixed_traffic:
+   ego_speed=v.get('/ego_vehicle_status',{}).get('speed_kmh',0.)
+   target_speed=v.get('/planning/target_speed',0.)
+   dynamic_debug=debug.get('dynamic_debug',{})
+   if not f_deceleration_seen:f_peak_before_deceleration_kmh=max(f_peak_before_deceleration_kmh,ego_speed)
+   if stage=='NORMAL' and target_speed>=a.approach_speed_kmh-1. and ego_speed>=55.:
+    f_high_speed_seen=True
+    if f_high_speed_first_s is None:f_high_speed_first_s=row['t']
+   if f_high_speed_seen and not f_primary_deployed:
+    ego_station=route_index.project(v['pose'][:2])
+    deployment_xy=(obstacle_transform['location']['x'],
+        obstacle_transform['location']['y'])
+    primary_station=route_index.project(deployment_xy)
+    route_gap=primary_station-ego_station
+    if route_gap<40.:
+     raise RuntimeError(
+         f'F delayed primary deployment gap {route_gap:.3f}m below 40m')
+    transform_reply=call('actor.Actor','SetTransform',dict(
+        actor_info=new_actor,transform=obstacle_transform))
+    if transform_reply.get('status')!='STATUS_CODE_SUCCESS':
+     raise RuntimeError('F delayed primary transform failed: '+str(transform_reply))
+    deployed=call('actor.Actor','GetActorState',new_actor)
+    actual_xy=deployed['transform']['location']
+    position_error=math.hypot(actual_xy['x']-deployment_xy[0],
+        actual_xy['y']-deployment_xy[1])
+    if position_error>.5:
+     raise RuntimeError(
+         f'F delayed primary placement error {position_error:.3f}m')
+    unpause=call('actor.Actor','SetPause',dict(
+        actor_info=new_actor,enable=False))
+    if unpause.get('status')!='STATUS_CODE_SUCCESS':
+     raise RuntimeError('F delayed primary unpause failed: '+str(unpause))
+    additional_unpause=[]
+    for actor in spawned_actors:
+     if actor==new_actor:continue
+     target=additional_deployment_targets[actor['id']['value']]
+     transform=call('actor.Actor','SetTransform',dict(
+         actor_info=actor,transform=target))
+     if transform.get('status')!='STATUS_CODE_SUCCESS':
+      raise RuntimeError(
+          'F delayed additional transform failed: '+str(transform))
+     additional_state=call('actor.Actor','GetActorState',actor)
+     actual=additional_state['transform']['location']
+     error=math.hypot(actual['x']-target['location']['x'],
+         actual['y']-target['location']['y'])
+     if error>.5:
+      raise RuntimeError(
+          f'F delayed additional placement error {error:.3f}m')
+     reply=call('actor.Actor','SetPause',dict(
+         actor_info=actor,enable=False))
+     if reply.get('status')!='STATUS_CODE_SUCCESS':
+      raise RuntimeError('F delayed additional unpause failed: '+str(reply))
+     additional_unpause.append(dict(actor=actor,transform=transform,
+         position_error_m=error,state=additional_state,reply=reply))
+    f_primary_deployed=True
+    summary['phase_f_primary_deployment']=dict(
+        t_s=row['t'],ego_speed_kmh=ego_speed,
+        ego_route_station_m=ego_station,
+        primary_route_station_m=primary_station,route_gap_m=route_gap,
+        transform=transform_reply,unpause=unpause,
+        additional_unpause=additional_unpause,
+        position_error_m=position_error,state=deployed)
+   following=dynamic_debug.get('following_speed_kmh')
+   if (f_high_speed_seen and target_speed<=f_dynamic_avoid_speed+.5 and
+       ego_speed<=f_dynamic_avoid_speed+5. and
+       (stage in ('AVOID_ENTRY','AVOID_HOLD','RETURN') or
+        isinstance(following,(int,float)) and
+        following<=f_dynamic_avoid_speed+.5)):
+    f_deceleration_seen=True
+    f_min_decelerated_speed_kmh=min(f_min_decelerated_speed_kmh,ego_speed)
+   rear_rows=[]
+   if isinstance(dynamic_debug.get('latest_rear'),dict):rear_rows.append(dynamic_debug['latest_rear'])
+   rear_rows.extend(candidate['rear'] for candidate in dynamic_debug.get('candidates',[])
+       if isinstance(candidate,dict) and isinstance(candidate.get('rear'),dict))
+   if any(rear.get('proven') and rear.get('maximum_rear_speed_kmh',0.)>=59.9
+          for rear in rear_rows):f_rear_speed_bound_seen=True
   if a.verify_actual_actuator and time.monotonic()>=actuator_next:
    originals=n.take_actuator_commands()
    request_ns=n.get_clock().now().nanoseconds;request_monotonic=time.monotonic()
@@ -731,8 +905,9 @@ try:
    except RuntimeError as error:reason=str(error)
    if reason:
     summary['actual_actuator_failure']=dict(row['actual_actuator'],reason=reason)
-    try:summary['immediate_fault_api_brake']=call('actor.Actor','ControlVehicle',dict(actor_info=ego['actor_info'],long_cmd_type='LONG_CMD_TYPE_THROTTLE',throttle=0.,brake=1.,steer=0.))
-    except Exception as error:summary['immediate_fault_api_brake_error']=str(error)
+    n.set_parameters_remote({'enable_drive':False})
+    summary['immediate_fault_ros_stop_requested']=dict(
+        ros_ns=n.get_clock().now().nanoseconds,sdk_ego_control_used=False)
     raise RuntimeError(reason)
   if bag is not None and bag.poll() is not None:raise RuntimeError('rosbag recorder exited during trial')
   if not phases or phases[-1]!=stage:phases.append(stage)
@@ -775,14 +950,44 @@ try:
     row['tracking_permission_second_admission']=dict(
         runtime_age_s=runtime_age,tracking_age_s=tracking_age,
         tracking_hold=dict(tracking_hold),token=live_token)
-   permission_lost=bool(runtime_age>1.5 or tracking_age>.6
-       or live_token!=tracking_permission_token)
-   if permission_lost:
+   permission_stale=bool(runtime_age>1.5 or tracking_age>.6)
+   permission_closed=live_token is None
+   permission_changed=bool(live_token is not None
+       and live_token!=tracking_permission_token)
+   if permission_stale or permission_closed:
     if (v.get('/planning/target_speed')!=0.
         or v.get('/ctrl_cmd',{}).get('accel')!=0.):
      raise RuntimeError(
          'tracking motion permission lost without synchronous zero output')
-    raise RuntimeError('tracking motion permission changed during armed D trial')
+    if permission_stale or not a.phase_f_mixed_traffic:
+     raise RuntimeError('tracking motion permission changed during armed D trial')
+   elif permission_changed:
+    previous_events=tracking_permission_token.get('events')
+    previous_cycles=tracking_permission_token.get('validation_cycles')
+    previous_release=tracking_permission_token.get('released_source_ns')
+    release=live_token.get('released_source_ns')
+    highest=live_token.get('highest_unready_source_ns')
+    revalidated=bool(a.phase_f_mixed_traffic
+        and type(previous_events)is int and type(live_token.get('events'))is int
+        and live_token['events']>previous_events
+        and type(previous_cycles)is int
+        and type(live_token.get('validation_cycles'))is int
+        and live_token['validation_cycles']>previous_cycles
+        and type(release)is int and type(highest)is int and release>highest
+        and (previous_release is None
+             or type(previous_release)is int and release>previous_release)
+        and type(tracking_hold.get('last_zero_published_ns'))is int
+        and tracking_hold['last_zero_published_ns']>=summary['drive_started_ros_ns'])
+    if not revalidated:
+     if (v.get('/planning/target_speed')!=0.
+         or v.get('/ctrl_cmd',{}).get('accel')!=0.):
+      raise RuntimeError(
+          'tracking motion permission lost without synchronous zero output')
+     raise RuntimeError('tracking motion permission changed during armed D trial')
+    tracking_permission_revalidations.append(dict(
+        t_s=row['t'],previous=tracking_permission_token,current=live_token,
+        last_zero_published_ns=tracking_hold['last_zero_published_ns']))
+    tracking_permission_token=live_token
   if a.interrupt_perception and perception_paused_pid is None and row['t']>=3.:
    producers=[]
    for proc in Path('/proc').glob('[0-9]*'):
@@ -831,6 +1036,14 @@ try:
     if time.monotonic()-normal_since>=a.normal_resume_seconds:
      summary.update(normal_resumed_s=time.monotonic()-normal_since,dynamic_completed=debug['dynamic_completed'])
      if a.autonomous_goal:summary['overtake_return_verified_before_goal']=True
+     elif a.phase_f_mixed_traffic:
+      proof=phase_f_proof();summary['phase_f_proof']=proof
+      if (proof['high_speed_normal_seen'] and
+          proof['situation_deceleration_seen'] and
+          proof['rear_speed_bound_proven'] and
+          proof['additional_moving_tracks_ready']):
+       summary.update(success=True,
+           verification='MORAI_F_60_MIXED_TRAFFIC_OVERTAKE_RETURN_NORMAL');break
      else:
       summary.update(success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_REQUIRES_INDEPENDENT_AUDIT');break
    else:normal_since=None
@@ -875,6 +1088,18 @@ try:
    position=truth['transform']['location'];tracks=v.get('/dynamic_tracking/tracks',{}).get('tracks',[])
    near=[t for t in tracks if math.hypot(t['center_xy'][0]-position['x'],t['center_xy'][1]-position['y'])<5.]
    moving_match_sources.update((t['id'],t['observed_ns']) for t in near if t['motion']==('STATIC' if a.stationary_npc else 'MOVING') and t['age_s']<=.6)
+   if a.phase_f_mixed_traffic:
+    truth_by_id={state['actor_info']['id']['value']:state
+        for state in inventory_now['states']}
+    for actor_id,sources in f_additional_track_sources.items():
+     actor_truth=truth_by_id.get(actor_id)
+     if actor_truth is None:continue
+     position=actor_truth['transform']['location']
+     nearby=[track for track in tracks if math.hypot(
+         track['center_xy'][0]-position['x'],
+         track['center_xy'][1]-position['y'])<5.]
+     sources.update((track['id'],track['observed_ns']) for track in nearby
+         if track['motion']=='MOVING' and track['age_s']<=.6)
    if a.bus_stop_trial:
     if debug.get('dynamic_completed',0):
      raise RuntimeError('E stationary bus was incorrectly completed as a D moving overtake')
@@ -936,8 +1161,12 @@ try:
    if not math.isfinite(distance) or distance<=1. or len(moving_match_sources)<20 or not neutral_stopped_with_brake(actual):
     raise RuntimeError('disarmed moving NPC observation did not meet measurement and actual stop criteria')
    summary.update(success=True,verification='MORAI_DISARMED_TRACKING_ONLY_REQUIRES_INDEPENDENT_IDENTITY_AUDIT')
-  else:raise RuntimeError(('E stationary bus overtake and NORMAL return'
-      if a.bus_stop_trial else 'D dynamic overtake and NORMAL return')+
+  else:
+   if a.phase_f_mixed_traffic:summary['phase_f_proof']=phase_f_proof()
+   raise RuntimeError(('F 60 km/h mixed traffic overtake and NORMAL return'
+      if a.phase_f_mixed_traffic else
+      ('E stationary bus overtake and NORMAL return'
+      if a.bus_stop_trial else 'D dynamic overtake and NORMAL return'))+
       ' not completed within supervision duration')
  summary['phases']=phases;summary['candidate_and_selected_paths']=path_fingerprints
 except BaseException as error:
@@ -947,6 +1176,10 @@ except BaseException as error:
 finally:
  # A second interrupt must not abort the physical stop/scene restoration.
  for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,signal.SIG_IGN)
+ if a.phase_f_mixed_traffic:
+  summary['tracking_permission_revalidations']=list(
+      locals().get('tracking_permission_revalidations',[]))
+  if 'phase_f_proof' in locals():summary['phase_f_proof']=phase_f_proof()
  if summary.get('success') and not summary.get('error') and a.follow_distance_m is not None and not a.expect_safe_stop:
   summary['distance_target_reached_ros_ns']=n.get_clock().now().nanoseconds
   try:
@@ -958,10 +1191,9 @@ finally:
  summary['supervisor_stop_requested_ros_ns']=n.get_clock().now().nanoseconds
  try:
   if a.verify_actual_actuator and ego is not None:
-   summary['actual_ack_supervised_stop']=stop_with_actual_ack(n,ego['actor_info'],call)
+   summary['actual_ack_supervised_stop']=stop_with_actual_ack(
+       n,ego['actor_info'],call,allow_sdk_emergency=False)
    summary['stop_confirmed']=summary['actual_ack_supervised_stop']['success']
-   if summary['actual_ack_supervised_stop']['emergency_brake_requested']:
-    summary['success']=False;summary['error']=summary.get('error')or'ROS 정지 후 실제 브레이크 ACK 실패로 SDK 비상 제동 요청'
   else:summary['stop_confirmed']=n.stop()
  except Exception as error:summary['stop_error']=str(error)
  if a.verify_actual_actuator and ego is not None:
@@ -969,14 +1201,13 @@ finally:
    actual=call('actor.Actor','GetActorState',ego['actor_info']);summary['actual_actuator_after_stop']=actual
    if not neutral_stopped_with_brake(actual):
     summary['success']=False;summary['error']=summary.get('error')or'ROS 정지 후 실제 브레이크·정지 ACK 실패'
-    summary['emergency_api_brake']=call('actor.Actor','ControlVehicle',dict(actor_info=ego['actor_info'],long_cmd_type='LONG_CMD_TYPE_THROTTLE',throttle=0.,brake=1.,steer=0.))
+    n.set_parameters_remote({'enable_drive':False})
     deadline=time.monotonic()+8.
     while time.monotonic()<deadline:
      n.spin(.1);actual=call('actor.Actor','GetActorState',ego['actor_info'])
      if neutral_stopped_with_brake(actual):break
-    summary['actual_after_emergency_brake']=actual
+    summary['actual_after_ros_only_stop_retry']=actual
     summary['stop_confirmed']=neutral_stopped_with_brake(actual)
-    if summary['stop_confirmed']:summary['emergency_park']=call('actor.Actor','SetVehicleGear',dict(actor_info=ego['actor_info'],gear='GEAR_MODE_P'))
   except Exception as error:
    summary['stop_confirmed']=False;summary['actual_stop_error']=str(error)
  if perception_paused_pid is not None:
@@ -1008,15 +1239,21 @@ finally:
    target['rotation']['z']+=math.degrees(grid_convergence(Proj(32652),lon,lat))
    restoration=[];summary['restore_ego']=restoration
    for attempt in range(6):
-    reply=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=target))
-    held=request_parked_brake(call,ego['actor_info'])if a.verify_actual_actuator else None
+    reply=call('actor.Actor','SetTransform',dict(
+        actor_info=ego['actor_info'],transform=target))
     n.spin(.8)
     actual=call('actor.Actor','GetActorState',ego['actor_info'])
     error=math.degrees(math.atan2(math.sin(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z'])),math.cos(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z']))))
     actual_location=actual['transform']['location']
     position_error=math.hypot(actual_location['x']-desired['location']['x'],actual_location['y']-desired['location']['y'])
-    restoration.append(dict(reply=reply,yaw_error_deg=error,position_error_m=position_error,actual=actual,parked_brake_hold=held))
+    restoration.append(dict(reply=reply,yaw_error_deg=error,
+        position_error_m=position_error,actual=actual,
+        ego_control='ROS2_CTRL_CMD_ONLY_SETTRANSFORM_IS_PLACEMENT'))
     if a.verify_actual_actuator and not neutral_stopped_with_brake(actual):raise RuntimeError('장면 복원 중 실제 3축 중립·정지 유지 실패')
+    if (a.verify_actual_actuator and actual.get(
+        'vehicle_state',{}).get('gear_mode')!=ego.get(
+            'vehicle_state',{}).get('gear_mode')):
+     raise RuntimeError('장면 복원 중 기존 기어 유지 실패')
     if abs(error)<.02 and position_error<.05:break
     target['rotation']['z']+=error
    if abs(error)>=.02 or position_error>=.05:raise RuntimeError('Ego pose restoration not confirmed')
@@ -1038,9 +1275,11 @@ finally:
  except Exception as error:summary['restore_error']=str(error)
  if a.verify_actual_actuator and ego is not None:
   try:
-   summary['restoration_final_brake_hold']=request_parked_brake(call,ego['actor_info'])
    n.spin(.5);actual=call('actor.Actor','GetActorState',ego['actor_info']);summary['restoration_final_actual']=actual
-   if not neutral_stopped_with_brake(actual):raise RuntimeError('장면 복원 종료 실제 3축 중립·정지 ACK 실패')
+   if (actual.get('vehicle_state',{}).get('gear_mode')!=ego.get(
+       'vehicle_state',{}).get('gear_mode')
+       or not neutral_stopped_with_brake(actual)):
+    raise RuntimeError('장면 복원 종료 기존 기어·ROS 브레이크·정지 ACK 실패')
   except Exception as error:
    summary['restoration_final_brake_error']=repr(error);summary['success']=False;summary['restored']=False
  summary['saved_route_unchanged']=saved_hash==hashlib.sha256(saved.read_bytes()).hexdigest()

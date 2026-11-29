@@ -7,6 +7,7 @@ from .return_safety import nominal_return_reserve
 
 APPROACH_M=8.0
 PREPARED_APPROACH_M=12.0
+MAXIMUM_PREPARED_APPROACH_M=45.0
 
 class ManeuverInfeasible(ValueError):
     def __init__(self,reason,**context):
@@ -29,15 +30,37 @@ def transition_length(pair,pose,speed_kmh):
     # candidate with its corners outside that margin during ENTRY.
     return max(26.,4.7*speed_kmh/3.6)*max(1.,distance/max(.1,width))
 
-def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None,approach_m=APPROACH_M,geometry_only=False):
+def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None,approach_m=APPROACH_M,geometry_only=False,maximum_prepared_approach_m=PREPARED_APPROACH_M,transition_reduction_m=0.):
     if type(geometry_only)is not bool:raise ValueError('D geometry preparation mode must be boolean')
-    maximum_approach=(PREPARED_APPROACH_M if geometry_only else APPROACH_M)
+    if (isinstance(maximum_prepared_approach_m,bool) or
+            not isinstance(maximum_prepared_approach_m,(int,float)) or
+            not math.isfinite(maximum_prepared_approach_m) or
+            not PREPARED_APPROACH_M<=maximum_prepared_approach_m<=
+                MAXIMUM_PREPARED_APPROACH_M):
+        raise ValueError('D_INVALID_PREPARED_APPROACH_BOUND')
+    if (isinstance(transition_reduction_m,bool) or
+            not isinstance(transition_reduction_m,(int,float)) or
+            not math.isfinite(transition_reduction_m) or
+            not 0.<=transition_reduction_m<=3.):
+        raise ValueError('D_INVALID_TRANSITION_REDUCTION')
+    maximum_approach=(maximum_prepared_approach_m if geometry_only else
+        APPROACH_M)
     if not math.isfinite(approach_m) or not 4.<=approach_m<=maximum_approach:
         raise ValueError('D_INVALID_APPROACH_GEOMETRY')
     v=speed_kmh/3.6;origin=pair.original_index.project(pose[:2]);lead_station=pair.original_index.project(lead['center_xy'])
-    row=sample(pair.original,origin);lead_speed=sum(a*b for a,b in zip(lead['velocity_xy_mps'],row[1]))+min(.3,lead.get('motion_sigma_mps') or 0.)
+    row=sample(pair.original,origin)
+    if row is None:
+        # During a native-link handoff the asynchronously prepared lane bank
+        # can still refer to the section just left.  That map snapshot grants
+        # no permission: reject it as ordinary infeasible geometry so the
+        # owner can refresh the current-link bank on the next source frame.
+        raise ManeuverInfeasible('D_CURRENT_NATIVE_SECTION_UNPROVEN',
+            origin_s=origin,available_finish_s=pair.length)
+    lead_speed=sum(a*b for a,b in zip(lead['velocity_xy_mps'],row[1]))+min(.3,lead.get('motion_sigma_mps') or 0.)
     if lead_speed<.3 or v-lead_speed<1.:raise ValueError('D_NO_POSITIVE_PASSING_SPEED')
-    length=transition_length(pair,pose,speed_kmh);entry_station=origin+approach_m+length
+    length=transition_length(pair,pose,speed_kmh)-transition_reduction_m
+    if length<20.:raise ValueError('D_INVALID_TRANSITION_REDUCTION')
+    entry_station=origin+approach_m+length
     if entry_station>=pair.length:
         raise ManeuverInfeasible('D_ENTRY_SPACE_UNPROVEN',origin_s=origin,required_entry_s=entry_station,available_finish_s=pair.length)
     adjacent=pair.adjacent_index.project(sample(pair.original,entry_station)[0])

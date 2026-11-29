@@ -3,8 +3,11 @@ import numpy as np
 import pytest
 from edgenode_planning.lane_geometry import LanePair
 from edgenode_planning.vehicle_geometry import sonata_geometry
-from edgenode_dynamic_overtake.native_section import first_native_section
+from edgenode_dynamic_overtake.native_section import (
+    first_native_section,with_paired_native_handoff)
 from edgenode_dynamic_overtake.native_handoff import with_native_handoff
+from edgenode_dynamic_overtake.planner import (
+    DynamicPlanner,PHASE_F_PAIRED_NATIVE_HANDOFF_M)
 from edgenode_dynamic_overtake.trajectory import maneuver
 from edgenode_dynamic_overtake.completion_space import current_completion_space
 
@@ -14,7 +17,14 @@ def scene():
     adjacent=[(float(i),4.6,0.)for i in range(261)]
     pair=LanePair(original,adjacent,[('a','b'),('c','d')],'left',[164.,260.])
     pair.bank_crossings=(('a','b'),('c','d'));pair.bank_lane_id='b'
-    network=SimpleNamespace(links={'a':{'points':original[:165]},'b':{'points':adjacent[:165]}})
+    network=SimpleNamespace(links={
+        'a':{'points':original[:165],'from_node_idx':'n0','to_node_idx':'n1'},
+        'b':{'points':adjacent[:165],'from_node_idx':'m0','to_node_idx':'m1'},
+        'c':{'points':original[164:],'from_node_idx':'n1','to_node_idx':'n2'},
+        'd':{'points':adjacent[164:],'from_node_idx':'m1','to_node_idx':'m2'}},
+        neighbor=lambda identifier,side:{
+            ('a','left'):'b',('b','right'):'a',
+            ('c','left'):'d',('d','right'):'c'}.get((identifier,side)))
     return pair,network,original
 
 
@@ -42,6 +52,41 @@ def test_full_body_return_and_tail_stay_inside_first_section_and_exact_successor
     assert plan['return_end_s']+plan['native_handoff_tail_m']<=176.
     assert plan['required_return_gap_m']==8.
     assert current_completion_space(plan,pair,(6.,0.,0.),lead,body,20.,20.,18.)['proven']
+
+
+def test_phase_f_uses_only_a_bounded_exact_paired_successor_prefix():
+    pair,network,reference=scene()
+    extended=with_paired_native_handoff(pair,network,16.)
+    assert extended.ids==(('a','b'),('c','d'))
+    assert extended.section_ends==(164.,180.)
+    assert extended.length==180.
+    assert extended.original[-1]==(180.,0.,0.)
+    assert extended.adjacent[-1]==(180.,4.6,0.)
+    proof=extended.native_paired_handoff_evidence
+    assert proof['original_link_ids']==('a','c')
+    assert proof['adjacent_link_ids']==('b','d')
+    assert proof['extension_m']==16.
+    assert proof['no_permission_beyond_bounded_pair']
+    preview=with_native_handoff(extended,reference,16.)
+    assert preview.native_handoff_reference[-1]==(196.,0.,0.)
+    assert pair.length==260. and not hasattr(
+        pair,'native_paired_handoff_evidence')
+
+
+def test_phase_f_keeps_paired_return_inside_full_normal_handoff_preview():
+    pair,network,reference=scene();planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.network=network;planner.mixed_traffic_normal_enabled=True
+    planner.native_global_handoff_m=16.
+
+    lateral=planner._native_entry_section(pair)
+    normal=with_native_handoff(lateral,reference,
+        planner.native_global_handoff_m)
+
+    assert PHASE_F_PAIRED_NATIVE_HANDOFF_M==15.
+    assert lateral.length==179.
+    assert lateral.native_paired_handoff_evidence['extension_m']==15.
+    assert normal.native_handoff_reference[-1]==(195.,0.,0.)
+    assert normal.native_handoff_evidence['extension_m']==16.
 
 
 def test_single_section_is_the_identical_existing_pair():

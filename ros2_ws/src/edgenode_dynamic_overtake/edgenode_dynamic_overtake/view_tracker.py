@@ -85,7 +85,11 @@ class ViewConsistentTracker(TrafficTracker):
             for raw_index,raw in enumerate(self.observations):
                 raw_sidecar=(component_sidecars[raw_index]
                              if component_sidecars is not None else None)
-                fitted,model=vehicle_observation(raw,ego,self.matcher,length_m=self.length_prior,width_m=self.width_prior,predicted_centers=predicted)
+                fitted,model=vehicle_observation(raw,ego,self.matcher,
+                    length_m=self.length_prior,width_m=self.width_prior,
+                    predicted_centers=predicted,
+                    maximum_fitted_native_distance_m=getattr(self,
+                        'maximum_fitted_native_distance_m',2.2))
                 if fitted is None:self.nontraffic.append(model)
                 else:
                     nearest=bounded_surface_owner(raw,self.filter.tracks.values(),dt,stamp,model['native_heading_rad'],self.length_prior,self.width_prior)
@@ -119,7 +123,12 @@ class ViewConsistentTracker(TrafficTracker):
                         old=observations[merge];n=len(old.footprints);m=len(fitted.footprints)
                         surface=(n*np.asarray(old.surface_center_xy)+m*np.asarray(fitted.surface_center_xy))/(n+m)
                         combined=Observation(tuple(surface),old.footprints+fitted.footprints)
-                        joint,joint_model=vehicle_observation(combined,ego,self.matcher,length_m=self.length_prior,width_m=self.width_prior,predicted_centers=predicted)
+                        joint,joint_model=vehicle_observation(combined,ego,
+                            self.matcher,length_m=self.length_prior,
+                            width_m=self.width_prior,
+                            predicted_centers=predicted,
+                            maximum_fitted_native_distance_m=getattr(self,
+                                'maximum_fitted_native_distance_m',2.2))
                         if joint is None:
                             observations.append(fitted);owner_ids.append(owner)
                             if component_sidecars is not None:observation_sidecars.append(raw_sidecar)

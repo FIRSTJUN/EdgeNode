@@ -65,6 +65,13 @@ def time_matched_inventory(
         if index + 1 >= maximum_attempts:
             break
         remaining = retry_window_s - (monotonic() - retry_started)
+        # A single slow RPC can consume the wall-clock retry window before the
+        # caller has had any chance to observe a newer simulator frame.  Keep
+        # the strict truth-age limit, but guarantee one follow-up snapshot when
+        # a positive retry window was requested.  Subsequent retries remain
+        # bounded by the original wall-clock window and attempt cap.
+        if remaining <= 0.0 and index == 0 and retry_window_s > 0.0:
+            continue
         waited = min(retry_poll_s, remaining)
         if waited <= 0.0:
             break

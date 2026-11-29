@@ -9,9 +9,12 @@ import math
 from edgenode_planning.lane_geometry import arc
 from edgenode_planning.lattice_path import center_suffix
 
+MAXIMUM_NATIVE_HANDOFF_EXTENSION_M=16.
+
 
 def with_native_handoff(pair,global_reference,extension_m):
-    if not math.isfinite(extension_m) or not 0.<extension_m<=12.:
+    if (not math.isfinite(extension_m) or
+            not 0.<extension_m<=MAXIMUM_NATIVE_HANDOFF_EXTENSION_M):
         raise ValueError('D_NATIVE_HANDOFF_EXTENSION_INVALID')
     endpoint=pair.original[-1]
     matches=[i for i,p in enumerate(global_reference) if math.dist(p[:2],endpoint[:2])<=1e-6]

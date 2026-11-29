@@ -30,6 +30,19 @@ def test_nonexecutable_preparation_can_reserve_twelve_metre_approach_only():
         maneuver(*args,approach_m=12.)
     with pytest.raises(ValueError,match='D_INVALID_APPROACH_GEOMETRY'):
         maneuver(*args,approach_m=12.001,geometry_only=True)
+    extended=maneuver(*args,approach_m=45.,geometry_only=True,
+        maximum_prepared_approach_m=45.)
+    assert extended['approach_m']==45.
+    with pytest.raises(ValueError,match='D_INVALID_PREPARED_APPROACH_BOUND'):
+        maneuver(*args,approach_m=45.,geometry_only=True,
+            maximum_prepared_approach_m=45.001)
+    shortened=maneuver(*args,approach_m=45.,geometry_only=True,
+        maximum_prepared_approach_m=45.,transition_reduction_m=2.)
+    assert shortened['transition_m']==pytest.approx(
+        extended['transition_m']-2.)
+    with pytest.raises(ValueError,match='D_INVALID_TRANSITION_REDUCTION'):
+        maneuver(*args,approach_m=45.,geometry_only=True,
+            maximum_prepared_approach_m=45.,transition_reduction_m=3.001)
 
 
 @pytest.mark.parametrize('approach',[4.,6.])

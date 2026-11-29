@@ -108,3 +108,20 @@ def neutral_stopped_with_brake(state):
     return bool(stopped_with_brake(state)
         and abs(float(controls.get('throttle',0.)))<=.01
         and abs(float(controls.get('steer',0.)))<=.03)
+
+
+def neutral_stop_command_acknowledged(command, state):
+    """Accept a safe stopped handoff even when MORAI saturates the brake.
+
+    Relocation can hold the actual brake above the ROS stop request.  That is
+    a safe one-sided response, not a failed drive-control acknowledgement.
+    Exact three-axis tracking remains the responsibility of
+    :class:`ActuatorAcknowledgement` after drive is armed.
+    """
+    requested = requested_inputs(command)
+    actual = state.get('vehicle_state', {})
+    return bool(requested[0] == 0.
+        and requested[1] >= .6
+        and abs(requested[2]) <= .03
+        and neutral_stopped_with_brake(state)
+        and float(actual.get('brake', 0.)) >= requested[1] - .05)

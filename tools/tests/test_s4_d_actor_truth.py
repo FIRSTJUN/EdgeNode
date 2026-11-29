@@ -116,6 +116,21 @@ def test_actual_r6_cached_frame_shape_waits_for_the_next_source():
     assert waits==[.02,.02]
 
 
+def test_slow_first_rpc_still_gets_one_bounded_followup_snapshot():
+    sources=iter([inventory(700_000_000),inventory(1_200_000_000)])
+    waits=[]
+    _,interval,proof=time_matched_inventory(
+        lambda *_:next(sources),Clock([
+            950_000_000,1_050_000_000,1_150_000_000,1_250_000_000]),{},
+        wait_for_retry=waits.append,
+        monotonic=Clock([0.,.2,.21]))
+    assert interval==[1_150_000_000,1_250_000_000]
+    assert proof['selected_attempt']==2
+    assert len(proof['attempts'])==2
+    assert proof['actual_retry_elapsed_s']==pytest.approx(.21)
+    assert waits==[]
+
+
 def test_exact_hard_limit_is_rejected_and_proof_is_structured():
     with pytest.raises(ActorTruthClockError) as caught:
         time_matched_inventory(

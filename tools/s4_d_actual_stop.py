@@ -55,7 +55,8 @@ def request_parked_brake(call, actor, *, clock=time.monotonic,
                 settle_timeout_s=settle_timeout_s)
 
 
-def stop_with_actual_ack(monitor, actor, call, *, clock=time.monotonic):
+def stop_with_actual_ack(monitor, actor, call, *, clock=time.monotonic,
+                         allow_sdk_emergency=True):
     """원래 8초 정지 상한·0.5초 유지와 실제 ACK를 함께 검사한다.
 
     원래 Control watchdog과 같은 0.6초 안에 실제 브레이크 반영이 확인되지
@@ -64,7 +65,8 @@ def stop_with_actual_ack(monitor, actor, call, *, clock=time.monotonic):
     monitor.set_parameters_remote({'enable_drive': False})
     start = clock()
     proof = dict(success=False, rows=[], ros_stop_confirmed=False,
-                 actual_stop_confirmed=False, emergency_brake_requested=False)
+                 actual_stop_confirmed=False, emergency_brake_requested=False,
+                 sdk_emergency_allowed=bool(allow_sdk_emergency))
     stable = None
     next_query = start
     while clock() - start < 8.:
@@ -92,8 +94,9 @@ def stop_with_actual_ack(monitor, actor, call, *, clock=time.monotonic):
         if stable is not None and now-stable >= .5:
             proof['success'] = True
             break
-        if not proof['emergency_brake_requested'] and not control_ack and (
-                now-start >= .6 or 'actual_query_error' in row):
+        if (allow_sdk_emergency and not proof['emergency_brake_requested']
+                and not control_ack
+                and (now-start >= .6 or 'actual_query_error' in row)):
             proof['emergency_brake_requested'] = True
             proof['emergency_brake_requested_elapsed_s'] = clock()-start
             try:

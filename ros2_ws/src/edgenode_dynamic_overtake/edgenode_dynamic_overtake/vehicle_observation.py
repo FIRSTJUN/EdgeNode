@@ -18,6 +18,13 @@ class PartialVehicleObservation(Observation):
     interval_axes: tuple = ()
 
 def vehicle_observation(observation,ego,matcher,**kwargs):
+    maximum_fitted_native_distance_m=kwargs.pop(
+        'maximum_fitted_native_distance_m',2.2)
+    if (isinstance(maximum_fitted_native_distance_m,bool) or
+            not isinstance(maximum_fitted_native_distance_m,(int,float)) or
+            not math.isfinite(maximum_fitted_native_distance_m) or
+            not 1.0<=maximum_fitted_native_distance_m<=2.2):
+        raise ValueError('fitted vehicle native distance must be in [1.0, 2.2] m')
     fitted,model=original_observation(observation,ego,matcher,**kwargs)
     if fitted is None:return fitted,model
     native=nearest_native(matcher,observation.center_xy);yaw=math.radians(native[1]);forward=np.array((math.cos(yaw),math.sin(yaw)));left=np.array((-forward[1],forward[0]))
@@ -63,8 +70,16 @@ def vehicle_observation(observation,ego,matcher,**kwargs):
         center+=(chosen-float(center@axis))*axis;constraints.append(dict(axis=name,kind=kind,observed_bounds=[lo,hi],ego_projection=view,sensor_origin_projections=views if eyes is not None else None))
     corrected=PartialVehicleObservation(tuple(map(float,center)),fitted.footprints,fitted.surface_center_xy,fitted.model_length_m,fitted.model_width_m,tuple(points),tuple(intervals))
     fitted_native=nearest_native(matcher,corrected.center_xy)
-    if fitted_native is None or fitted_native[0]>2.2:
-        model.update(reason='D_INFERRED_VEHICLE_CENTER_HAS_NO_NATIVE_TRAFFIC_SUPPORT',fitted_center_xy=corrected.center_xy,raw_collision_solids_unchanged=True)
+    if (fitted_native is None or
+            fitted_native[0]>maximum_fitted_native_distance_m):
+        model.update(
+            reason='D_INFERRED_VEHICLE_CENTER_HAS_NO_NATIVE_TRAFFIC_SUPPORT',
+            fitted_center_xy=corrected.center_xy,
+            maximum_fitted_native_distance_m=
+                maximum_fitted_native_distance_m,
+            fitted_native_distance_m=(None if fitted_native is None else
+                float(fitted_native[0])),
+            raw_collision_solids_unchanged=True)
         return None,model
     model.update(base_reason=model['reason'],reason='D_EGO_VIEW_CONSISTENT_PASSENGER_FACE_PRIOR',view_constraints=constraints,view_correction_m=float(np.linalg.norm(center-np.asarray(fitted.center_xy))),fitted_center_xy=corrected.center_xy,raw_collision_solids_unchanged=True,observed_position_axes=len(points),unobserved_position_intervals=len(intervals),native_heading_rad=yaw)
     return corrected,model

@@ -60,7 +60,7 @@ def test_unproved_endpoint_or_direction_never_gets_a_nearby_snap(case):
     with pytest.raises(ValueError,match='UNPROVEN'):with_native_handoff(pair,reference,8.)
 
 
-@pytest.mark.parametrize('distance',[0.,-1.,12.001,float('nan'),float('inf')])
+@pytest.mark.parametrize('distance',[0.,-1.,16.001,float('nan'),float('inf')])
 def test_extension_search_remains_finite_and_explicit(distance):
     pair,reference,lead=scene()
     with pytest.raises(ValueError):with_native_handoff(pair,reference,distance)
@@ -75,3 +75,13 @@ def test_larger_normal_preview_still_finishes_return_with_the_whole_front_body_i
     assert plan['return_end_s']+plan['native_handoff_tail_m']<=155.
     bad=dict(plan,return_end_s=plan['native_paired_return_limit_s']+.01)
     assert not current_completion_space(bad,pair,(5.,0.,0.),lead,body,20.,20.,18.)['proven']
+
+
+def test_phase_f_longer_native_preview_still_never_extends_lateral_permission():
+    pair,reference,lead=scene();extended=with_native_handoff(pair,reference,16.)
+    assert extended.original is pair.original
+    assert extended.adjacent is pair.adjacent
+    assert extended.length==pair.length
+    assert extended.native_handoff_evidence['no_lateral_permission_beyond_pair']
+    assert extended.native_handoff_evidence['extension_m']==pytest.approx(16.)
+    assert arc(extended.native_handoff_reference)[-1]==pytest.approx(159.)

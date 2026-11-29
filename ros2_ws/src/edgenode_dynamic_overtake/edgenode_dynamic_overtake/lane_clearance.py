@@ -13,7 +13,8 @@ def clearance_pair(pair,offset_m,*,maximum_offset_m=.6):
         _,tangent=sample(pair.adjacent,s,lengths)
         points.append((point[0]-sign*offset_m*tangent[1],point[1]+sign*offset_m*tangent[0],*point[2:]))
     shifted=LanePair(pair.original,points,pair.ids,pair.side,pair.section_ends)
-    for name in ('bank_crossings','bank_continuation','bank_lane_id'):
+    for name in ('bank_crossings','bank_continuation','bank_lane_id',
+                 'native_paired_handoff_evidence'):
         if hasattr(pair,name):setattr(shifted,name,getattr(pair,name))
     shifted.clearance_offset_m=offset_m;shifted.native_adjacent=pair.adjacent
     return shifted

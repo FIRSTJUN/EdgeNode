@@ -20,6 +20,8 @@ def moving_track(**changes):
         motion='MOVING',
         road_motion_conditioned=True,
         vehicle_length_model_m=4.93,
+        vehicle_width_model_m=2.12,
+        velocity_xy_mps=[1., 0.],
     )
     value.update(changes)
     return value
@@ -27,7 +29,9 @@ def moving_track(**changes):
 
 def planner_with_body():
     planner = DynamicPlanner.__new__(DynamicPlanner)
-    planner.body = SimpleNamespace(wheelbase_m=2.8, front_overhang_m=.9)
+    planner.body = SimpleNamespace(
+        wheelbase_m=2.8, front_overhang_m=.9, width_m=2.12)
+    planner.stationary_body_envelope_enabled = False
     return planner
 
 
@@ -43,7 +47,7 @@ def test_time_unproved_lead_uses_current_position_and_zero_assumed_speed():
 
 
 @pytest.mark.parametrize('change', (
-    dict(center_xy=[30., 1.01]),
+    dict(center_xy=[30., 2.13]),
     dict(center_xy=[-1., 0.]),
     dict(road_motion_conditioned=False),
     dict(usable=False),
@@ -54,6 +58,22 @@ def test_time_unproved_lead_rejects_non_current_lane_risk(change):
     planner = planner_with_body()
     assert planner._stationary_time_warmup_lead(
         dict(tracks=[moving_track(**change)]), REFERENCE, POSE) is None
+
+
+def test_clipped_face_center_is_a_conservative_lead_but_adjacent_lane_is_not():
+    planner = planner_with_body()
+    clipped = moving_track(center_xy=[30., 1.66])
+    adjacent = moving_track(center_xy=[30., 3.5])
+
+    warmup = planner._stationary_time_warmup_lead(
+        dict(tracks=[clipped]), REFERENCE, POSE)
+    measured = planner._lead(dict(tracks=[clipped]), REFERENCE, POSE)
+
+    assert warmup['track'] is clipped
+    assert measured['track'] is clipped
+    assert planner._stationary_time_warmup_lead(
+        dict(tracks=[adjacent]), REFERENCE, POSE) is None
+    assert planner._lead(dict(tracks=[adjacent]), REFERENCE, POSE) is None
 
 
 def test_plan_keeps_lateral_closed_but_uses_stationary_lead_during_time_warmup():
@@ -120,3 +140,181 @@ def test_disarmed_time_warmup_does_not_raise_the_existing_blind_cap():
         motion_authorized=False) == 'FOLLOW'
     assert captured['lead'] is None
     assert 'time_warmup_longitudinal_proof' not in planner.dynamic_debug
+
+
+def follow_owner(*, mixed=True):
+    planner = DynamicPlanner.__new__(DynamicPlanner)
+    planner.mixed_traffic_normal_enabled = mixed
+    planner.maximum_rear_traffic_speed_kmh = 60.0
+    planner._dynamic_speed = lambda: 30.0
+    planner.config = SimpleNamespace(avoid_speed_kmh=20.0)
+    planner.normal_guard = SimpleNamespace(
+        _distance_context=dict(
+            available_distance_m=74.0,
+            scope='NORMAL_ONLY_NO_LATERAL_MANEUVER'),
+        plan=lambda *args, **kwargs: dict(
+            blocked=False, speed_cap_kmh=64.6,
+            phase_a_normal_safety={}))
+    planner.dynamic_debug = {}
+    planner.state = 'NORMAL'
+    planner._result = lambda path, speed_cap=None: dict(
+        path=path, speed_cap_kmh=speed_cap)
+    return planner
+
+
+def test_phase_f_time_warmup_uses_raw_conflict_as_stationary_lead():
+    planner = follow_owner()
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True),
+        reason='D_KINEMATIC_TIME_WARMUP')
+
+    assert result['speed_cap_kmh'] == pytest.approx(60.0)
+    proof = planner.dynamic_debug['phase_f_known_lead_follow']
+    assert proof['basis'] == \
+        'CURRENT_RAW_PATH_CONFLICT_STATIONARY_ASSUMPTION'
+    assert proof['tracked_velocity_consumed'] is False
+    assert proof['entry_permission'] is False
+
+
+def test_phase_f_known_lead_preserves_approach_at_reacquisition_speed():
+    planner = follow_owner()
+    planner._proposal_future = object()
+    lead = dict(gap_m=74.0, forward_speed_mps=14.0 / 3.6)
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
+        reason='D_VELOCITY_WARMUP')
+
+    assert result['speed_cap_kmh'] == pytest.approx(5.0)
+    proof = planner.dynamic_debug['phase_f_known_lead_follow']
+    assert proof['geometry_preparation_speed_cap_kmh'] == pytest.approx(5.0)
+    assert proof['committed_dynamic_speed_kmh'] == pytest.approx(30.0)
+    assert proof['preparation_speed_basis'] == 'SAFE_REACQUISITION_ONLY'
+    assert proof['geometry_preparation_grants_no_lateral_permission'] is True
+    assert proof['current_raw_stopping_cap_unchanged'] is True
+
+
+def test_phase_f_current_owner_proof_can_recover_to_entry_speed_only():
+    planner = follow_owner()
+    planner._proposal_future = object()
+    planner._entry_speed = lambda: 30.0
+    planner.dynamic_debug['proposal_kinematic_recovery'] = dict(
+        ready=True, lateral_permission=False, entry_permission=False)
+    lead = dict(gap_m=42.0, forward_speed_mps=8.0 / 3.6)
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
+        reason='D_PASSING_UNPROVEN')
+
+    assert result['speed_cap_kmh'] == pytest.approx(30.0)
+    proof = planner.dynamic_debug['phase_f_known_lead_follow']
+    assert proof['preparation_speed_basis'] == \
+        'CURRENT_OWNER_PROVED_ENTRY_SPEED_RECOVERY'
+    assert proof['kinematic_recovery_ready'] is True
+    assert proof['geometry_preparation_grants_no_lateral_permission'] is True
+
+
+def test_phase_f_recovery_persists_only_for_same_mature_lead_refresh():
+    planner = follow_owner()
+    planner._proposal_future = object()
+    planner._entry_speed = lambda: 30.0
+    planner._phase_f_longitudinal_recovery = dict(
+        ready=True, lead_id=7, lateral_permission=False,
+        entry_permission=False)
+    lead = dict(track=dict(id=7, frames=30, usable=True, missed=False,
+                motion_sigma_mps=.1), gap_m=42.0,
+                forward_speed_mps=8.0 / 3.6)
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
+        reason='D_PASSING_UNPROVEN')
+
+    assert result['speed_cap_kmh'] == pytest.approx(30.0)
+    proof = planner.dynamic_debug['phase_f_known_lead_follow']
+    assert proof['preparation_speed_basis'] == \
+        'PERSISTED_CURRENT_OWNER_ENTRY_SPEED_RECOVERY'
+    assert proof['persisted_kinematic_recovery'] is True
+
+    planner.dynamic_debug = {}
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
+        reason='D_KINEMATIC_TIME_WARMUP')
+    assert result['speed_cap_kmh'] == pytest.approx(30.0)
+    proof = planner.dynamic_debug['phase_f_known_lead_follow']
+    assert proof['preparation_speed_basis'] == \
+        'PERSISTED_CURRENT_OWNER_ENTRY_SPEED_RECOVERY'
+
+    planner.dynamic_debug = {}
+    other = dict(lead, track=dict(id=8, frames=30, usable=True,
+                 missed=False, motion_sigma_mps=.1))
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=other,
+        reason='D_PASSING_UNPROVEN')
+    assert result['speed_cap_kmh'] == pytest.approx(5.0)
+    assert planner._phase_f_longitudinal_recovery is None
+
+
+def test_phase_f_recovery_token_survives_one_missing_lead_without_motion_grant():
+    planner = follow_owner()
+    planner._proposal_future = object()
+    planner._entry_speed = lambda: 30.0
+    planner._phase_f_longitudinal_recovery = dict(
+        ready=True, lead_id=7, lateral_permission=False,
+        entry_permission=False)
+    lead = dict(track=dict(id=7, frames=30, usable=True, missed=False,
+                motion_sigma_mps=.1), gap_m=42.0,
+                forward_speed_mps=8.0 / 3.6)
+
+    missing = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=None,
+        reason='D_MOVING_OR_UNKNOWN_OBSERVATION_UNCERTAIN')
+    assert missing['speed_cap_kmh'] == pytest.approx(5.0)
+    assert planner._phase_f_longitudinal_recovery is not None
+
+    planner.dynamic_debug = {}
+    returned = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
+        reason='D_PASSING_UNPROVEN')
+    assert returned['speed_cap_kmh'] == pytest.approx(30.0)
+    assert planner.dynamic_debug['phase_f_known_lead_follow'][
+        'persisted_kinematic_recovery'] is True
+
+
+def test_phase_f_recovery_identity_uses_preserved_source_sigma_during_clock_warmup():
+    planner = follow_owner()
+    planner._proposal_future = object()
+    planner._entry_speed = lambda: 30.0
+    planner._phase_f_longitudinal_recovery = dict(
+        ready=True, lead_id=7, lateral_permission=False,
+        entry_permission=False)
+    lead = dict(track=dict(id=7, frames=30, usable=True, missed=False,
+                motion_sigma_mps=.6,
+                d_source_motion=dict(motion_sigma_source_mps=.1)),
+                gap_m=42.0, forward_speed_mps=8.0 / 3.6)
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
+        reason='D_VELOCITY_WARMUP')
+
+    assert result['speed_cap_kmh'] == pytest.approx(30.0)
+    proof = planner.dynamic_debug['phase_f_known_lead_follow']
+    assert proof['persisted_kinematic_recovery'] is True
+    assert proof['recovery_identity_motion_sigma_mps'] == pytest.approx(.1)
+    assert proof['recovery_identity_sigma_basis'] == 'ORIGINAL_SOURCE_TRACK'
+
+
+@pytest.mark.parametrize('mixed,reason,authorized', [
+    (False, 'D_KINEMATIC_TIME_WARMUP', True),
+    (True, 'D_MOVING_OR_UNKNOWN_OBSERVATION_UNCERTAIN', True),
+    (True, 'D_KINEMATIC_TIME_WARMUP', False),
+])
+def test_non_f_or_unproven_raw_warmup_keeps_blind_cap(
+        mixed, reason, authorized):
+    planner = follow_owner(mixed=mixed)
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=authorized),
+        reason=reason)
+
+    assert result['speed_cap_kmh'] == pytest.approx(5.0)

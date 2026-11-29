@@ -45,6 +45,16 @@ def test_geometry_itself_still_needs_entry_hold_return_and_the_full_native_tail(
         maneuver(pair,(5.,0.,0.),0.,20.,lead,body,geometry_only=True)
 
 
+def test_async_geometry_from_the_section_just_left_is_safely_rejected():
+    pair,lead,body=scene()
+    with pytest.raises(ManeuverInfeasible,
+            match='D_CURRENT_NATIVE_SECTION_UNPROVEN') as caught:
+        maneuver(pair,(pair.length+1.,0.,0.),0.,20.,lead,body,
+            geometry_only=True)
+    assert caught.value.context['origin_s']>pair.length
+    assert caught.value.context['available_finish_s']==pair.length
+
+
 def test_current_uncertainty_and_speed_cannot_be_replaced_by_the_prepared_snapshot():
     pair,lead,body=scene();plan=maneuver(pair,(5.,0.,0.),0.,20.,lead,body,geometry_only=True)
     fast=dict(lead,velocity_xy_mps=(20/3.6,0.))
