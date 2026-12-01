@@ -99,12 +99,13 @@ def test_route_editor_change_is_allowed_only_when_disarmed_and_stationary(node,c
     monkeypatch.setattr('edgenode_planning.planning_node.time.monotonic_ns',lambda:clock.ns)
     node.sensor_guard.steady_time_ns=lambda:clock.ns
     node.distance_safety=None;node.latest_speed_kmh=0.
-    feed(node,clock);node.plan()
-    cached=output(node,'global_path');node.plan()
+    feed(node,clock);node.plan();node.publish_s4_global_path()
+    cached=output(node,'global_path');node.plan();node.publish_s4_global_path()
     assert output(node,'global_path') is cached
     assert cached.poses[0].header is cached.header
     node.avoidance_planner.state='AVOID_ENTRY'
     node.set_parameters([Parameter('goal_node_id',value='E')]);node.plan()
+    node.publish_s4_global_path()
     assert node.avoidance_planner.state=='NORMAL'
     assert output(node,'global_path') is not cached
     assert output(node,'global_path').poses and output(node,'target_speed').data==0.

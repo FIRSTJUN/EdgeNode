@@ -71,4 +71,27 @@ def test_unchanged_confirmed_occluded_shape_reuses_properties_without_erasing_hi
         for m in [old,new]:m.update(observed,index,0.,1.12,.1,pose=(0.,0.,0.),stamp=10**9+frame*10**8,now=frame*.1)
         compare(old,new)
     assert len(new.tracks)==1 and new.tracks[0]['confirmed']
-    assert id(new.tracks[0]['shape']) in new._shape_properties
+    shape=new.tracks[0]['shape']
+    assert id(shape) in new._shape_properties
+    assert new._shape_properties[id(shape)][1]['center_xy']==(
+        shape.centroid.x,shape.centroid.y)
+
+
+def test_dense_prepared_occlusion_keeps_exact_reference_state_and_geometry():
+    old=DStaticObservationMemory();new=CachedObservationProperties()
+    index=PolylineIndex([(0.,0.,0.),(120.,0.,0.)])
+    retained=[];current=[]
+    for row in range(10):
+        for column in range(20):
+            x=4.+4.*column;y=8.+1.8*row
+            retained.append([(x,y),(x+.6,y),(x+.6,y+.4),(x,y+.4)])
+            current.append([(x,-y),(x+.6,-y),(x+.6,-y+.4),(x,-y+.4)])
+    for memory in (old,new):
+        memory.update(retained,index,0.,1.12,.1,pose=(0.,0.,0.),
+            stamp=1_000_000_000,now=1.)
+    compare(old,new)
+    for memory in (old,new):
+        memory.update(current,index,0.,1.12,.1,pose=(0.,0.,0.),
+            stamp=1_100_000_000,now=1.1)
+    compare(old,new)
+    assert new.timing_ms['prepared_current_union'] is True

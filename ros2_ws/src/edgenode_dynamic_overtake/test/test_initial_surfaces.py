@@ -34,6 +34,16 @@ def test_small_transverse_patch_keeps_unobserved_longitudinal_interval():
     assert any(abs(axis[0])>.99 for axis,lo,hi in fitted.interval_axes)
 
 
+def test_oversized_raw_support_stays_static_collision_not_passenger_track():
+    part=rect(20.,28.,-4.,4.)
+    raw=Observation((24.,0.),(part,))
+    fitted,debug=vehicle_observation(raw,(0.,0.,0.),matcher())
+    assert fitted is None
+    assert debug['reason']=='D_RAW_SUPPORT_EXCEEDS_PASSENGER_BODY'
+    assert debug['raw_collision_solids_unchanged'] is True
+    assert raw.footprints==(part,)
+
+
 def test_initial_measured_body_components_merge_but_adjacent_vehicle_does_not():
     tracker=ViewConsistentTracker.__new__(ViewConsistentTracker)
     tracker.matcher=matcher();tracker.filter=RoadObstacleTracking(heading_provider=lambda p:0.)

@@ -1,7 +1,10 @@
 import numpy as np
 import pickle
+from shapely.geometry import Polygon
 from edgenode_normal_experiment.observation_memory import NormalObservationMemory
 from edgenode_dynamic_overtake.static_memory import DStaticObservationMemory
+from edgenode_dynamic_overtake.scene_memory import (
+    DrivableStaticHistoryFilter,SceneMemory)
 from edgenode_planning.lane_geometry import PolylineIndex
 
 
@@ -33,3 +36,56 @@ def test_static_shape_records_cross_the_spawn_worker_pickle_boundary():
     assert len(restored)==len(memory.tracks)
     for actual,original in zip(restored,memory.tracks):
         assert actual['shape'].wkb==original['shape'].wkb
+
+
+def _octagon(x,y):
+    return [(x,y),(x+1.,y),(x+1.5,y+.5),(x+1.5,y+1.),
+            (x+1.,y+1.5),(x,y+1.5),(x-.5,y+1.),(x-.5,y+.5)]
+
+
+def test_drivable_history_filter_keeps_latest_raw_safety_but_not_offroad_history():
+    source={'value':None}
+    road=Polygon(((0.,-4.),(100.,-4.),(100.,4.),(0.,4.)))
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True,
+        static_history_filter=DrivableStaticHistoryFilter(road,.6))
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    piece=_octagon(20.,20.)
+    source['value']=dict(source_stamp_ns=1,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=1,points=list(piece)))
+    memory.update((piece,),index,0.,1.12,.1,pose=(0.,0.,0.),stamp=1,now=0.)
+    assert memory.static.tracks==[]
+    assert not memory.geometry.is_empty
+    assert memory.tree.query(Polygon(piece))
+    assert memory.debug['static_history_filter']==dict(
+        basis='D_DRIVABLE_STATIC_HISTORY_V1',current_unowned_raw=1,
+        admitted_to_static_history=0,current_raw_collision_preserved=True,
+        tracked_vehicle_history_unchanged=True)
+
+    source['value']=dict(source_stamp_ns=2,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=2,points=[]))
+    memory.update((),index,0.,1.12,.1,pose=(0.,0.,0.),stamp=2,now=.1)
+    assert memory.geometry.is_empty
+
+
+def test_drivable_history_filter_retains_onroad_occlusion_and_reuses_exact_parts():
+    source={'value':None}
+    road=Polygon(((0.,-4.),(100.,-4.),(100.,4.),(0.,4.)))
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True,
+        static_history_filter=DrivableStaticHistoryFilter(road,.6))
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    piece=_octagon(20.,1.)
+    source['value']=dict(source_stamp_ns=1,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=1,points=list(piece)))
+    memory.update((piece,),index,0.,1.12,.1,pose=(0.,0.,0.),stamp=1,now=0.)
+    shape=memory.static.tracks[0]['shape']
+    cached=memory._collision_parts[id(shape)][1]
+
+    source['value']=dict(source_stamp_ns=2,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=2,points=[]))
+    memory.update((),index,0.,1.12,.1,pose=(0.,0.,0.),stamp=2,now=.1)
+    assert memory.static.tracks[0]['shape'] is shape
+    assert memory._collision_parts[id(shape)][1] is cached
+    assert tuple(part.wkb for part in cached)==tuple(
+        part.wkb for part in memory.geometry.geoms)

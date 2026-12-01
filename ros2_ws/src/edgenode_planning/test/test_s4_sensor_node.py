@@ -74,6 +74,7 @@ def test_never_received_holds_then_latches_if_wait_exceeds_recovery_window(node,
 def test_valid_empty_preserves_global_and_normal_local_geometry(node, clock):
     feed(node, clock)
     node.plan()
+    node.publish_s4_global_path()
     assert node.avoidance_planner.state == 'NORMAL'
     assert output(node, 'local_path').poses and output(node, 'global_path').poses
     assert output(node, 'target_speed').data == 0.  # Explicitly disarmed.

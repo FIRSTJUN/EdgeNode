@@ -131,9 +131,10 @@ def test_plan_keeps_lateral_closed_but_uses_stationary_lead_during_time_warmup()
     captured = {}
 
     def follow(reference, groups, pose, kwargs, lead=None, reason='',
-               native_clear=False):
+               native_clear=False, normal_clear=False):
         captured.update(lead=lead, reason=reason,
-                        native_clear=native_clear)
+                        native_clear=native_clear,
+                        normal_clear=normal_clear)
         return 'FOLLOW'
 
     planner._follow = follow
@@ -171,12 +172,53 @@ def test_disarmed_time_warmup_does_not_raise_the_existing_blind_cap():
         occupancy=SimpleNamespace(vehicles={}))
     captured = {}
     planner._follow = lambda reference, groups, pose, kwargs, lead=None, \
-        reason='', native_clear=False: captured.update(lead=lead) or 'FOLLOW'
+        reason='', native_clear=False, normal_clear=False: \
+        captured.update(lead=lead) or 'FOLLOW'
     assert planner._plan(
         REFERENCE, (), POSE, observation_valid=True,
         motion_authorized=False) == 'FOLLOW'
     assert captured['lead'] is None
     assert 'time_warmup_longitudinal_proof' not in planner.dynamic_debug
+
+
+@pytest.mark.parametrize('center,normal_clear', [
+    ([-20., 0.], True),
+    ([30., 3.5], False),
+])
+def test_phase_f_time_warmup_releases_only_strictly_behind_traffic(
+        center, normal_clear):
+    planner = planner_with_body()
+    source = time.time_ns()
+    value = dict(
+        ready=True,
+        source_stamp_ns=source,
+        observation_scene=dict(source_ns=source),
+        tracker_session_id='warmup-session',
+        tracks=[moving_track(source_ns=source, center_xy=center)],
+    )
+    planner.input_admitter = None
+    planner.coverage_provider = lambda: {}
+    planner.traffic_provider = lambda: value
+    planner.dynamic = None
+    planner.state = 'NORMAL'
+    planner.reported_time_enabled = True
+    planner.mixed_traffic_normal_enabled = True
+    planner.normal_guard = SimpleNamespace(
+        occupancy=SimpleNamespace(vehicles={}))
+    captured = {}
+
+    def follow(reference, groups, pose, kwargs, lead=None, reason='',
+               native_clear=False, normal_clear=False):
+        captured.update(lead=lead, reason=reason,
+                        normal_clear=normal_clear)
+        return 'FOLLOW'
+
+    planner._follow = follow
+    assert planner._plan(
+        REFERENCE, (), POSE, observation_valid=True,
+        motion_authorized=True) == 'FOLLOW'
+    assert captured['lead'] is None
+    assert captured['normal_clear'] is normal_clear
 
 
 def follow_owner(*, mixed=True, normal_cap=64.6, available_distance=74.0):
@@ -186,6 +228,7 @@ def follow_owner(*, mixed=True, normal_cap=64.6, available_distance=74.0):
     planner._dynamic_speed = lambda: 30.0
     planner.config = SimpleNamespace(avoid_speed_kmh=20.0)
     planner.normal_guard = SimpleNamespace(
+        occupancy=SimpleNamespace(timing_ms={}), timing_ms={},
         _distance_context=dict(
             available_distance_m=available_distance,
             scope='NORMAL_ONLY_NO_LATERAL_MANEUVER'),
@@ -209,6 +252,31 @@ def test_phase_f_time_warmup_keeps_raw_conflict_in_normal_braking_only():
 
     assert result['speed_cap_kmh'] == pytest.approx(3.1265674746)
     assert 'phase_f_known_lead_follow' not in planner.dynamic_debug
+
+
+def test_phase_f_behind_only_traffic_keeps_normal_longitudinal_speed():
+    planner = follow_owner(normal_cap=None)
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=True),
+        reason='D_KINEMATIC_TIME_WARMUP', normal_clear=True)
+
+    assert result['speed_cap_kmh'] is None
+    proof = planner.dynamic_debug['phase_f_behind_traffic_normal_speed']
+    assert proof['lateral_planning_enabled'] is False
+    assert proof['normal_safety_speed_cap_unchanged'] is True
+
+
+@pytest.mark.parametrize('mixed,authorized', [(False, True), (True, False)])
+def test_behind_only_normal_speed_requires_armed_phase_f(mixed, authorized):
+    planner = follow_owner(mixed=mixed, normal_cap=None)
+
+    result = planner._follow(
+        REFERENCE, (), POSE, dict(motion_authorized=authorized),
+        reason='D_KINEMATIC_TIME_WARMUP', normal_clear=True)
+
+    assert result['speed_cap_kmh'] == pytest.approx(5.0)
+    assert 'phase_f_behind_traffic_normal_speed' not in planner.dynamic_debug
 
 
 def test_phase_f_known_lead_preserves_approach_at_reacquisition_speed():

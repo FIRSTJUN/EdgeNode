@@ -29,6 +29,10 @@ def status(node):
     return json.loads(output(node, '/perception/lidar_status').data)
 
 
+def atomic(node):
+    return json.loads(output(node, '/perception/lidar_frame').data)
+
+
 def test_startup_has_status_but_does_not_fabricate_obstacles(node):
     node.publish_sensor_status()
     assert status(node)['state'] == 'WAITING_FOR_INPUT'
@@ -50,6 +54,59 @@ def test_valid_empty_and_valid_obstacle_are_both_successful_distinct_frames(node
     assert second['state'] == 'READY_EMPTY' and second['cluster_count'] == 0
     assert second['frame_seq'] > first['frame_seq']
     assert not output(node).poses
+
+
+def test_ready_timer_suppresses_only_same_atomic_identity_and_keeps_fault_recovery_and_new_frame(node):
+    node.lidar_callback(fresh(node))
+    frame_pub=node.test_publishers['/perception/lidar_frame']
+    status_pub=node.test_publishers['/perception/lidar_status']
+    first=atomic(node)['status']
+    assert frame_pub.publish.call_count==1
+
+    node.publish_sensor_heartbeat()
+    heartbeat=status(node)
+    assert status_pub.publish.call_count==2
+    assert heartbeat['status_seq']>first['status_seq']
+    assert heartbeat['frame_seq']==first['frame_seq']
+    assert frame_pub.publish.call_count==1
+
+    node.latest_pose=None
+    node.publish_sensor_heartbeat()
+    fault=atomic(node)['status']
+    assert fault['state']=='LOCALIZATION_UNAVAILABLE'
+    assert frame_pub.publish.call_count==2
+
+    node.test_clock.time_ns+=10_000_000
+    recovered_pose=odometry()
+    recovered_pose.header.stamp.sec,recovered_pose.header.stamp.nanosec=divmod(
+        node.test_clock.time_ns,10**9)
+    node.localization_callback(recovered_pose)
+    node.publish_sensor_heartbeat()
+    recovered=atomic(node)['status']
+    assert recovered['state']=='READY_OBSTACLES'
+    assert recovered['frame_seq']==first['frame_seq']
+    assert frame_pub.publish.call_count==3
+
+    node.lidar_callback(fresh(node,10_100_000_000))
+    next_frame=atomic(node)['status']
+    assert next_frame['frame_seq']>first['frame_seq']
+    assert frame_pub.publish.call_count==4
+    node.publish_sensor_heartbeat()
+    assert frame_pub.publish.call_count==4
+
+    node.sensor_status.session_id='b'*32
+    node.publish_sensor_heartbeat()
+    assert atomic(node)['status']['session_id']=='b'*32
+    assert frame_pub.publish.call_count==5
+    node.publish_sensor_heartbeat()
+    assert frame_pub.publish.call_count==5
+
+    node.test_clock.time_ns+=601_000_000
+    node.publish_sensor_heartbeat()
+    assert atomic(node)['status']['state']=='INPUT_TIMEOUT'
+    assert frame_pub.publish.call_count==6
+    node.publish_sensor_heartbeat()
+    assert frame_pub.publish.call_count==7
 
 
 @pytest.mark.parametrize('damage', ['truncated', 'missing_fields', 'all_nan'])

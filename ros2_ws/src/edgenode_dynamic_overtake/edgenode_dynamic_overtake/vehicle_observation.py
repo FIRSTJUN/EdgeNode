@@ -11,6 +11,7 @@ from edgenode_dynamic_tracking.kinematics import Observation
 from .fixed_sensor_calibration import sensor_profiles
 
 _VIEW_OFFSETS=tuple(p['offset_x_m'] for p in sensor_profiles().values())
+_PASSENGER_SUPPORT_TOLERANCE_M=.6
 
 @dataclass(frozen=True)
 class PartialVehicleObservation(Observation):
@@ -25,8 +26,30 @@ def vehicle_observation(observation,ego,matcher,**kwargs):
             not math.isfinite(maximum_fitted_native_distance_m) or
             not 1.0<=maximum_fitted_native_distance_m<=2.2):
         raise ValueError('fitted vehicle native distance must be in [1.0, 2.2] m')
+    requested_length=float(kwargs.get('length_m',4.93))
+    requested_width=float(kwargs.get('width_m',2.12))
     fitted,model=original_observation(observation,ego,matcher,**kwargs)
     if fitted is None:return fitted,model
+    # The generic C observer can enlarge its model to any raw component span.
+    # F's integrated tracker is explicitly a passenger-vehicle tracker.  A
+    # source support that cannot fit the same unchanged +0.6 m body tolerance
+    # already used by joint_surface_support must remain a raw/static collision
+    # solid instead of becoming an indefinitely growing UNKNOWN vehicle.
+    if (fitted.model_length_m>requested_length+
+            _PASSENGER_SUPPORT_TOLERANCE_M or
+            fitted.model_width_m>requested_width+
+            _PASSENGER_SUPPORT_TOLERANCE_M):
+        model.update(reason='D_RAW_SUPPORT_EXCEEDS_PASSENGER_BODY',
+            fitted_length_m=float(fitted.model_length_m),
+            fitted_width_m=float(fitted.model_width_m),
+            maximum_length_m=requested_length+
+                _PASSENGER_SUPPORT_TOLERANCE_M,
+            maximum_width_m=requested_width+
+                _PASSENGER_SUPPORT_TOLERANCE_M,
+            passenger_support_tolerance_m=
+                _PASSENGER_SUPPORT_TOLERANCE_M,
+            raw_collision_solids_unchanged=True)
+        return None,model
     native=nearest_native(matcher,observation.center_xy);yaw=math.radians(native[1]);forward=np.array((math.cos(yaw),math.sin(yaw)));left=np.array((-forward[1],forward[0]))
     vertices=np.asarray([p for piece in observation.footprints for p in piece]);eye=np.asarray(ego[:2]);center=np.asarray(fitted.center_xy).copy();constraints=[]
     # A merged patch may originate in either fixed LiDAR. A face point is

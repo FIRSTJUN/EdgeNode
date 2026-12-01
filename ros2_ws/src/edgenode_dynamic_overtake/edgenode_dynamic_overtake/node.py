@@ -46,7 +46,13 @@ class DynamicPlanningNode(Static20PlanningNode):
         self._d_timing_trace=None
         self._d_source_wakeup=None
         self._d_normal_transaction=False;self._d_pending_original=None;self._d_cancel_queued_original=False
-        self._d_plan_costs={'normal':ValidationBudget(.27,.25),'admission':ValidationBudget(.18,.14),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
+        # The exact-safe SceneMemory caches lowered the measured NORMAL
+        # validation tail below the old 250 ms scheduling floor.  Keeping
+        # that obsolete reservation made already-admitted fresh sources defer
+        # repeatedly even though the full validation now fits.  This budget
+        # only decides whether computation starts: the unchanged final source
+        # gate and staged path/speed publishers still discard any overrun.
+        self._d_plan_costs={'normal':ValidationBudget(.18,.16),'admission':ValidationBudget(.18,.14),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
         self._d_follow_before_optional=False;self._d_cancel_events=deque(maxlen=16)
         self._coherent_snapshot={};self._d_health_ns=0
         self._d_identity_hold=IdentityHoldState()
@@ -134,6 +140,9 @@ class DynamicPlanningNode(Static20PlanningNode):
         if scheduling=='serialized_priority_rpc':
             from .serialized_rpc import install
             self.d_callback_admission=install(self)
+            if self._d_source_wakeup is not None:
+                self._d_source_wakeup.bind_admission(
+                    self.d_callback_admission)
         elif scheduling!='legacy':raise ValueError('Unsupported D planning callback scheduling')
     def destroy_node(self):
         try:return super().destroy_node()
@@ -320,7 +329,15 @@ class DynamicPlanningNode(Static20PlanningNode):
         phase=validation_phase(planner);costs=self._d_plan_costs[phase]
         dynamic=(getattr(planner,'dynamic',None) is not None or any(t.get('motion') in ('MOVING','UNKNOWN') for t in self.traffic.get('tracks',[])));follow_fallback=False;completed=False
         forced_follow=phase!='active' and getattr(self,'_d_follow_before_optional',False)
-        if dynamic and planner.state!='BLOCKED' and self.get_parameter('enable_drive').value:
+        # A NORMAL transaction is cancellable at its final source gate even
+        # when the current tracking snapshot has no MOVING/UNKNOWN object.
+        # Reserve its measured compute time too; otherwise a dense static
+        # SceneMemory pass can start with less than the known NORMAL budget,
+        # expire, and leave the previous command live until the watchdog.
+        cancellable_normal=(getattr(planner,'dynamic',None) is None
+            and planner.state=='NORMAL')
+        if ((dynamic or cancellable_normal) and planner.state!='BLOCKED'
+                and self.get_parameter('enable_drive').value):
             # An expensive positive validation may wait for its original CPU
             # reserve. An already invalid current motion-time gate must STOP
             # before that wait; it cannot keep an old motion command alive.
@@ -363,7 +380,16 @@ class DynamicPlanningNode(Static20PlanningNode):
                 self._d_waiting_for_validation_source=True
                 budget=0.;defer=False;remaining=0.
             else:
-                budget=(self._d_plan_costs['follow'] if forced_follow else costs).estimate(time.monotonic())
+                budget_now=time.monotonic()
+                if forced_follow:
+                    # FOLLOW still performs the complete NORMAL body/map/
+                    # occupancy safety pass. It may omit optional lateral
+                    # admission, but can never reserve less than the measured
+                    # NORMAL baseline which dominates dense static scenes.
+                    budget=max(self._d_plan_costs['follow'].estimate(budget_now),
+                        self._d_plan_costs['normal'].estimate(budget_now))
+                else:
+                    budget=costs.estimate(budget_now)
                 budget=active_source_budget(phase,budget,getattr(self,'_d_active_minimum_source_slack_s',0.))
                 defer,remaining=should_defer(self,now,budget)
             self._d_deadline_state=dict(remaining_source_deadline_s=remaining,required_validation_budget_s=budget,deferred=defer,now_ns=now)
@@ -385,9 +411,20 @@ class DynamicPlanningNode(Static20PlanningNode):
                     trace=getattr(self,'_d_timing_trace',None)
                     if trace is not None:trace.mark('active_validation_deferred',**self._d_deadline_state)
                     return
+                if not dynamic:
+                    # With no dynamic/admission work, disabling lateral
+                    # admission does not make the NORMAL safety pass cheaper.
+                    # Wait for an actually newer original instead of running
+                    # the same full computation under the smaller FOLLOW
+                    # estimate and predictably cancelling at the final gate.
+                    self._d_deadline_state['normal_waits_for_fresh_source']=True
+                    return
                 # A costly optional lateral admission must not starve the
                 # current lane's fully checked normal following command.
-                follow_budget=self._d_plan_costs['follow'].estimate(time.monotonic())
+                budget_now=time.monotonic()
+                follow_budget=max(
+                    self._d_plan_costs['follow'].estimate(budget_now),
+                    self._d_plan_costs['normal'].estimate(budget_now))
                 defer_follow,follow_remaining=should_defer(self,now,follow_budget)
                 self._d_deadline_state.update(follow_validation_budget_s=follow_budget,follow_remaining_source_deadline_s=follow_remaining,follow_deferred=defer_follow)
                 if defer_follow:return # Let queued ORIGINAL fresh frames run; publish/renew nothing.

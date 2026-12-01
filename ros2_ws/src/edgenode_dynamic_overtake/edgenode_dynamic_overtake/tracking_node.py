@@ -64,7 +64,6 @@ class TaggedPublisher:
             value['kinematic_time']=self.kinematic_time_provider(value.get('source_stamp_ns'))
         if self.body_parts_enabled:add_source_body_parts(value)
         if self.pair_fault_provider is not None:value['d_last_pair_failure']=self.pair_fault_provider()
-        message.data=json.dumps(value,allow_nan=False,separators=(',',':'));self.publisher.publish(message)
         if self.health_publisher is not None:
             frame=self.frame_provider()
             health={k:value.get(k) for k in ('source_stamp_ns','tracker_session_id','published_ns','ready','reason','implementation_sha256')}
@@ -86,6 +85,7 @@ class TaggedPublisher:
                     joined=pair_frame(frame,value)
                     self.atomic_publisher.publish(String(data=json.dumps(joined,allow_nan=False,separators=(',',':'))))
                     self.atomic_identity=identity
+        message.data=json.dumps(value,allow_nan=False,separators=(',',':'));self.publisher.publish(message)
 
 class RoadTrackingNode(DynamicTrackingNode):
     def __init__(self):

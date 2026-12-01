@@ -1,8 +1,12 @@
 from types import SimpleNamespace
 import pytest
-from shapely.geometry import Polygon,Point
+from shapely.geometry import Polygon,Point,MultiLineString,box as geometry_box
 from shapely.ops import unary_union
-from edgenode_normal_experiment.normal_safety import ExactObservedTiles,NormalSafetyPlanner
+from shapely.prepared import prep
+from shapely.strtree import STRtree
+from edgenode_normal_experiment.normal_safety import (
+    ExactObservedTiles,NormalSafetyPlanner,_first_visibility_occlusion,
+    _query_box,_shape_bounds)
 from edgenode_planning.static_obstacle_planner import AvoidanceConfig
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
 from edgenode_planning.lane_geometry import PolylineIndex
@@ -17,6 +21,55 @@ def planner(*,road_covers=True,boundary_reason=''):
         cells={};forbidden=[]
         def swept_reason(self,polygon):return boundary_reason
     return NormalSafetyPlanner(SimpleNamespace(road_corridor=Road(),boundaries=Boundaries()),config=AvoidanceConfig(native_obstacle_geometry=True,continuous_lane_follow=True,deceleration_mps2=4.,observation_padding_m=.1),weights=None,body=morai_sonata_collision_envelope(),route_provider=lambda:{})
+
+
+def legacy_visibility_occlusion(tree,source,samples):
+    for distance,shape in samples:
+        rays=MultiLineString(tuple((source,target) for target in shape))
+        candidates=tree.query(rays)
+        prepared_rays=prep(rays) if len(candidates) else None
+        if (prepared_rays is not None and any(
+                prepared_rays.intersects(solid) for solid in candidates)):
+            return max(0.,distance-2.)
+    return None
+
+
+@pytest.mark.parametrize(('solids','expected'),[
+    ([geometry_box(4.,40.,5.,41.)],None),
+    ([geometry_box(1.9,-.1,2.1,.1)],4.),
+    ([geometry_box(9.4,18.9,9.6,19.1)],44.),
+    ([geometry_box(4.8,2.4,5.2,2.6),
+      geometry_box(4.9,2.45,5.3,2.65)],14.),
+])
+def test_visibility_batches_preserve_exact_first_hit_for_no_hit_first_later_and_overlap(
+        solids,expected):
+    source=(0.,0.)
+    samples=tuple((6.+2.*index,((10.,float(index)),))
+                  for index in range(32))
+    tree=STRtree(solids)
+    legacy=legacy_visibility_occlusion(tree,source,samples)
+    batched=_first_visibility_occlusion(tree,source,samples)
+    assert legacy==expected
+    assert batched==legacy
+
+
+def test_immutable_keyed_shape_bounds_and_identical_query_boxes_are_reused_exactly():
+    class KeyedShape:
+        _d_key=((1.,2.),(3.,4.))
+        calls=0
+        @property
+        def bounds(self):
+            self.calls+=1
+            return (1.,2.,3.,4.)
+    shape=KeyedShape()
+    assert _shape_bounds(shape)==(1.,2.,3.,4.)
+    assert _shape_bounds(shape)==(1.,2.,3.,4.)
+    assert shape.calls==1
+    _query_box.cache_clear()
+    first=_query_box((1.,2.,3.,4.))
+    second=_query_box((1.,2.,3.,4.))
+    assert first is second
+    assert tuple(first.bounds)==(1.,2.,3.,4.)
 
 def test_exact_tiles_never_fill_empty_inside_of_observed_corner():
     memory=ExactObservedTiles();idx=PolylineIndex(PATH)
@@ -44,10 +97,28 @@ def test_imminent_real_blocker_stops_and_never_searches():
     p=planner();result=p.plan(PATH,[box(8,-1,2,4)],(0.,0.,0.),speed_kmh=60.,now_sec=0.)
     assert result['blocked'] and result['points']==[] and result['speed_cap_kmh']==0.
     assert result['reason']=='NORMAL_BRAKING_DISTANCE'
+    conflict=result['failure_context']['path_conflict']
+    assert conflict['phase']=='PATH_SWEEP'
+    assert conflict['gate'] in ('BODY_DISTANCE','REFERENCE_DISTANCE')
+    assert conflict['segment_index']>=0
+    assert len(conflict['solid_bounds'])==4
 
 def test_invalid_source_stops_instead_of_being_treated_as_free_space():
     result=planner().plan(PATH,[],(0.,0.,0.),speed_kmh=20.,observation_valid=False)
     assert result['blocked']
+
+
+def test_measured_collision_reports_exact_trigger_solid():
+    p=planner()
+    result=p.plan(PATH,[box(-.2,1.15,.1,.4)],(0.,0.,0.),
+                  speed_kmh=5.,now_sec=0.)
+    assert result['blocked']
+    assert result['reason']=='NORMAL_BODY_OR_REFERENCE_COLLISION'
+    context=result['failure_context']
+    assert context['phase']=='MEASURED_BODY'
+    assert context['gate']=='BODY_NEAREST_DISTANCE'
+    assert context['distance_m']<=context['required_m']==pytest.approx(.25)
+    assert len(context['solid_bounds'])==4
 
 
 def test_normal_b2_contact_is_diagnostic_and_keeps_the_original_path():

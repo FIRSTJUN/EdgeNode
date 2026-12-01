@@ -8,9 +8,12 @@ island.  SceneMemory receives the same raw polygons as collision geometry,
 while the original C3 whole-body gate remains installed in HDMapBoundaries.
 """
 import math
+import time
 
-from shapely.geometry import LineString, Point, Polygon
+import numpy as np
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
+from shapely.prepared import prep
 from shapely.strtree import STRtree
 
 
@@ -74,6 +77,19 @@ class MappedPhysicalInfrastructureFilter:
         self._records = ()
         self._tree = None
         self._by_geometry = {}
+        self._line_support = ()
+        self._line_support_bounds = ()
+        self._line_support_prepared = ()
+        self._track_line_support = ()
+        self._track_line_support_prepared = ()
+        self._line_numeric = ()
+        self._island_signature = None
+        self._island_records = ()
+        self._island_support = ()
+        self._island_support_bounds = ()
+        self._island_support_prepared = ()
+        self._island_tree = None
+        self._island_by_geometry = {}
         self._proved_island_source_ids = set()
 
     def _pinned_records(self):
@@ -104,6 +120,40 @@ class MappedPhysicalInfrastructureFilter:
             self._tree = STRtree(geometries)
             self._by_geometry = {id(line): index
                                  for index, line in enumerate(geometries)}
+            # The pinned map and both margins are immutable for this filter.
+            # Rebuilding these exact GEOS buffers for every raw return made a
+            # STATIC-only frame scale as returns x physical islands.
+            self._line_support = tuple(
+                line.buffer(self.band_m + 1e-9) for line in geometries)
+            self._line_support_bounds = tuple(
+                shape.bounds for shape in self._line_support)
+            self._line_support_prepared = tuple(
+                prep(shape) for shape in self._line_support)
+            self._track_line_support = tuple(
+                line.buffer(self.track_support_band_m + 1e-9)
+                for line in geometries)
+            self._track_line_support_prepared = tuple(
+                prep(shape) for shape in self._track_line_support)
+            # Shapely 1.8 crosses the Python/GEOS boundary once for every
+            # vertex projection and distance.  Cache immutable segment arrays
+            # so the broad phase can find the same candidate line in one
+            # vector operation; GEOS still supplies the authoritative extrema
+            # used in every run/merge decision below.
+            numeric=[]
+            for line in geometries:
+                coordinates=np.asarray(line.coords,dtype=float)
+                deltas=coordinates[1:]-coordinates[:-1]
+                lengths=np.hypot(deltas[:,0],deltas[:,1])
+                if (len(coordinates)<2 or not np.isfinite(coordinates).all()
+                        or not np.isfinite(lengths).all()
+                        or np.any(lengths<=0.)):
+                    numeric.append(None);continue
+                cumulative=np.concatenate((np.zeros(1,dtype=float),
+                    np.cumsum(lengths)))
+                numeric.append((coordinates[:-1],deltas,lengths,
+                    lengths*lengths,cumulative))
+            self._line_numeric=tuple(numeric)
+            self._island_signature = None
         return self._records
 
     def _pinned_islands(self):
@@ -112,7 +162,11 @@ class MappedPhysicalInfrastructureFilter:
         if not physical:
             return ()
         road = getattr(self.network, 'road_corridor', None)
-        records = tuple(getattr(road, '_surveyed_negative_islands', ()))
+        raw_records = getattr(road, '_surveyed_negative_islands', ())
+        records = tuple(raw_records)
+        signature = (id(road), id(raw_records), len(records), self._signature)
+        if signature == self._island_signature:
+            return self._island_records
         physical_ids = {identifier for identifier, _ in physical}
         result = []
         for row in records:
@@ -128,14 +182,50 @@ class MappedPhysicalInfrastructureFilter:
                     not shape.is_valid or shape.area <= 0.):
                 return ()
             result.append((source_ids, shape))
-        return tuple(result)
+        self._island_signature = signature
+        self._island_records = tuple(result)
+        self._island_support = tuple(
+            shape.buffer(self.island_support_padding_m + 1e-9)
+            for _, shape in self._island_records)
+        self._island_support_bounds = tuple(
+            shape.bounds for shape in self._island_support)
+        self._island_support_prepared = tuple(
+            prep(shape) for shape in self._island_support)
+        self._island_tree = (STRtree(list(self._island_support))
+            if self._island_support else None)
+        self._island_by_geometry = {
+            id(shape): index for index, shape in enumerate(self._island_support)}
+        return self._island_records
+
+    def _island_candidates(self, shape):
+        """Return only bbox-overlapping pinned supports in artifact order."""
+        islands = self._pinned_islands()
+        if not islands or self._island_tree is None:
+            return ()
+        indices = set()
+        for candidate in self._island_tree.query(shape):
+            if hasattr(candidate, 'geom_type'):
+                index = self._island_by_geometry.get(id(candidate))
+                if index is None:
+                    continue
+            else:
+                index = int(candidate)
+            indices.add(index)
+        return tuple((islands[index], self._island_support[index])
+                     for index in sorted(indices))
 
     def _query(self, shape):
         records = self._pinned_records()
         if not records:
             return ()
         result = []
-        for candidate in self._tree.query(shape.buffer(self.band_m + 1e-9)):
+        # An expanded envelope is an exact broad-phase superset for a line
+        # whose buffered support can cover ``shape``.  Keep the existing
+        # cached support ``covers`` predicate as the final decision while
+        # avoiding one GEOS buffer construction for every raw LiDAR piece.
+        margin=self.band_m+1e-9;x0,y0,x1,y1=shape.bounds
+        query=box(x0-margin,y0-margin,x1+margin,y1+margin)
+        for candidate in self._tree.query(query):
             if hasattr(candidate, 'geom_type'):
                 index = self._by_geometry.get(id(candidate))
                 if index is None:
@@ -143,7 +233,7 @@ class MappedPhysicalInfrastructureFilter:
             else:
                 index = int(candidate)
             identifier, line = records[index]
-            if line.buffer(self.band_m + 1e-9).covers(shape):
+            if self._line_support_prepared[index].covers(shape):
                 result.append((index, identifier, line))
         return tuple(result)
 
@@ -153,24 +243,206 @@ class MappedPhysicalInfrastructureFilter:
                   for point in tuple(shape.exterior.coords)[:-1]]
         return min(values), max(values)
 
-    def _runs(self, points):
+    def _line_vertex_metrics(self,index,piece):
+        """Return numeric point-to-line projections for GEOS call pruning.
+
+        These values never decide whether support is mapped and are not
+        emitted in a proof.  They identify only the vertices that can contain
+        the exact extrema; the selected extrema are recomputed with the
+        original GEOS ``distance``/``project`` operations in ``_runs``.
+        """
+        if not 0<=index<len(self._line_numeric):return None
+        data=self._line_numeric[index]
+        if data is None:return None
+        starts,deltas,lengths,lengths_squared,cumulative=data
+        try:points=np.asarray(piece,dtype=float)
+        except (TypeError,ValueError):return None
+        if points.shape!=(8,2) or not np.isfinite(points).all():return None
+        relative=points[:,None,:]-starts[None,:,:]
+        fractions=np.einsum('pse,se->ps',relative,deltas)/lengths_squared
+        fractions=np.clip(fractions,0.,1.)
+        nearest=starts[None,:,:]+fractions[:,:,None]*deltas[None,:,:]
+        residual=points[:,None,:]-nearest
+        distances_squared=np.einsum('pse,pse->ps',residual,residual)
+        segments=np.argmin(distances_squared,axis=1)
+        rows=np.arange(len(points))
+        projections=(cumulative[segments]+
+            fractions[rows,segments]*lengths[segments])
+        distances=np.sqrt(np.maximum(0.,distances_squared[rows,segments]))
+        return projections,distances
+
+    def _line_vertex_metrics_batch(self,index,pieces):
+        """Vectorize identical single-line metrics across current pieces."""
+        if not 0<=index<len(self._line_numeric):return None
+        data=self._line_numeric[index]
+        if data is None:return None
+        starts,deltas,lengths,lengths_squared,cumulative=data
+        try:points=np.asarray(pieces,dtype=float)
+        except (TypeError,ValueError):return None
+        if (points.ndim!=3 or points.shape[1:]!=(8,2) or
+                not np.isfinite(points).all()):return None
+        output=[]
+        # Bound the largest temporary while still amortizing NumPy setup.
+        chunk=max(1,min(64,250_000//max(1,8*len(starts))))
+        for offset in range(0,len(points),chunk):
+            batch=points[offset:offset+chunk]
+            flat=batch.reshape(-1,2)
+            relative=flat[:,None,:]-starts[None,:,:]
+            fractions=np.einsum(
+                'pse,se->ps',relative,deltas)/lengths_squared
+            fractions=np.clip(fractions,0.,1.)
+            nearest=starts[None,:,:]+fractions[:,:,None]*deltas[None,:,:]
+            residual=flat[:,None,:]-nearest
+            distances_squared=np.einsum(
+                'pse,pse->ps',residual,residual)
+            segments=np.argmin(distances_squared,axis=1)
+            rows=np.arange(len(flat))
+            projections=(cumulative[segments]+
+                fractions[rows,segments]*lengths[segments])
+            distances=np.sqrt(np.maximum(
+                0.,distances_squared[rows,segments]))
+            projections=projections.reshape(-1,8)
+            distances=distances.reshape(-1,8)
+            output.extend(zip(projections,distances))
+        return output
+
+    @staticmethod
+    def _near_extreme_indices(values,*,maximum):
+        """Superset of numeric extreme vertices before exact GEOS replay."""
+        extreme=(float(np.max(values)) if maximum else float(np.min(values)))
+        # K-City coordinates are O(1e3 m); this bound is several orders above
+        # double roundoff yet far below every physical/run tolerance.
+        return np.flatnonzero(
+            values>=extreme-1e-7 if maximum else values<=extreme+1e-7)
+
+    def _runs(self, points, current_pieces=None, current_bounds=None):
+        started=time.perf_counter();mark=started
         rows = {}
-        for offset in range(0, len(points), 8):
-            piece = points[offset:offset + 8]
-            shape = _shape(piece)
-            if shape is None:
+        if current_pieces is None:
+            current_pieces=[]
+            for offset in range(0,len(points),8):
+                piece=points[offset:offset+8];shape=_shape(piece)
+                if shape is not None:
+                    current_pieces.append((offset//8,piece,shape,
+                                           _piece_key(piece)))
+        if not current_pieces:
+            self._runs_timing_ms=dict(total=(time.perf_counter()-started)*1000.)
+            return ()
+        records = self._pinned_records()
+        if not records:
+            self._runs_timing_ms=dict(total=(time.perf_counter()-started)*1000.)
+            return ()
+        # Reverse only the spatial broad phase.  A buffered C3 line that can
+        # cover a current piece must intersect that piece's envelope, so one
+        # query per nearby line is an exact superset of the previous one query
+        # per raw return.  The unchanged cached-support ``covers`` predicate
+        # below remains the authority.
+        shapes = [row[2] for row in current_pieces]
+        if (not isinstance(current_bounds,np.ndarray) or
+                current_bounds.shape!=(len(shapes),4)):
+            current_bounds=np.asarray(
+                [shape.bounds for shape in shapes],dtype=float)
+        x0,y0=np.min(current_bounds[:,:2],axis=0)
+        x1,y1=np.max(current_bounds[:,2:],axis=0)
+        margin = self.band_m + 1e-9
+        nearby_indices = set()
+        for candidate in self._tree.query(box(
+                x0-margin, y0-margin, x1+margin, y1+margin)):
+            if hasattr(candidate, 'geom_type'):
+                index = self._by_geometry.get(id(candidate))
+                if index is None:
+                    continue
+            else:
+                index = int(candidate)
+            nearby_indices.add(index)
+        candidate_query_ms=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        candidate_indices = [[] for _ in current_pieces]
+        for index in sorted(nearby_indices):
+            a,b,c,d=self._line_support_bounds[index]
+            positions=np.flatnonzero(
+                (current_bounds[:,2]>=a)&(current_bounds[:,0]<=c)&
+                (current_bounds[:,3]>=b)&(current_bounds[:,1]<=d))
+            prepared=self._line_support_prepared[index]
+            for position in positions:
+                position=int(position)
+                if prepared.covers(shapes[position]):
+                    candidate_indices[position].append(index)
+        support_ms=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        single_metrics={}
+        single_positions={}
+        for position,indices in enumerate(candidate_indices):
+            if (len(indices)==1 and
+                    self._line_numeric[indices[0]] is not None):
+                single_positions.setdefault(indices[0],[]).append(position)
+        for index,positions in single_positions.items():
+            metrics=self._line_vertex_metrics_batch(
+                index,[current_pieces[position][1]
+                       for position in positions])
+            if metrics is not None:
+                single_metrics.update(zip(positions,metrics))
+        batch_ms=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        for position,(component,piece,shape,_) in enumerate(current_pieces):
+            indices = candidate_indices[position]
+            if not indices:
                 continue
-            matches = self._query(shape)
-            if not matches:
+            # The overwhelming normal-road case has one exact support line.
+            # No line-selection predicate exists to change in that case, so
+            # consume the vector projection directly instead of crossing the
+            # Python/GEOS boundary for the same eight vertices again.  The
+            # authoritative cached-support ``covers`` check already passed.
+            # Multi-line crossings retain the original exact GEOS tie path.
+            metric=single_metrics.get(position)
+            if len(indices)==1 and metric is not None:
+                index=indices[0];identifier,_=records[index]
+                projections,distances=metric
+                rows.setdefault(index,[]).append((
+                    float(np.min(projections)),float(np.max(projections)),
+                    component,identifier,float(np.max(distances))))
                 continue
+            metrics=[self._line_vertex_metrics(index,piece)
+                     for index in indices]
             # A C3 crossing can put one small return in two bands.  Bind it to
             # the exact line with the smallest maximum vertex residual.
-            def residual(row):
-                return max(Point(point).distance(row[2]) for point in piece)
-            index, identifier, line = min(matches, key=residual)
-            low, high = self._interval(line, shape)
+            residuals=[]
+            for index,metric in zip(indices,metrics):
+                line=records[index][1]
+                if metric is None:
+                    residuals.append(max(Point(point).distance(line)
+                        for point in piece));continue
+                candidates=self._near_extreme_indices(
+                    metric[1],maximum=True)
+                residuals.append(max(Point(piece[int(vertex)]).distance(line)
+                    for vertex in candidates))
+            selected = min(range(len(indices)), key=residuals.__getitem__)
+            minimum = residuals[selected]
+            if residuals.count(minimum) > 1:
+                # Preserve the old STRtree tie order at a physical-line
+                # crossing.  The extra per-piece query is limited to the rare
+                # exact-residual tie and keeps output/proof ordering stable.
+                tied = {index for index, residual in zip(indices, residuals)
+                        if residual == minimum}
+                original = self._query(shape)
+                index = next(row[0] for row in original
+                             if row[0] in tied)
+                selected = indices.index(index)
+            else:
+                index = indices[selected]
+            identifier, line = records[index]
+            metric=metrics[indices.index(index)]
+            if metric is None:
+                projected=[line.project(Point(point)) for point in piece]
+                low,high=min(projected),max(projected)
+            else:
+                low=min(line.project(Point(piece[int(vertex)]))
+                    for vertex in self._near_extreme_indices(
+                        metric[0],maximum=False))
+                high=max(line.project(Point(piece[int(vertex)]))
+                    for vertex in self._near_extreme_indices(
+                        metric[0],maximum=True))
             rows.setdefault(index, []).append(
-                (low, high, offset // 8, identifier, residual((index, identifier, line))))
+                (low, high, component, identifier,
+                 residuals[selected]))
+        classify_ms=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         accepted = []
         for index, intervals in rows.items():
             intervals.sort(key=lambda row: (row[0], row[1]))
@@ -216,9 +488,79 @@ class MappedPhysicalInfrastructureFilter:
                     maximum_residual_m=max(
                         row['maximum_residual_m'] for row in merged),
                     evidence_mode='SPARSE_PINNED_LINE_ANCHORS'))
+        self._runs_timing_ms=dict(candidate_query=candidate_query_ms,
+            support=support_ms,batch_projection=batch_ms,
+            classify=classify_ms,merge=(time.perf_counter()-mark)*1000.,
+            nearby_lines=len(nearby_indices),
+            supported_pieces=sum(bool(indices) for indices in candidate_indices),
+            single_line_pieces=len(single_metrics),
+            multi_line_pieces=sum(len(indices)>1
+                for indices in candidate_indices),
+            total=(time.perf_counter()-started)*1000.)
         return tuple(accepted)
 
-    def _current_track_shapes(self, track, source, current_piece_keys):
+    def _raw_islands(self, current_pieces, current_bounds=None):
+        """Return each piece's first exact island match in artifact order."""
+        started=time.perf_counter();mark=started
+        islands = self._pinned_islands()
+        if not islands or not current_pieces:
+            self._raw_islands_timing_ms=dict(
+                total=(time.perf_counter()-started)*1000.)
+            return (None,) * len(current_pieces)
+        shapes = [row[2] for row in current_pieces]
+        if (not isinstance(current_bounds,np.ndarray) or
+                current_bounds.shape!=(len(shapes),4)):
+            current_bounds=np.asarray(
+                [shape.bounds for shape in shapes],dtype=float)
+        matches = [None] * len(shapes)
+        x0,y0=np.min(current_bounds[:,:2],axis=0)
+        x1,y1=np.max(current_bounds[:,2:],axis=0)
+        nearby_indices=set()
+        for candidate in self._island_tree.query(box(x0,y0,x1,y1)):
+            if hasattr(candidate,'geom_type'):
+                index=self._island_by_geometry.get(id(candidate))
+                if index is None:continue
+            else:
+                index=int(candidate)
+            if 0<=index<len(islands):nearby_indices.add(index)
+        broad_ms=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        # This is the exact inverse of ``_island_candidates(shape)``: iterate
+        # islands in the same artifact order, use the tree only for bbox
+        # candidates, and retain the original covers/distance proof.  Query
+        # the immutable island index with the complete current-scene envelope
+        # first; an island support that can cover any piece must occur in this
+        # exact broad-phase superset.
+        for index in sorted(nearby_indices):
+            source_ids,island=islands[index]
+            support = self._island_support[index]
+            a,b,c,d=self._island_support_bounds[index]
+            positions=np.flatnonzero(
+                (current_bounds[:,2]>=a)&(current_bounds[:,0]<=c)&
+                (current_bounds[:,3]>=b)&(current_bounds[:,1]<=d))
+            prepared=self._island_support_prepared[index]
+            for position in positions:
+                position=int(position)
+                if matches[position] is not None:
+                    continue
+                shape = shapes[position]
+                if (prepared.covers(shape) and
+                        shape.distance(island.boundary) <=
+                            self.island_support_padding_m + 1e-9):
+                    matches[position] = dict(source_ids=source_ids,
+                        shape=island,
+                        maximum_outside_area_m2=
+                            shape.difference(island).area,
+                        evidence_mode=
+                            'PINNED_NEGATIVE_ISLAND_CURRENT_RAW')
+        self._raw_islands_timing_ms=dict(broad_phase=broad_ms,
+            exact=(time.perf_counter()-mark)*1000.,
+            nearby_islands=len(nearby_indices),
+            matched_pieces=sum(match is not None for match in matches),
+            total=(time.perf_counter()-started)*1000.)
+        return tuple(matches)
+
+    def _current_track_shapes(self, track, source, current_piece_keys,
+                              current_shapes_by_key=None):
         # Never reclassify a proved moving/static actor.  This partition is
         # only for the unproved passenger prior that can be born from a thin
         # roadside surface before velocity exists.
@@ -232,7 +574,11 @@ class MappedPhysicalInfrastructureFilter:
         # a narrower base subset for fitting; accepting only that subset could
         # hide a lane-interior/actor piece attached to the same hypothesis.
         pieces = track.get('source_footprints_raw') or ()
-        shapes = tuple(_shape(piece) for piece in pieces)
+        if current_shapes_by_key is None:
+            shapes = tuple(_shape(piece) for piece in pieces)
+        else:
+            shapes = tuple(current_shapes_by_key.get(_piece_key(piece))
+                           for piece in pieces)
         if (not shapes or any(shape is None for shape in shapes) or
                 any(_piece_key(piece) not in current_piece_keys
                     for piece in pieces)):
@@ -246,10 +592,11 @@ class MappedPhysicalInfrastructureFilter:
             low = run['low'] - self.maximum_gap_m
             high = run['high'] + self.maximum_gap_m
             has_core_support = any(
-                line.buffer(self.band_m + 1e-9).covers(shape)
+                self._line_support_prepared[run['line_index']].covers(shape)
                 for shape in shapes)
             all_support_is_mapped = all(
-                line.buffer(self.track_support_band_m + 1e-9).covers(shape)
+                self._track_line_support_prepared[
+                    run['line_index']].covers(shape)
                 and (lambda interval:
                      interval[0] >= low and interval[1] <= high)(
                          self._interval(line, shape))
@@ -263,16 +610,18 @@ class MappedPhysicalInfrastructureFilter:
         combined = unary_union(shapes)
         if combined.is_empty or not combined.is_valid:
             return None
-        for source_ids, island in self._pinned_islands():
-            support = island.buffer(self.island_support_padding_m + 1e-9)
+        for (source_ids, island), support in self._island_candidates(combined):
             previously_proved = source_ids in self._proved_island_source_ids
-            if ((len(shapes) >= 2 or previously_proved) and
+            opposing_boundaries = (len(shapes) == 1 and
+                self._opposing_island_boundaries(shapes[0], source_ids))
+            if ((len(shapes) >= 2 or previously_proved or
+                    opposing_boundaries) and
                     support.covers(combined.centroid) and
                     all(support.covers(shape) and
                         shape.distance(island.boundary) <=
                             self.island_support_padding_m + 1e-9
                         for shape in shapes)):
-                if len(shapes) >= 2:
+                if len(shapes) >= 2 or opposing_boundaries:
                     self._proved_island_source_ids.add(source_ids)
                 return dict(source_ids=source_ids, shape=island,
                     maximum_outside_area_m2=max(
@@ -280,8 +629,35 @@ class MappedPhysicalInfrastructureFilter:
                     evidence_mode=(
                         'PINNED_NEGATIVE_ISLAND_RAW_SUPPORT'
                         if len(shapes) >= 2 else
+                        'PINNED_NEGATIVE_ISLAND_OPPOSING_BOUNDARIES'
+                        if opposing_boundaries else
                         'PREVIOUSLY_PROVED_ISLAND_CURRENT_RAW_SUPPORT'))
         return None
+
+    def _opposing_island_boundaries(self, shape, source_ids):
+        """Prove one return bridges two separated sides of one C3 island.
+
+        A single lane-side face is deliberately insufficient.  The return
+        must lie within the unchanged quarter-metre registration margin of
+        two pinned source lines whose closest stations at this return are
+        themselves more than two margins apart.  Shared cap/side corners
+        therefore cannot establish the proof, while a return across both
+        sides of a narrow closed physical island can.  Current raw collision
+        geometry and the C3 whole-body gate remain unchanged.
+        """
+        records = self._pinned_records()
+        identifiers = set(source_ids)
+        centroid = shape.centroid
+        stations = []
+        tolerance = self.island_support_padding_m + 1e-9
+        for identifier, line in records:
+            if identifier not in identifiers or shape.distance(line) > tolerance:
+                continue
+            stations.append(line.interpolate(line.project(centroid)))
+        separation = 2. * self.island_support_padding_m
+        return any(first.distance(second) > separation + 1e-9
+                   for position, first in enumerate(stations)
+                   for second in stations[position + 1:])
 
     def _raw_island(self, shape):
         """Bind one current raw solid to pinned island boundary support.
@@ -290,8 +666,7 @@ class MappedPhysicalInfrastructureFilter:
         solid.  SceneMemory uses it only to avoid unioning repeated returns
         from the same permanent map structure into an ever-growing history.
         """
-        for source_ids, island in self._pinned_islands():
-            support = island.buffer(self.island_support_padding_m + 1e-9)
+        for (source_ids, island), support in self._island_candidates(shape):
             if (support.covers(shape) and
                     shape.distance(island.boundary) <=
                         self.island_support_padding_m + 1e-9):
@@ -300,9 +675,12 @@ class MappedPhysicalInfrastructureFilter:
                     evidence_mode='PINNED_NEGATIVE_ISLAND_CURRENT_RAW')
         return None
 
-    def filter_snapshot(self, value):
+    def filter_snapshot(self, value, *, require_historical_runs=False):
         """Return a shallow snapshot copy with only proved C3 tracks omitted."""
+        started=time.perf_counter();mark=started;timing={}
         if not isinstance(value, dict) or value.get('ready') is not True:
+            self.timing_ms=dict(early='NOT_READY',
+                total=(time.perf_counter()-started)*1000.)
             return value
         source = value.get('source_stamp_ns')
         scene = value.get('observation_scene', {})
@@ -310,25 +688,33 @@ class MappedPhysicalInfrastructureFilter:
         if (type(source) is not int or source <= 0 or
                 scene.get('source_ns') != source or
                 not isinstance(points, list) or len(points) % 8):
+            self.timing_ms=dict(early='INVALID_SOURCE',
+                total=(time.perf_counter()-started)*1000.)
             return value
-        runs = self._runs(points)
+        # Decode and validate each current piece once.  Runs, island binding
+        # and track ownership consume these same immutable GEOS objects.
+        current_piece_keys=set();current_pieces=[]
+        for offset in range(0,len(points),8):
+            piece=points[offset:offset+8];shape=_shape(piece)
+            if shape is None:continue
+            key=_piece_key(piece);current_piece_keys.add(key)
+            current_pieces.append((offset//8,piece,shape,key))
+        timing['decode_current']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        current_shapes_by_key={row[3]:row[2] for row in current_pieces}
+        current_bounds=np.asarray(
+            [row[2].bounds for row in current_pieces],dtype=float)
+        track_rows=[]
+        for track in value.get('tracks', ()):
+            shapes=self._current_track_shapes(track,source,
+                current_piece_keys,current_shapes_by_key)
+            track_rows.append((track,shapes))
         islands = self._pinned_islands()
-        if not runs and not islands:
-            return value
-        current_piece_keys = set()
-        current_pieces = []
-        for offset in range(0, len(points), 8):
-            piece = points[offset:offset + 8]
-            shape = _shape(piece)
-            if shape is not None:
-                current_piece_keys.add(_piece_key(piece))
-                current_pieces.append((piece, shape))
         excluded = []
         retained = []
         used_islands = {}
         mapped_current_raw = []
-        for piece, shape in current_pieces:
-            island = self._raw_island(shape)
+        raw_islands = self._raw_islands(current_pieces,current_bounds)
+        for (_,piece,shape,_), island in zip(current_pieces, raw_islands):
             if island is None:
                 continue
             key = tuple(island['source_ids'])
@@ -339,13 +725,36 @@ class MappedPhysicalInfrastructureFilter:
                     island['maximum_outside_area_m2'])
             used_islands[key] = island
             mapped_current_raw.append(piece)
-        for track in value.get('tracks', ()):
-            shapes = self._current_track_shapes(
-                track, source, current_piece_keys)
+        timing['raw_islands']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        timing['raw_islands_detail']=dict(
+            getattr(self,'_raw_islands_timing_ms',{}))
+        # Island ownership is the first authoritative classifier in the
+        # original decision order.  Resolve it before scanning every current
+        # return against all pinned C3 lines.  If every eligible UNKNOWN is
+        # already bound to one immutable non-driving island, line runs cannot
+        # change the excluded-track result and are not decoded by SceneMemory
+        # (there is no active line source id).  Current raw collision geometry
+        # and the exact island covers/distance predicates remain unchanged.
+        track_islands=[];unresolved_current_unknown=False
+        for _,shapes in track_rows:
+            island = self._track_island(shapes) if shapes is not None else None
+            track_islands.append(island)
+            if shapes is not None and island is None:
+                unresolved_current_unknown=True
+        runs_required=bool(unresolved_current_unknown or require_historical_runs)
+        runs=(self._runs(points,current_pieces,current_bounds)
+            if runs_required else ())
+        timing['runs']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        timing['runs_detail']=(dict(getattr(self,'_runs_timing_ms',{}))
+            if runs_required else {})
+        timing['runs_required']=runs_required
+        if not runs and not islands:
+            timing['total']=(time.perf_counter()-started)*1000.;self.timing_ms=timing
+            return value
+        for (track,shapes),island in zip(track_rows,track_islands):
             if shapes is None:
                 retained.append(track)
                 continue
-            island = self._track_island(shapes)
             if island is not None:
                 key = tuple(island['source_ids'])
                 used_islands[key] = island
@@ -362,7 +771,15 @@ class MappedPhysicalInfrastructureFilter:
                     run_span_m=run['high'] - run['low']))
                 continue
             retained.append(track)
-        if not excluded and not mapped_current_raw:
+        timing['tracks']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        # A retained historical UNKNOWN may become missed while no current
+        # tracker row is eligible for exclusion.  The caller explicitly asks
+        # for runs in that case so SceneMemory can bind the missed record's
+        # last measured raw support to this fresh complete-scene proof instead
+        # of expanding an unbounded synthetic covariance projection.
+        if (not excluded and not mapped_current_raw and
+                not (require_historical_runs and runs)):
+            timing['total']=(time.perf_counter()-started)*1000.;self.timing_ms=timing
             return value
         records = self._pinned_records()
         proof = dict(basis=BASIS, source_ns=source,
@@ -389,6 +806,8 @@ class MappedPhysicalInfrastructureFilter:
                 evidence_mode=row['evidence_mode'])
                 for source_ids, row in used_islands.items()],
             excluded_tracks=excluded,
+            historical_unknown_runs_requested=bool(
+                require_historical_runs and runs),
             raw_collision_points_preserved=True,
             raw_collision_point_count=len(points),
             mapped_current_raw_footprints=[
@@ -398,5 +817,7 @@ class MappedPhysicalInfrastructureFilter:
             mapped_static_history_union_deduplicated=True,
             c3_physical_hard_gate_preserved=True,
             actor_api_used=False)
+        timing['proof']=(time.perf_counter()-mark)*1000.
+        timing['total']=(time.perf_counter()-started)*1000.;self.timing_ms=timing
         return dict(value, tracks=retained,
             mapped_physical_infrastructure_nontraffic=proof)

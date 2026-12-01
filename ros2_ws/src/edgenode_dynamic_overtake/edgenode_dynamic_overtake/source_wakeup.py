@@ -5,13 +5,27 @@ class SourceReadyWakeup:
     def __init__(self,node,run,waiting):
         self.run=run;self.waiting=waiting;self.last_source=None
         self.requests=0;self.executions=0
+        self.admission=None
         self.guard=node.create_guard_condition(self.execute)
+
+    def bind_admission(self,admission):
+        if self.admission is not None:
+            raise RuntimeError('Source-ready admission is already bound')
+        group=self.guard.callback_group
+        if (getattr(group,'admission',None) is not admission or
+                getattr(group,'rpc',True)):
+            raise RuntimeError(
+                'Source-ready guard must use ordinary serialized admission')
+        admission.register_source_ready(self.guard)
+        self.admission=admission
 
     def notify(self,source_ns):
         if (not self.waiting() or type(source_ns)is not int or source_ns<=0
                 or self.last_source is not None and source_ns<=self.last_source):
             return False
         self.last_source=source_ns;self.requests+=1
+        if self.admission is not None:
+            self.admission.reserve_source_ready(self.guard)
         self.guard.trigger()
         return True
 

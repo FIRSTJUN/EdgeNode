@@ -155,6 +155,48 @@ def test_unpaired_ego_speed_still_publishes_same_source_atomic_snapshot_verbatim
     assert health_value['main_observation_digest'] == original['status']['obstacle_digest']
 
 
+def test_atomic_precedes_standalone_without_changing_payload_or_call_count():
+    events = []
+
+    def sink(name):
+        return SimpleNamespace(
+            publish=lambda message: events.append((name, message.data)))
+
+    source_ns = time.time_ns()
+    frame = _raw_frame(source_ns, sequence=42)
+    tracker = SimpleNamespace(
+        process_modes={}, tracks={}, rear_tracking_evidence=None,
+        source_support_association=False,
+    )
+    publisher = TaggedPublisher(
+        sink('standalone'),
+        lambda: tracker,
+        lambda: {},
+        atomic_publisher=sink('atomic'),
+        frame_provider=lambda: frame,
+        health_publisher=sink('health'),
+    )
+
+    publisher.publish(String(data=json.dumps(_tracking_result(source_ns))))
+    publisher.publish(String(data=json.dumps(_tracking_result(source_ns))))
+
+    assert [name for name, _payload in events] == [
+        'health', 'atomic', 'standalone', 'health', 'standalone',
+    ]
+    assert sum(name == 'standalone' for name, _payload in events) == 2
+    assert sum(name == 'health' for name, _payload in events) == 2
+    assert sum(name == 'atomic' for name, _payload in events) == 1
+
+    atomic_payload = next(
+        payload for name, payload in events if name == 'atomic')
+    _atomic_frame, atomic_tracking = split_frame(json.loads(atomic_payload))
+    standalone_payloads = [
+        payload for name, payload in events if name == 'standalone']
+    expected = json.dumps(
+        atomic_tracking, allow_nan=False, separators=(',', ':'))
+    assert standalone_payloads == [expected, expected]
+
+
 def test_explicit_perception_fault_is_forwarded_despite_transient_guard():
     emitted=[]
     class Guard:
@@ -462,6 +504,7 @@ def test_newer_ready_atomic_needs_one_clamped_full_plan_before_motion(
         sensor_guard=SimpleNamespace(
             matched=[dict(source_stamp_ns=ready_source)]),
         sensor_reason=lambda _now: '',
+        get_parameter=lambda _name: SimpleNamespace(value=False),
         get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(
             nanoseconds=ready_source + 1_000_000)),
         drain_d_inputs=lambda: None,

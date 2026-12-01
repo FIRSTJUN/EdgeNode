@@ -450,6 +450,20 @@ class PlanningNode(Node):
             self.get_parameter('global_path_topic').value,
             10,
         )
+        # On S4 the full K-City mission Path is display/reference data, not a
+        # control input.  Its large DDS serialization must not sit inside an
+        # admitted sensor transaction and consume the source-age budget.  The
+        # default mutually-exclusive group (and D's serialized replacement)
+        # keeps these callbacks ordered between planning transactions.  The
+        # timer refreshes volatile subscribers while parked; an unchanged
+        # route is not resent while armed.
+        self._s4_global_path_guard = None
+        self._s4_global_path_timer = None
+        if self.sensor_guard is not None:
+            self._s4_global_path_guard = self.create_guard_condition(
+                self.publish_s4_global_path)
+            self._s4_global_path_timer = self.create_timer(
+                1.0, self.publish_s4_global_path)
         self.local_path_pub = self.create_publisher(
             Path,
             self.get_parameter('local_path_topic').value,
@@ -525,6 +539,35 @@ class PlanningNode(Node):
         self._entry_search.close()
         self._return_search.close()
         return super().destroy_node()
+
+    def publish_s4_global_path(self):
+        """Publish only the current cached route outside a source transaction."""
+        cached = getattr(self, '_global_path_cache', None)
+        route = getattr(self, '_route_result', None)
+        if (cached is None or route is None or cached[0][0] != self._route_key
+                or cached[0][1] != id(route)):
+            return
+        now = self.get_clock().now()
+        now_ns = now.nanoseconds
+        published = getattr(self, '_global_path_published_ns', None)
+        same_route = getattr(self, '_global_path_published_key', None) == cached[0]
+        if same_route:
+            # A fixed K-City route can contain thousands of PoseStamped rows.
+            # Re-serializing it every second delayed the next safety callback
+            # after otherwise valid 0.15--0.25 s NORMAL computations.  Keep
+            # the already published geometry unchanged throughout the armed
+            # drive; route changes still publish once through the guard and
+            # periodic refresh resumes as soon as drive is disabled.
+            if (published is not None and
+                    self.get_parameter('enable_drive').value is True):
+                return
+            if (published is not None and
+                    0 <= now_ns-published < 1_000_000_000):
+                return
+        cached[1].header.stamp = now.to_msg()
+        self.global_path_pub.publish(cached[1])
+        self._global_path_published_ns = now_ns
+        self._global_path_published_key = cached[0]
 
     def reset_avoidance(self, request, response):
         response.success = self.get_parameter('enable_drive').value is not True
@@ -932,6 +975,34 @@ class PlanningNode(Node):
             for p in msg.poses:p.header.stamp=stamp
             self._avoidance_path_publishers[name].publish(msg)
 
+    def publish_planning_diagnostics(self, plan_started, speed_elapsed,
+            occlusion_elapsed, local_result, recommended_speed, *,
+            planning_elapsed_ms=None):
+        """Publish the existing planning timing/state diagnostic payload."""
+        if planning_elapsed_ms is None:
+            planning_elapsed_ms=(time.monotonic()-plan_started)*1000.
+        self.diagnostics_pub.publish(String(data=json.dumps(dict(
+            planning_elapsed_ms=planning_elapsed_ms,
+            normal_speed_elapsed_ms=speed_elapsed,
+            normal_occlusion_elapsed_ms=occlusion_elapsed,
+            local_path_length_m=local_result['path_length_m'] if local_result else 0.,
+            nearest_path_distance_m=local_result['nearest_distance_m'] if local_result else None,
+            s4_control_horizon_m=getattr(self,'_s4_control_horizon',None),
+            route_error=getattr(self,'_route_error',''),
+            normal_merge_corrections=self._route_result.get('normal_merge_corrections',[]) if self._route_result else [],
+            normal_center_corrections=self._route_result.get('normal_center_corrections',[]) if self._route_result else [],
+            normal_center_rejections=self._route_result.get('normal_center_rejections',[]) if self._route_result else [],
+            normal_occlusion=getattr(self,'_normal_occlusion_state',{}),
+            remaining_waypoints=self._route_result.get('remaining_waypoints') if self._route_result else None,
+            configured_cruise_kmh=self.get_parameter('cruise_speed_kmh').value,
+            recommended_speed_kmh=recommended_speed,
+            reset_history=getattr(self,'_reset_history',[]),
+            safety_history=getattr(self,'_safety_history',[]),
+            deceleration_to_avoidance_m=required_deceleration_distance(
+                max(0.,self.latest_speed_kmh),self.avoidance_planner.config.avoid_speed_kmh,
+                deceleration_mps2=self.avoidance_planner.config.deceleration_mps2)
+                if _finite_number(self.latest_speed_kmh) else None),allow_nan=False)))
+
     def ego_status_callback(self,msg):
         # MORAI native ROS2 front_steer_angle is right-positive degrees.
         # Stationary SIM measurement: command +.02 -> measured +.7 degrees.
@@ -1182,7 +1253,8 @@ class PlanningNode(Node):
                     # every tick and starving the sensor callbacks.
                     key=(self._route_key,id(self._route_result),path.header.frame_id)
                     cached=getattr(self,'_global_path_cache',None)
-                    if cached is None or cached[0]!=key:
+                    cache_changed=cached is None or cached[0]!=key
+                    if cache_changed:
                         global_path=Path();global_path.header=path.header
                         for point in self._route_result['points']:
                             pose=PoseStamped();pose.header=global_path.header
@@ -1201,11 +1273,15 @@ class PlanningNode(Node):
                     # K-City's long route even when Python poses are cached.
                     # S4 refreshes it at 1 Hz (immediately on route changes);
                     # local control paths and safety inputs keep their rate.
-                    published=getattr(self,'_global_path_published_ns',None)
-                    if (getattr(self,'sensor_guard',None) is None or cached is None or cached[0]!=key
-                            or published is None or now_ns<published or now_ns-published>=1_000_000_000):
+                    if getattr(self,'sensor_guard',None) is None:
                         self.global_path_pub.publish(global_path)
                         self._global_path_published_ns=now_ns
+                    elif cache_changed:
+                        # The guard runs after this mutually-exclusive plan
+                        # callback. Periodic refresh is owned by the separate
+                        # 1 Hz timer, so neither publish can expire an already
+                        # admitted sensor transaction midway through safety.
+                        self._s4_global_path_guard.trigger()
 
                     prepared=getattr(self,'_prepared_route',None)
                     if prepared is None or prepared[0] is not self._route_result:
@@ -1437,7 +1513,19 @@ class PlanningNode(Node):
             self.avoidance_planner.invalidate_observation()
         if avoidance_result is None:
             avoidance_result = dict(state='BLOCKED',points=(),blocked=True,reason='PLANNING_NOT_READY',active=False)
-        PlanningNode.publish_avoidance(self, avoidance_result)
+        # D/F stages a successful NORMAL path until its final source-age gate
+        # and positive target publication.  Keep optional visualization and
+        # avoidance diagnostics out of that critical interval: a DDS publish
+        # scheduling point must not make an otherwise valid transaction expire
+        # before its staged path/target commit.  STOP results, active maneuvers
+        # and disarmed inspection retain their existing publication order.
+        defer_normal_avoidance_publish = bool(
+            enable_drive and getattr(self, '_d_normal_transaction', False)
+            and not avoidance_result.get('blocked', True))
+        avoidance_publish_completed = False
+        if not defer_normal_avoidance_publish:
+            PlanningNode.publish_avoidance(self, avoidance_result)
+            avoidance_publish_completed = True
 
         # Hysteresis belongs to speed classification only. Invalid planning
         # input or a route change must not carry a stale mode into recovery.
@@ -1477,12 +1565,19 @@ class PlanningNode(Node):
         sensor_reason = self.sensor_reason(self.get_clock().now().nanoseconds) if guard else ''
         if sensor_reason:
             avoidance_result = self.stop_for_sensor(sensor_reason)
+            if defer_normal_avoidance_publish:
+                # stop_for_sensor has already emitted zero speed and an empty
+                # path. Preserve immediate STOP diagnostics instead of waiting
+                # for the ordinary final output block below.
+                PlanningNode.publish_avoidance(self, avoidance_result)
+                avoidance_publish_completed = True
         if s4_started is not None:
             distance_stop = self.refresh_distance(s4_started,
                 self._route_result.get('link_ids', ()) if self._route_result else ())
             if distance_stop:
                 avoidance_result = distance_stop
                 self.publish_avoidance(avoidance_result)
+                avoidance_publish_completed = True
         previous_fsm_state = self.fsm.state
 
         fsm_state_value = self.fsm.update(
@@ -1512,32 +1607,35 @@ class PlanningNode(Node):
         else:
             target_speed.data = 0.0
 
-        if hasattr(self,'diagnostics_pub'):
-            self.diagnostics_pub.publish(String(data=json.dumps(dict(
-                planning_elapsed_ms=(time.monotonic()-plan_started)*1000.,
-                normal_speed_elapsed_ms=speed_elapsed,normal_occlusion_elapsed_ms=occlusion_elapsed,
-                local_path_length_m=local_result['path_length_m'] if local_result else 0.,
-                nearest_path_distance_m=local_result['nearest_distance_m'] if local_result else None,
-                s4_control_horizon_m=getattr(self,'_s4_control_horizon',None),
-                route_error=getattr(self,'_route_error',''),
-                normal_merge_corrections=self._route_result.get('normal_merge_corrections',[]) if self._route_result else [],
-                normal_center_corrections=self._route_result.get('normal_center_corrections',[]) if self._route_result else [],
-                normal_center_rejections=self._route_result.get('normal_center_rejections',[]) if self._route_result else [],
-                normal_occlusion=getattr(self,'_normal_occlusion_state',{}),
-                remaining_waypoints=self._route_result.get('remaining_waypoints') if self._route_result else None,
-                configured_cruise_kmh=self.get_parameter('cruise_speed_kmh').value,
-                recommended_speed_kmh=recommended_speed,reset_history=getattr(self,'_reset_history',[]),
-                safety_history=getattr(self,'_safety_history',[]),
-                deceleration_to_avoidance_m=required_deceleration_distance(
-                    max(0.,self.latest_speed_kmh),self.avoidance_planner.config.avoid_speed_kmh,
-                    deceleration_mps2=self.avoidance_planner.config.deceleration_mps2)
-                    if _finite_number(self.latest_speed_kmh) else None),allow_nan=False)))
+        defer_normal_control_extras = bool(
+            defer_normal_avoidance_publish and not avoidance_publish_completed)
+        has_planning_diagnostics = hasattr(self,'diagnostics_pub')
+        defer_normal_diagnostics = bool(
+            has_planning_diagnostics and defer_normal_control_extras)
+        planning_elapsed_ms=(time.monotonic()-plan_started)*1000.
+        if has_planning_diagnostics and not defer_normal_diagnostics:
+            PlanningNode.publish_planning_diagnostics(self, plan_started, speed_elapsed,
+                occlusion_elapsed, local_result, recommended_speed,
+                planning_elapsed_ms=planning_elapsed_ms)
 
         state = String()
         state.data = state_value
 
-        self.target_error_pub.publish(target_error)
+        if not defer_normal_control_extras:
+            self.target_error_pub.publish(target_error)
         self.target_speed_pub.publish(target_speed)
+        if defer_normal_control_extras:
+            self.target_error_pub.publish(target_error)
+        if not avoidance_publish_completed:
+            # For an armed NORMAL transaction, _GatedSpeed has now repeated
+            # the unchanged freshness check, flushed the staged path and
+            # published the positive target. Only diagnostics follow it.
+            PlanningNode.publish_avoidance(self, avoidance_result)
+            avoidance_publish_completed = True
+        if defer_normal_diagnostics:
+            PlanningNode.publish_planning_diagnostics(self, plan_started, speed_elapsed,
+                occlusion_elapsed, local_result, recommended_speed,
+                planning_elapsed_ms=planning_elapsed_ms)
         self.state_pub.publish(state)
         self.local_path_index_pub.publish(Int32(
             data=self._progress_index if local_result is not None else -1,

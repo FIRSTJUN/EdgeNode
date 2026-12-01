@@ -177,9 +177,12 @@ def test_rear_permission_uses_the_existing_road_polygon_sequence_contract():
         assert isinstance(polygon,tuple) and len(polygon)==4
         checked.append(polygon);return True
     planner.network=SimpleNamespace(road_corridor=SimpleNamespace(covers=covers));ns=time.time_ns()
-    planner.coverage_provider=lambda:dict(ray=SimpleNamespace(source_ns=ns,support=lambda *args,**kwargs:dict(proven=True)),ego_source_pose=(10.,0.,0.))
+    planner.coverage_provider=lambda:dict(ray=SimpleNamespace(source_ns=ns,support=lambda *args,**kwargs:dict(proven=True)),ego_source_pose=(100.,0.,0.))
     pair=LanePair([(0.,0.,0.),(143.,0.,0.)],[(0.,3.5,0.),(143.,3.5,0.)],[('native','adjacent')],'left',[143.])
-    assert planner._rear_proof(pair,(10.,0.,0.),dict(source_stamp_ns=ns))['proven'] and checked
+    # Keep the required 38 m rear interval inside the current paired link.
+    # A pose only 10 m from its start correctly fails closed unless a unique
+    # directed predecessor is available.
+    assert planner._rear_proof(pair,(100.,0.,0.),dict(source_stamp_ns=ns))['proven'] and checked
 
 def test_actual_overlapping_lidar_collection_has_exact_stable_visibility_predicates():
     import pathlib,json
@@ -259,6 +262,12 @@ def test_passed_vehicle_behind_does_not_limit_native_cruise_but_missing_or_ahead
     assert not planner._forward_uncertainty(behind,None,pose)
     assert planner._forward_uncertainty(ahead,None,pose)
     assert planner._forward_uncertainty(dict(tracks=[dict(motion='MOVING',missed=True)]),None,pose)
+    from shapely.geometry import Polygon
+    raw_only=SimpleNamespace(vehicles={('session',1):dict(
+        motion='UNKNOWN',shape=Polygon([(20.,-1.),(21.,-1.),
+            (21.,1.),(20.,1.)]),
+        mapped_physical_infrastructure_raw_only=True)})
+    assert not planner._forward_uncertainty({'tracks':[]},raw_only,pose)
 
 def test_prepared_geometry_is_not_permission_and_current_rear_or_new_raw_hazard_rejects_it():
     import time
@@ -1156,7 +1165,7 @@ def test_serial_admission_requires_every_unchanged_safety_gate_in_one_geometry_t
     assert node.entry_commits==(1 if failure is None else 0)
 
 
-@pytest.mark.parametrize('age,reason,expected',[(.5,'','DEFER'),(.39,'','FOLLOW'),(.2,'','NORMAL'),(.61,'SENSOR_SOURCE_STALE','NORMAL'),(.5,'SENSOR_FAULT','NORMAL')])
+@pytest.mark.parametrize('age,reason,expected',[(.5,'','DEFER'),(.39,'','DEFER'),(.2,'','NORMAL'),(.61,'SENSOR_SOURCE_STALE','NORMAL'),(.5,'SENSOR_FAULT','NORMAL')])
 def test_follow_fallback_also_needs_compute_slack_and_never_defers_real_fault(monkeypatch,age,reason,expected):
     import edgenode_dynamic_overtake.node as module
     from edgenode_dynamic_overtake.deadline import ValidationBudget
@@ -1229,7 +1238,7 @@ def test_d_owner_cancellation_keeps_original_sensor_and_distance_gates_and_does_
     import edgenode_dynamic_overtake.node as module
     from edgenode_dynamic_overtake.deadline import PlanningTransactionDeferred,ValidationBudget
     source=9_800_000_000;calls=[];planner=SimpleNamespace(dynamic=None,state='NORMAL',lateral_admission_allowed=True)
-    node=SimpleNamespace(avoidance_planner=planner,traffic={'tracks':[],'source_stamp_ns':source},get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=10_000_000_000)),_d_plan_costs={'normal':ValidationBudget(.27,.25)},_d_deadline_deferrals=0,_d_deadline_state={},drain_d_inputs=lambda:None,_route_result={'link_ids':['native']},refresh_distance=lambda started,links:calls.append(('distance',links)) or None,publish_avoidance=lambda result:pytest.fail('no stopped result means no publication'))
+    node=SimpleNamespace(avoidance_planner=planner,traffic={'tracks':[],'source_stamp_ns':source},get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=10_000_000_000)),get_parameter=lambda name:SimpleNamespace(value=False),_d_plan_costs={'normal':ValidationBudget(.27,.25)},_d_deadline_deferrals=0,_d_deadline_state={},drain_d_inputs=lambda:None,_route_result={'link_ids':['native']},refresh_distance=lambda started,links:calls.append(('distance',links)) or None,publish_avoidance=lambda result:pytest.fail('no stopped result means no publication'))
     monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',lambda self:None)
     monkeypatch.setattr(module.PlanningNode,'drain_atomic_sensor',lambda self:None)
     def plan(self):raise PlanningTransactionDeferred('original source too old') if cancel else ValueError('real fault')

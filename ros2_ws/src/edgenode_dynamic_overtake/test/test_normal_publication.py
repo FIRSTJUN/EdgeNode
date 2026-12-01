@@ -69,6 +69,9 @@ def test_owner_cancel_discards_pending_path_then_admits_real_message_before_orig
     owner.traffic=dict(tracks=[],source_stamp_ns=9_390_000_000)
     owner._d_plan_costs=dict(normal=ValidationBudget(.27,.25))
     owner._d_deadline_deferrals=0;owner._d_deadline_state={};owner._route_result=dict(link_ids=['native'])
+    # This fixture isolates the post-admission cancellation owner. Source
+    # budget admission itself is covered by test_source_retry.
+    owner.get_parameter=lambda name:SimpleNamespace(value=False)
     owner._d_normal_outputs=result;owner._d_pending_original=None;owner.drain_d_inputs=lambda:None
     owner.refresh_distance=lambda started,links:events.append(('distance',links))
     owner.publish_avoidance=lambda value:pytest.fail('no stop was returned; no publication allowed')

@@ -34,6 +34,58 @@ def test_rpc_reservation_waits_for_current_callback_and_blocks_new_state_work():
         release.set();worker.join(2.)
 
 
+def test_source_ready_reservation_rejects_prequeued_timer_until_guard_begins():
+    admission=SerializedAdmission();ordinary=SerializedGroup(admission)
+    timer=Entity();guard=Entity()
+    ordinary.add_entity(timer);ordinary.add_entity(guard)
+    admission.register_source_ready(guard)
+    assert ordinary.can_execute(timer)
+    admission.reserve_source_ready(guard)
+    admission.reserve_source_ready(guard)
+    # The executor may have selected the timer before the source notification.
+    # Recheck at the actual start boundary so that stale periodic work yields.
+    assert not ordinary.beginning_execution(timer)
+    assert ordinary.can_execute(guard)
+    assert ordinary.beginning_execution(guard)
+    snapshot=admission.snapshot()
+    assert not snapshot['source_ready_pending']
+    assert snapshot['source_ready_reservations']==1
+    assert snapshot['source_ready_callbacks']==1
+    ordinary.ending_execution(guard)
+    assert ordinary.beginning_execution(timer)
+    ordinary.ending_execution(timer)
+
+
+def test_rpc_reservation_precedes_source_ready_then_timer():
+    admission=SerializedAdmission();ordinary=SerializedGroup(admission)
+    rpc=SerializedGroup(admission,rpc=True)
+    current=Entity();timer=Entity();guard=Entity();request=Entity()
+    for entity in (current,timer,guard):ordinary.add_entity(entity)
+    rpc.add_entity(request);admission.register_source_ready(guard)
+    assert ordinary.beginning_execution(current)
+    admission.reserve_source_ready(guard)
+    rpc_entered=threading.Event();rpc_release=threading.Event()
+    def serve():
+        assert rpc.beginning_execution(request);rpc_entered.set()
+        assert rpc_release.wait(2.);rpc.ending_execution(request)
+    worker=threading.Thread(target=serve);worker.start()
+    try:
+        end=time.monotonic()+2.
+        while not admission.snapshot()['rpc_waiting'] and time.monotonic()<end:
+            time.sleep(.001)
+        assert admission.snapshot()['rpc_waiting']==1
+        ordinary.ending_execution(current);assert rpc_entered.wait(2.)
+        assert not ordinary.beginning_execution(guard)
+        assert not ordinary.beginning_execution(timer)
+        rpc_release.set();worker.join(2.);assert not worker.is_alive()
+        assert ordinary.beginning_execution(guard)
+        ordinary.ending_execution(guard)
+        assert ordinary.beginning_execution(timer)
+        ordinary.ending_execution(timer)
+    finally:
+        rpc_release.set();worker.join(2.)
+
+
 def test_live_two_worker_executor_services_rpc_without_overlapping_state():
     import rclpy
     from rclpy.context import Context

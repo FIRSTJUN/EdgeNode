@@ -19,12 +19,33 @@ class SerializedAdmission:
         self.rpc_waiting = 0
         self.rpc_callbacks = 0
         self.maximum_rpc_state_wait_s = 0.
+        self.source_ready_guard = None
+        self.source_ready_pending = False
+        self.source_ready_reservations = 0
+        self.source_ready_callbacks = 0
+
+    def register_source_ready(self, entity):
+        with self.condition:
+            if self.source_ready_guard not in (None, entity):
+                raise RuntimeError('Only one source-ready guard is supported')
+            self.source_ready_guard = entity
+
+    def reserve_source_ready(self, entity):
+        with self.condition:
+            if entity is not self.source_ready_guard:
+                raise RuntimeError('Unregistered source-ready guard')
+            if not self.source_ready_pending:
+                self.source_ready_reservations += 1
+            self.source_ready_pending = True
 
     def snapshot(self):
         with self.condition:
             return dict(rpc_callbacks=self.rpc_callbacks,
                         rpc_waiting=self.rpc_waiting,
                         maximum_rpc_state_wait_s=self.maximum_rpc_state_wait_s,
+                        source_ready_pending=self.source_ready_pending,
+                        source_ready_reservations=self.source_ready_reservations,
+                        source_ready_callbacks=self.source_ready_callbacks,
                         state_callbacks_never_overlap=True)
 
 
@@ -40,7 +61,10 @@ class SerializedGroup(MutuallyExclusiveCallbackGroup):
         if self.rpc:
             return True  # A second worker can reserve the next serialized turn.
         with self.admission.condition:
-            return not self.admission.busy and not self.admission.rpc_waiting
+            return (not self.admission.busy and
+                    not self.admission.rpc_waiting and
+                    (not self.admission.source_ready_pending or
+                     entity is self.admission.source_ready_guard))
 
     def beginning_execution(self, entity):
         if not super().beginning_execution(entity):
@@ -57,9 +81,15 @@ class SerializedGroup(MutuallyExclusiveCallbackGroup):
                 state.maximum_rpc_state_wait_s = max(
                     state.maximum_rpc_state_wait_s, time.monotonic()-began)
                 state.rpc_callbacks += 1
-            elif state.busy or state.rpc_waiting:
+            elif (state.busy or state.rpc_waiting or
+                    (state.source_ready_pending and
+                     entity is not state.source_ready_guard)):
                 super().ending_execution(entity)
                 return False
+            if (state.source_ready_pending and
+                    entity is state.source_ready_guard):
+                state.source_ready_pending = False
+                state.source_ready_callbacks += 1
             state.busy = True
         return True
 

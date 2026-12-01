@@ -124,8 +124,9 @@ class LidarObstacleNode(Node):
             String, self.get_parameter('sensor_status_topic').value, 10)
         self.sensor_frame_pub = self.create_publisher(String,'/perception/lidar_frame',1)
         self._frame_points=();self._frame_objects=();self._frame_stamp_ns=None
+        self._last_atomic_frame_identity=None
         self.diagnostics_pub=self.create_publisher(String,'/perception/lidar_diagnostics',10)
-        self.sensor_status_timer = self.create_timer(period, self.publish_sensor_status,
+        self.sensor_status_timer = self.create_timer(period, self.publish_sensor_heartbeat,
             clock=Clock(clock_type=ClockType.STEADY_TIME))
 
         self.obstacles_pub = self.create_publisher(
@@ -349,7 +350,10 @@ class LidarObstacleNode(Node):
         msg.point_step=12;msg.row_step=12*len(points);msg.data=array('B',points.tobytes())
         publisher.publish(msg)
 
-    def publish_sensor_status(self):
+    def publish_sensor_heartbeat(self):
+        self.publish_sensor_status(timer_heartbeat=True)
+
+    def publish_sensor_status(self,*,timer_heartbeat=False):
         now_ns = self.get_clock().now().nanoseconds
         age = (now_ns - self.pose_received_ns) / 1e9 if self.pose_received_ns is not None else math.inf
         valid_pose = self.latest_pose is not None and 0 <= age <= self.localization_timeout_sec
@@ -366,10 +370,20 @@ class LidarObstacleNode(Node):
         # One DDS sample carries both identities. A slow consumer can keep the
         # latest complete frame without dropping opposite halves of two topics.
         if hasattr(self,'sensor_frame_pub'):
-            points=(self._frame_points if self._frame_stamp_ns==status['source_stamp_ns'] else ())
-            self.sensor_frame_pub.publish(String(data=json.dumps(dict(schema_version=1,
-                frame_id='map',status=status,points=points,
-                objects=self._frame_objects if points else ()),allow_nan=False,separators=(',',':'))))
+            identity=(status['session_id'],status['frame_seq'],status['state'],
+                status['source_stamp_ns'],status['cluster_count'],
+                status['obstacle_digest'])
+            duplicate_ready_heartbeat=(timer_heartbeat and
+                status['state'].startswith('READY_') and
+                identity==self._last_atomic_frame_identity)
+            if not duplicate_ready_heartbeat:
+                points=(self._frame_points if
+                    self._frame_stamp_ns==status['source_stamp_ns'] else ())
+                self.sensor_frame_pub.publish(String(data=json.dumps(dict(
+                    schema_version=1,frame_id='map',status=status,points=points,
+                    objects=self._frame_objects if points else ()),
+                    allow_nan=False,separators=(',',':'))))
+                self._last_atomic_frame_identity=identity
 
     def world_pose(self, lidar_x, lidar_y, frame_pose=None):
         vx, vy = lidar_to_vehicle_xy(float(lidar_x), float(lidar_y), self.config)

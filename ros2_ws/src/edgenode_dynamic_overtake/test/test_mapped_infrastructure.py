@@ -1,10 +1,15 @@
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
 from shapely.geometry import LineString, Polygon
+from shapely.ops import unary_union
 
 from edgenode_dynamic_overtake.mapped_infrastructure import (
     BASIS, MappedPhysicalInfrastructureFilter)
-from edgenode_dynamic_overtake.scene_memory import SceneMemory
+from edgenode_dynamic_overtake.planner import DynamicPlanner
+from edgenode_dynamic_overtake.scene_memory import (
+    SceneMemory, historical_unknowns_resolved_by_current_islands)
 from edgenode_planning.hdmap_boundaries import HDMapBoundaries
 from edgenode_planning.lane_geometry import PolylineIndex
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
@@ -146,6 +151,163 @@ def test_moving_static_or_mixed_support_keeps_existing_actor_path():
     assert classifier.filter_snapshot(value)['tracks'] == value['tracks']
 
 
+def test_line_run_scan_is_demand_driven_by_current_or_historical_unknown():
+    classifier, value, _, _ = fixture()
+    value['tracks'][0].update(motion='MOVING', velocity_valid=True,
+                              usable=True)
+    assert classifier.filter_snapshot(value) is value
+    assert classifier.timing_ms['runs_required'] is False
+
+    # An unresolved UNKNOWN retained by SceneMemory still requests the same
+    # current-source line proof even when this frame's track is already
+    # classified.  The caller supplies only that state bit; all exact run
+    # predicates remain inside the classifier.
+    historical = classifier.filter_snapshot(
+        value, require_historical_runs=True)
+    assert historical['tracks'] == value['tracks']
+    proof = historical['mapped_physical_infrastructure_nontraffic']
+    assert proof['accepted_runs']
+    assert proof['excluded_tracks'] == []
+    assert proof['historical_unknown_runs_requested']
+    assert proof['raw_collision_points_preserved']
+    assert classifier.timing_ms['runs_required'] is True
+
+
+@pytest.mark.parametrize('factory',[fixture,sparse_fixture])
+def test_vector_projection_replays_identical_geos_run_extrema(
+        factory,monkeypatch):
+    classifier,value,*_=factory()
+    points=value['observation_scene']['points']
+    fast=classifier._runs(points)
+
+    monkeypatch.setattr(classifier,'_line_vertex_metrics',
+        lambda index,piece:None)
+    original=classifier._runs(points)
+
+    assert fast==original
+
+
+def test_batch_line_metrics_are_identical_to_per_piece_vector_metrics():
+    classifier,_,_,pieces=fixture(count=37)
+    classifier._pinned_records()
+    batch=classifier._line_vertex_metrics_batch(0,pieces)
+    individual=[classifier._line_vertex_metrics(0,piece) for piece in pieces]
+
+    assert batch is not None
+    assert len(batch)==len(individual)
+    for actual,expected in zip(batch,individual):
+        assert np.array_equal(actual[0],expected[0])
+        assert np.array_equal(actual[1],expected[1])
+
+
+def test_batch_island_broad_phase_matches_per_piece_exact_classifier():
+    classifier,value,_,pieces=island_fixture()
+    pieces=list(pieces)+[footprint(-100.,-99.,-40.,-39.)]
+    current=[]
+    for position,piece in enumerate(pieces):
+        shape=Polygon(piece)
+        current.append((position,piece,shape,
+            tuple(sorted(tuple(point) for point in piece))))
+
+    batch=classifier._raw_islands(current)
+    single=tuple(classifier._raw_island(row[2]) for row in current)
+
+    assert [row is None for row in batch]==[row is None for row in single]
+    for actual,expected in zip(batch,single):
+        if actual is None:continue
+        assert actual['source_ids']==expected['source_ids']
+        assert actual['shape'].wkb==expected['shape'].wkb
+        assert actual['maximum_outside_area_m2']==pytest.approx(
+            expected['maximum_outside_area_m2'])
+        assert actual['evidence_mode']==expected['evidence_mode']
+
+
+def historical_record(track):
+    return dict(shape=Polygon(track['source_footprints_raw'][0]),
+        observed_ns=track['observed_ns'], motion='UNKNOWN',
+        last_observed_track=dict(track), first_observed_track=dict(track),
+        ever_velocity_valid=False, ever_classified_actor=False)
+
+
+def bare_planner(value, classifier, record):
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner._raw_traffic_provider=lambda:value
+    planner._mapped_traffic_cache=None
+    planner._mapped_physical_filter=classifier
+    planner.normal_guard=SimpleNamespace(
+        occupancy=SimpleNamespace(vehicles={('session',9):record}))
+    planner.config=SimpleNamespace(observation_padding_m=.1)
+    return planner
+
+
+def test_historical_island_proof_skips_only_the_redundant_line_scan():
+    classifier,value,_,_=island_fixture()
+    record=historical_record(value['tracks'][0])
+    value['tracks'][0].update(motion='MOVING',velocity_valid=True,
+                              usable=True)
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    assert historical_unknowns_resolved_by_current_islands(
+        [record],proof,SOURCE,value['observation_scene']['points'],.1)
+
+    planner=bare_planner(value,classifier,record)
+    planned=planner._mapped_traffic_value()
+
+    assert planned['tracks']==value['tracks']
+    assert classifier.timing_ms['runs_required'] is False
+    assert planner._last_mapped_filter_timing_ms[
+        'historical_island_resolved'] is True
+    assert planner._last_mapped_filter_timing_ms[
+        'historical_record_count']==1
+
+
+def test_line_only_historical_unknown_keeps_original_current_run_proof():
+    classifier,value,_,_=fixture()
+    record=historical_record(value['tracks'][0])
+    value['tracks'][0].update(motion='MOVING',velocity_valid=True,
+                              usable=True)
+    planner=bare_planner(value,classifier,record)
+
+    planned=planner._mapped_traffic_value()
+
+    proof=planned['mapped_physical_infrastructure_nontraffic']
+    assert proof['historical_unknown_runs_requested']
+    assert proof['accepted_runs']
+    assert classifier.timing_ms['runs_required'] is True
+    assert planner._last_mapped_filter_timing_ms[
+        'historical_island_resolved'] is False
+
+
+def test_current_line_scan_is_reused_for_same_source_historical_unknown():
+    classifier,value,_,_=fixture()
+    record=historical_record(value['tracks'][0])
+    original=classifier.filter_snapshot
+    expected=original(value,require_historical_runs=True)
+    expected_proof=expected['mapped_physical_infrastructure_nontraffic']
+    calls=[]
+
+    def counted(snapshot,*,require_historical_runs=False):
+        calls.append(require_historical_runs)
+        return original(snapshot,
+            require_historical_runs=require_historical_runs)
+
+    classifier.filter_snapshot=counted
+    planner=bare_planner(value,classifier,record)
+    planned=planner._mapped_traffic_value()
+    proof=planned['mapped_physical_infrastructure_nontraffic']
+
+    assert calls==[False]
+    assert proof['accepted_runs']==expected_proof['accepted_runs']
+    assert proof['excluded_tracks']==expected_proof['excluded_tracks']
+    assert proof['raw_collision_point_count']==\
+        expected_proof['raw_collision_point_count']
+    assert proof['mapped_current_raw_footprints']==\
+        expected_proof['mapped_current_raw_footprints']
+    assert proof['historical_unknown_runs_requested'] is True
+    assert planner._last_mapped_filter_timing_ms[
+        'historical_runs_reused'] is True
+
+
 def test_sparse_paired_view_anchors_cover_short_pinned_c3_line():
     classifier, value, _, _, _ = sparse_fixture()
     filtered = classifier.filter_snapshot(value)
@@ -209,6 +371,22 @@ def test_pinned_non_driving_island_keeps_partition_stable_with_two_raw_views():
     assert proof['mapped_current_raw_collision_preserved']
     assert proof['mapped_static_history_union_deduplicated']
     assert filtered['observation_scene'] is value['observation_scene']
+    # Island ownership is already the authoritative first decision.  The
+    # unrelated pinned-line scan cannot change this result and must not run.
+    assert classifier.timing_ms['runs_required'] is False
+
+
+def test_unresolved_unknown_still_runs_the_unchanged_line_classifier():
+    classifier, value, _, _ = island_fixture()
+    interior = footprint(.35, .65, 9.5, 11.)
+    value['tracks'][0]['source_footprints_raw'] = [interior]
+    value['observation_scene']['points'] = [
+        point for piece in (interior,) for point in piece]
+
+    filtered = classifier.filter_snapshot(value)
+
+    assert filtered['tracks'] == value['tracks']
+    assert classifier.timing_ms['runs_required'] is True
 
 
 def test_island_support_uses_existing_quarter_metre_obstacle_margin_only():
@@ -307,6 +485,58 @@ def test_island_support_never_accepts_single_view_lane_side_or_unpinned_ids():
     assert classifier.filter_snapshot(value) is value
 
 
+def test_single_raw_return_must_bridge_opposing_pinned_island_boundaries():
+    classifier, value, boundaries, _ = island_fixture()
+    # This one coherent raw return spans the one-metre closed C3 island.  It
+    # is within the existing quarter-metre registration margin of both
+    # separated side sources, not merely a single lane-side face.
+    bridge = footprint(.05, .95, 10., 10.6)
+    value['tracks'][0]['source_footprints_raw'] = [bridge]
+    value['observation_scene']['points'] = list(bridge)
+    filtered = classifier.filter_snapshot(value)
+    proof = filtered['mapped_physical_infrastructure_nontraffic']
+    assert filtered['tracks'] == []
+    assert proof['excluded_tracks'][0]['evidence_mode'] == \
+        'PINNED_NEGATIVE_ISLAND_OPPOSING_BOUNDARIES'
+    assert proof['raw_collision_point_count'] == len(bridge)
+    assert proof['mapped_current_raw_collision_preserved']
+    assert boundaries.swept_reason(
+        ((-.1, 10.), (1.1, 10.), (1.1, 10.5), (-.1, 10.5))) == \
+        'PHYSICAL_BOUNDARY_COLLISION:I1'
+
+    # A corner return can touch a cap and one side, but their local closest
+    # stations coincide.  It is not evidence for two opposing boundaries.
+    classifier, value, _, _ = island_fixture()
+    corner = footprint(-.1, .1, 29.9, 30.1)
+    value['tracks'][0]['source_footprints_raw'] = [corner]
+    value['observation_scene']['points'] = list(corner)
+    assert classifier.filter_snapshot(value)['tracks'] == value['tracks']
+
+
+def test_dense_static_query_index_keeps_original_exact_collision_set():
+    pieces=[]
+    for row in range(18):
+        for column in range(20):
+            x=12.+.04*column;y=2.+.04*row
+            pieces.append(footprint(x,x+1.,y,y+.6))
+    value=dict(ready=True,source_stamp_ns=SOURCE,
+        tracker_session_id='session',tracks=[],
+        observation_scene=dict(source_ns=SOURCE,
+            points=[point for piece in pieces for point in piece]))
+    memory=SceneMemory(lambda:value,cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+
+    memory.update(pieces,index,0.,1.12,.1,pose=(0.,0.,0.),
+        stamp=SOURCE,now=1.)
+
+    assert memory.timing_ms['static_index_union'] is False
+    assert memory.timing_ms['static_index_input_solids']==360
+    assert memory.timing_ms['static_index_solids']==360
+    original=unary_union(list(memory.geometry.geoms))
+    indexed=unary_union(memory.tree._geoms)
+    assert indexed.equals(original)
+
+
 def test_scene_memory_retires_only_synthetic_vehicle_and_preserves_raw_static():
     classifier, value, boundaries, pieces = fixture()
     filtered = classifier.filter_snapshot(value)
@@ -379,8 +609,12 @@ def test_scene_memory_island_proof_downgrades_projection_but_keeps_raw():
         observed_ns=SOURCE - 1, motion='UNKNOWN',
         last_observed_track=track, first_observed_track=track,
         ever_velocity_valid=False, ever_classified_actor=False)
-    memory.static.tracks = [dict(shape=Polygon(footprint(
-        -.1, .1, 10., 10.4)))]
+    memory.static.tracks = [
+        dict(shape=Polygon(footprint(-.1,.1,10.,10.4))),
+        # A non-island track must still execute the ordinary path-index
+        # retirement/matching logic after the mapped track is removed.
+        dict(shape=Polygon(outside),count=1,seen_sequence=0,
+             confirmed=False,last_seen=0.,clear_frames=0)]
     memory.update([pieces[0], outside],
         PolylineIndex([(0., 0.), (0., 30.)]),
         10., 1.12, .1, pose=(-5., 10., 0.), stamp=SOURCE, now=1.)
@@ -394,6 +628,60 @@ def test_scene_memory_island_proof_downgrades_projection_but_keeps_raw():
     assert memory.debug['mapped_current_raw_collision_preserved']
     assert memory.debug['mapped_static_history_union_deduplicated']
     assert memory.debug['mapped_static_history_retired'] == 1
+
+
+def test_scene_memory_splits_long_island_history_from_outside_residual():
+    classifier, value, _, pieces = island_fixture()
+    filtered = classifier.filter_snapshot(value)
+    memory = SceneMemory(lambda: filtered)
+    # Twelve metres is longer than two Sonata bodies but shorter than the
+    # filter's three-body sparse-line threshold.  This is the live failure
+    # class: a confirmed island history can reach Ego before accumulating a
+    # full three-body span.
+    island_history = Polygon([
+        (-.1, 2.), (.2, 2.), (.2, 14.), (-.1, 14.)])
+    outside_residual = Polygon([
+        (.1, 9.), (2., 9.), (2., 11.), (.1, 11.)])
+    memory.static.tracks = [dict(
+        shape=island_history.union(outside_residual), count=5,
+        seen_sequence=0, confirmed=True, last_seen=0., clear_frames=0)]
+
+    memory.update(pieces,
+        PolylineIndex([(0., 0.), (0., 30.)]),
+        10., 1.12, .1, pose=(-5., 10., 0.), stamp=SOURCE, now=1.)
+
+    assert len(memory.static.tracks) == 1
+    residual = memory.static.tracks[0]
+    assert residual['shape'].bounds[0] >= 1.25 - 1e-9
+    assert residual['shape'].bounds[2] == 2.
+    assert residual['confirmed'] is False
+    assert residual['clear_frames'] == 1
+    assert memory.debug['mapped_static_history_pruned'] == 1
+    assert memory.debug['mapped_static_history_retired'] == 0
+    assert memory.debug['mapped_current_raw_collision_preserved']
+
+
+def test_scene_memory_never_splits_compact_island_adjacent_obstacle():
+    classifier, value, _, pieces = island_fixture()
+    filtered = classifier.filter_snapshot(value)
+    memory = SceneMemory(lambda: filtered)
+    compact_core = Polygon([
+        (-.1, 9.), (.2, 9.), (.2, 11.), (-.1, 11.)])
+    outside = Polygon([
+        (.1, 9.), (2., 9.), (2., 11.), (.1, 11.)])
+    shape = compact_core.union(outside)
+    memory.static.tracks = [dict(
+        shape=shape, count=5, seen_sequence=0, confirmed=True,
+        last_seen=0., clear_frames=0)]
+
+    memory.update(pieces,
+        PolylineIndex([(0., 0.), (0., 30.)]),
+        10., 1.12, .1, pose=(-5., 10., 0.), stamp=SOURCE, now=1.)
+
+    assert len(memory.static.tracks) == 1
+    assert memory.static.tracks[0]['shape'].equals(shape)
+    assert memory.static.tracks[0]['confirmed'] is True
+    assert memory.debug['mapped_static_history_pruned'] == 0
 
 
 def test_scene_memory_top_cap_support_downgrades_only_synthetic_projection():
@@ -420,3 +708,625 @@ def test_scene_memory_top_cap_support_downgrades_only_synthetic_projection():
     assert record['shape'].bounds[3] <= 30.3
     assert memory.debug['mapped_current_raw_solids'] == 2
     assert memory.debug['mapped_current_raw_collision_preserved']
+
+
+def missed_island_snapshot(classifier, value, pieces, *, source=SOURCE,
+                           observed_ns=None):
+    observed=source if observed_ns is None else observed_ns
+    track = dict(value['tracks'][0], missed=True, observed_ns=observed,
+        state_source_ns=source, age_s=(source-observed)/1e9,
+        heading_rad=0., center_xy=(.3, 10.25),
+        velocity_xy_mps=(0., 0.),
+        covariance=[[.01, 0., 0., 0.], [0., .01, 0., 0.],
+                    [0., 0., .01, 0.], [0., 0., 0., .01]],
+        vehicle_length_model_m=4.93, vehicle_width_model_m=2.12,
+        road_motion_conditioned=False)
+    snapshot = dict(value, source_stamp_ns=source, tracks=[track],
+        observation_scene=dict(source_ns=source,
+            points=[point for piece in pieces for point in piece]))
+    return classifier.filter_snapshot(snapshot), track
+
+
+def update_missed_island(memory, pieces, *, source=SOURCE):
+    return memory.update(pieces,
+        PolylineIndex([(0., 0.), (0., 30.)]),
+        10., 1.12, .1, pose=(-5., 10., 0.),
+        stamp=source, now=source / 1e9)
+
+
+def test_new_missed_unknown_needs_two_current_or_recent_multiview_island_pieces():
+    classifier, value, _, pieces = island_fixture()
+    snapshot, _ = missed_island_snapshot(classifier, value, pieces)
+    memory = SceneMemory(lambda: snapshot)
+    update_missed_island(memory, pieces)
+    record = memory.vehicles[('session', 9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].area < 2.
+    assert memory.debug['mapped_physical_infrastructure_retired_vehicle_ids'] == [9]
+
+    classifier, value, _, pieces = island_fixture()
+    value['tracks'][0]['source_footprints_raw'] = [pieces[0]]
+    snapshot, _ = missed_island_snapshot(classifier, value, pieces[:1])
+    memory = SceneMemory(lambda: snapshot)
+    update_missed_island(memory, pieces[:1])
+    record = memory.vehicles[('session', 9)]
+    assert 'mapped_physical_infrastructure_raw_only' not in record
+    assert record['shape'].area > 5.
+
+
+def test_recent_missed_multiview_island_raw_bridges_one_current_piece():
+    classifier,value,_,pieces=island_fixture()
+    opposing=footprint(.9,1.1,9.7,10.3)
+    value['tracks'][0]['source_footprints_raw']=[pieces[0],opposing]
+    next_source=SOURCE+100_000_000
+    snapshot,track=missed_island_snapshot(classifier,value,pieces[:1],
+        source=next_source,observed_ns=SOURCE)
+    # The missed row preserves both exact pieces from its recent measured
+    # source even though only one island return is visible in this source.
+    assert len(track['source_footprints_raw']) == 2
+    memory=SceneMemory(lambda:snapshot)
+    update_missed_island(memory,pieces[:1],source=next_source)
+    record=memory.vehicles[('session',9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].area < 2.
+
+    stale=dict(track,age_s=1.21)
+    stale_snapshot=dict(snapshot,tracks=[stale])
+    stale_memory=SceneMemory(lambda:stale_snapshot)
+    update_missed_island(stale_memory,pieces[:1],source=next_source)
+    assert 'mapped_physical_infrastructure_raw_only' not in \
+        stale_memory.vehicles[('session',9)]
+
+    compact_classifier,compact_value,_,compact_pieces=island_fixture()
+    compact_snapshot,_=missed_island_snapshot(compact_classifier,
+        compact_value,compact_pieces[:1],source=next_source,
+        observed_ns=SOURCE)
+    compact_memory=SceneMemory(lambda:compact_snapshot)
+    update_missed_island(compact_memory,compact_pieces[:1],
+        source=next_source)
+    assert compact_memory.vehicles[('session',9)][
+        'mapped_physical_infrastructure_raw_only']
+
+    long_classifier,long_value,_,long_pieces=island_fixture()
+    long_value['tracks'][0]['source_footprints_raw']=[
+        footprint(-.1,.1,5.,8.),footprint(-.1,.1,8.,11.)]
+    long_snapshot,_=missed_island_snapshot(long_classifier,long_value,
+        long_pieces[:1],source=next_source,observed_ns=SOURCE)
+    long_memory=SceneMemory(lambda:long_snapshot)
+    update_missed_island(long_memory,long_pieces[:1],source=next_source)
+    assert 'mapped_physical_infrastructure_raw_only' not in \
+        long_memory.vehicles[('session',9)]
+
+
+def test_recent_missed_multiview_raw_uses_only_previously_proved_island():
+    classifier,value,_,pieces=island_fixture()
+    opposing=footprint(.9,1.1,9.7,10.3)
+    proved_pieces=[pieces[0],opposing]
+    value['tracks'][0]['source_footprints_raw']=proved_pieces
+    value['observation_scene']['points']=[
+        point for piece in proved_pieces for point in piece]
+    current={'snapshot':classifier.filter_snapshot(value)}
+    memory=SceneMemory(lambda:current['snapshot'])
+    update_missed_island(memory,proved_pieces)
+    assert memory.debug['proved_pinned_island_count'] >= 1
+
+    next_source=SOURCE+100_000_000
+    missed=dict(value['tracks'][0],missed=True,usable=False,
+        observed_ns=SOURCE,state_source_ns=next_source,age_s=.1,
+        heading_rad=0.,center_xy=(.3,10.25),velocity_xy_mps=(0.,0.),
+        covariance=[[10_000.,0.,0.,0.],[0.,10_000.,0.,0.],
+                    [0.,0.,1.,0.],[0.,0.,0.,1.]],
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        road_motion_conditioned=False)
+    # No current island return and no current map proof: only the island that
+    # this SceneMemory instance proved in the preceding coherent source is
+    # eligible for the bounded recent bridge.
+    current['snapshot']=dict(value,source_stamp_ns=next_source,tracks=[missed],
+        observation_scene=dict(source_ns=next_source,points=[]))
+    update_missed_island(memory,[],source=next_source)
+    record=memory.vehicles[('session',9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].area < 2.
+
+    cold=SceneMemory(lambda:current['snapshot'])
+    update_missed_island(cold,[],source=next_source)
+    assert 'mapped_physical_infrastructure_raw_only' not in \
+        cold.vehicles[('session',9)]
+
+
+def test_current_island_proof_keeps_two_compact_interior_missed_views():
+    classifier,value,_,_=island_fixture()
+    # Match A102 opt52: the missed UNKNOWN retains two compact views inside
+    # one pinned island while this coherent source sees only one exact
+    # boundary return.  The current return proves the island; the recent pair
+    # supplies the raw collision shape that replaces only the synthetic
+    # passenger covariance.
+    interior_a=footprint(.30,.42,10.05,10.40)
+    interior_b=footprint(.50,.64,10.48,10.82)
+    current_bridge=footprint(.05,.95,10.25,10.55)
+    value['tracks'][0]['source_footprints_raw']=[interior_a,interior_b]
+    source=SOURCE+600_000_000
+    missed=dict(value['tracks'][0],missed=True,usable=False,
+        observed_ns=SOURCE,state_source_ns=source,age_s=.6,
+        heading_rad=0.,center_xy=(.3,10.25),velocity_xy_mps=(0.,0.),
+        covariance=[[.01,0.,0.,0.],[0.,.01,0.,0.],
+                    [0.,0.,.01,0.],[0.,0.,0.,.01]],
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        road_motion_conditioned=False)
+    proof_track=dict(value['tracks'][0],id=10,missed=False,usable=False,
+        observed_ns=source,state_source_ns=source,
+        source_footprints_raw=[current_bridge])
+    current=dict(value,source_stamp_ns=source,
+        tracks=[missed,proof_track],observation_scene=dict(source_ns=source,
+            points=list(current_bridge)))
+    snapshot=classifier.filter_snapshot(current)
+    assert [track['id'] for track in snapshot['tracks']]==[9]
+    proof=snapshot['mapped_physical_infrastructure_nontraffic']
+    assert proof['excluded_tracks'][0]['track_id']==10
+    assert proof['excluded_tracks'][0]['evidence_mode']== \
+        'PINNED_NEGATIVE_ISLAND_OPPOSING_BOUNDARIES'
+    memory=SceneMemory(lambda:snapshot)
+
+    update_missed_island(memory,[current_bridge],source=source)
+
+    record=memory.vehicles[('session',9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].bounds[0]>=.20-1e-9
+    assert record['shape'].bounds[2]<=.74+1e-9
+    assert record['shape'].bounds[1]>=9.95-1e-9
+    assert record['shape'].bounds[3]<=10.92+1e-9
+    assert memory.debug['mapped_current_raw_solids']==1
+    assert memory.debug['mapped_current_raw_collision_preserved']
+
+    # The exact same recent pair cannot use a map/cache without a current
+    # source-bound island return.
+    cold_snapshot,_=missed_island_snapshot(
+        classifier,value,[],source=SOURCE+700_000_000,
+        observed_ns=SOURCE+100_000_000)
+    cold=SceneMemory(lambda:cold_snapshot)
+    update_missed_island(cold,[],source=SOURCE+700_000_000)
+    assert 'mapped_physical_infrastructure_raw_only' not in \
+        cold.vehicles[('session',9)]
+
+
+def test_current_closed_island_proof_keeps_compact_interior_missed_raw():
+    classifier,value,_,_=island_fixture()
+    # opt40 reproduced a short paired interior return whose tracker covariance
+    # projected through Ego after the exact return was already behind.  The
+    # raw pair itself remains wholly inside the closed, centerline-free island.
+    interior_a=footprint(.32,.42,10.05,10.35)
+    interior_b=footprint(.52,.62,10.4,10.7)
+    boundary_a=footprint(-.1,.1,10.,10.25)
+    boundary_b=footprint(-.1,.1,10.45,10.7)
+    value['tracks'][0]['source_footprints_raw']=[interior_a,interior_b]
+    snapshot,_=missed_island_snapshot(
+        classifier,value,[boundary_a,boundary_b])
+    memory=SceneMemory(lambda:snapshot)
+
+    update_missed_island(memory,[boundary_a,boundary_b])
+
+    record=memory.vehicles[('session',9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].bounds[0]>=.2
+    assert record['shape'].bounds[2]<=.72
+    assert memory.debug['mapped_current_raw_collision_preserved']
+
+    # One current boundary return is not a coherent closed-island proof.
+    classifier,value,_,_=island_fixture()
+    value['tracks'][0]['source_footprints_raw']=[interior_a,interior_b]
+    snapshot,_=missed_island_snapshot(classifier,value,[boundary_a])
+    memory=SceneMemory(lambda:snapshot)
+    update_missed_island(memory,[boundary_a])
+    record=memory.vehicles[('session',9)]
+    assert 'mapped_physical_infrastructure_raw_only' not in record
+    assert record['shape'].area>5.
+
+    # A vehicle-length interior body cannot use the compact-fragment bridge,
+    # even with two current exact boundary returns.
+    classifier,value,_,_=island_fixture()
+    long_a=footprint(.32,.42,8.,10.4)
+    long_b=footprint(.52,.62,10.4,13.)
+    value['tracks'][0]['source_footprints_raw']=[long_a,long_b]
+    snapshot,_=missed_island_snapshot(
+        classifier,value,[boundary_a,boundary_b])
+    memory=SceneMemory(lambda:snapshot)
+    update_missed_island(memory,[boundary_a,boundary_b])
+    record=memory.vehicles[('session',9)]
+    assert 'mapped_physical_infrastructure_raw_only' not in record
+    assert record['shape'].area>5.
+
+
+def test_current_closed_island_proof_keeps_single_compact_cap_raw_only():
+    classifier,value,_,_=island_fixture()
+    # Match opt41: the joined return reaches about .72 m beyond the cap, but
+    # its centroid remains within the unchanged .25 m registration support.
+    cap=footprint(.1,.75,-.72,.31)
+    boundary_a=footprint(-.1,.1,10.,10.25)
+    boundary_b=footprint(-.1,.1,10.45,10.7)
+    value['tracks'][0]['source_footprints_raw']=[cap]
+    snapshot,_=missed_island_snapshot(
+        classifier,value,[boundary_a,boundary_b])
+    memory=SceneMemory(lambda:snapshot)
+
+    update_missed_island(memory,[boundary_a,boundary_b])
+
+    record=memory.vehicles[('session',9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].bounds[1]>=-.82
+    assert record['shape'].bounds[3]<=.41+1e-9
+    assert memory.debug['mapped_current_raw_collision_preserved']
+
+    # The same excess along a side is not a cap fragment.
+    classifier,value,_,_=island_fixture()
+    side=footprint(-.72,.2,10.,10.75)
+    value['tracks'][0]['source_footprints_raw']=[side]
+    snapshot,_=missed_island_snapshot(
+        classifier,value,[boundary_a,boundary_b])
+    memory=SceneMemory(lambda:snapshot)
+    update_missed_island(memory,[boundary_a,boundary_b])
+    record=memory.vehicles[('session',9)]
+    assert 'mapped_physical_infrastructure_raw_only' not in record
+    assert record['shape'].area>5.
+
+    # A cap return cannot use a cached map alone or one current boundary view.
+    classifier,value,_,_=island_fixture()
+    value['tracks'][0]['source_footprints_raw']=[cap]
+    snapshot,_=missed_island_snapshot(classifier,value,[boundary_a])
+    memory=SceneMemory(lambda:snapshot)
+    update_missed_island(memory,[boundary_a])
+    record=memory.vehicles[('session',9)]
+    assert 'mapped_physical_infrastructure_raw_only' not in record
+    assert record['shape'].area>5.
+
+
+def test_recent_missed_island_needs_boundary_piece_and_keeps_interior_raw():
+    classifier,value,_,_=island_fixture()
+    filtered=classifier.filter_snapshot(value)
+    from edgenode_dynamic_overtake.scene_memory import \
+        _mapped_infrastructure_islands,_recent_missed_pinned_island_raw_shape
+    islands=_mapped_infrastructure_islands(
+        filtered['mapped_physical_infrastructure_nontraffic'],SOURCE,
+        require_excluded=False)
+    assert islands
+
+    boundary_a=footprint(-.1,.1,10.,10.2)
+    boundary_b=footprint(-.1,.1,10.3,10.5)
+    interior=footprint(.45,.55,10.15,10.35)
+    record=dict(recent_missed_pinned_island_raw=True,
+        last_observed_track=dict(source_footprints_raw=[
+            boundary_a,boundary_b,interior]))
+    shape=_recent_missed_pinned_island_raw_shape(record,islands,.1)
+    assert shape is not None
+    assert shape.covers(Polygon(interior))
+
+    # One exact boundary return binds other compact pieces to the same closed
+    # support; all exact raw collision geometry remains present.
+    interior_b=footprint(.55,.65,10.35,10.55)
+    record['last_observed_track']['source_footprints_raw']=[
+        boundary_a,interior,interior_b]
+    assert _recent_missed_pinned_island_raw_shape(
+        record,islands,.1) is not None
+
+    # Compact objects wholly inside an island but unsupported by its surveyed
+    # boundary retain the conservative passenger projection.
+    interior_c=footprint(.35,.45,10.05,10.25)
+    record['last_observed_track']['source_footprints_raw']=[
+        interior_c,interior,interior_b]
+    assert _recent_missed_pinned_island_raw_shape(
+        record,islands,.1) is None
+
+    # A compact paired return at the closed cap may extend beyond the strict
+    # registration support, but only inside the unchanged track-support band
+    # and only when both exact pieces still touch the immutable boundary.
+    cap_a=footprint(-.05,.1,-.55,.05)
+    cap_b=footprint(.1,.95,-.6,.1)
+    strict=islands[0]['shape'].buffer(
+        islands[0]['support_padding']+1e-9)
+    assert not all(strict.covers(Polygon(piece))
+                   for piece in (cap_a,cap_b))
+    record['last_observed_track']['source_footprints_raw']=[cap_a,cap_b]
+    assert _recent_missed_pinned_island_raw_shape(
+        record,islands,.1) is not None
+
+    # opt38-scale paired returns cross the cap but one compact piece reaches
+    # 0.91 m beyond it.  Only the cap axis may combine the existing 0.7 m
+    # track band with the unchanged 0.25 m registration band.
+    deep_cap_a=footprint(.0,.15,-.91,.05)
+    deep_cap_b=footprint(.2,.95,-.35,.2)
+    record['last_observed_track']['source_footprints_raw']=[
+        deep_cap_a,deep_cap_b]
+    assert _recent_missed_pinned_island_raw_shape(
+        record,islands,.1) is not None
+
+    # The identical excess across a long side is not a cap tail.
+    deep_side_a=footprint(-.91,.05,10.,10.15)
+    deep_side_b=footprint(-.35,.2,10.2,10.95)
+    record['last_observed_track']['source_footprints_raw']=[
+        deep_side_a,deep_side_b]
+    assert _recent_missed_pinned_island_raw_shape(
+        record,islands,.1) is None
+
+    # Outside the existing track-support band stays fail-closed.
+    outside_a=footprint(-.05,.1,-.85,-.45)
+    outside_b=footprint(.1,.95,-.9,-.5)
+    record['last_observed_track']['source_footprints_raw']=[
+        outside_a,outside_b]
+    assert _recent_missed_pinned_island_raw_shape(
+        record,islands,.1) is None
+
+    # Multiple boundary returns never excuse a piece outside the immutable
+    # island support; exact raw remains collision input in either case.
+    outside=footprint(1.2,1.4,10.1,10.3)
+    record['last_observed_track']['source_footprints_raw']=[
+        boundary_a,boundary_b,outside]
+    assert _recent_missed_pinned_island_raw_shape(
+        record,islands,.1) is None
+
+
+def test_missed_unknown_on_current_pinned_line_never_expands_covariance():
+    classifier, value, _, pieces = fixture()
+    measured = dict(value['tracks'][0], heading_rad=0.,
+        center_xy=(9.5, 0.), velocity_xy_mps=(0., 0.),
+        covariance=[[34000., 0., 0., 0.], [0., 34000., 0., 0.],
+                    [0., 0., 1., 0.], [0., 0., 0., 1.]],
+        vehicle_length_model_m=4.93, vehicle_width_model_m=2.12,
+        road_motion_conditioned=False)
+    missed = dict(measured, missed=True, observed_ns=SOURCE - 100_000_000,
+        state_source_ns=SOURCE, age_s=.2)
+    snapshot = dict(value, tracks=[missed])
+    filtered = classifier.filter_snapshot(
+        snapshot, require_historical_runs=True)
+    assert filtered['mapped_physical_infrastructure_nontraffic'][
+        'accepted_runs']
+    memory = SceneMemory(lambda: filtered)
+    memory.vehicles[('session', 7)] = dict(
+        shape=Polygon(footprint(8., 11., -.2, .2)),
+        observed_ns=SOURCE - 100_000_000, motion='UNKNOWN',
+        last_observed_track=measured, first_observed_track=measured,
+        ever_velocity_valid=False, ever_classified_actor=False)
+
+    memory.update([pieces[2]], PolylineIndex([(0., 0.), (60., 0.)]),
+        8., 1.12, .1, pose=(8., -5., 0.), stamp=SOURCE, now=1.)
+
+    record = memory.vehicles[('session', 7)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].bounds[2] - record['shape'].bounds[0] < 4.
+    assert record['shape'].bounds[3] - record['shape'].bounds[1] < 1.
+    assert memory.debug[
+        'mapped_physical_infrastructure_retired_vehicle_ids'] == [7]
+
+
+def test_line_raw_only_proof_survives_matching_fresh_row_and_next_miss():
+    classifier, value, _, pieces = fixture()
+    measured = dict(value['tracks'][0], heading_rad=0.,
+        center_xy=(9.5, 0.), velocity_xy_mps=(0., 0.),
+        covariance=[[34000., 0., 0., 0.], [0., 34000., 0., 0.],
+                    [0., 0., 1., 0.], [0., 0., 0., 1.]],
+        vehicle_length_model_m=4.93, vehicle_width_model_m=2.12,
+        road_motion_conditioned=False)
+    first_missed = dict(measured, missed=True,
+        observed_ns=SOURCE - 100_000_000, state_source_ns=SOURCE, age_s=.2)
+    current = {'snapshot': classifier.filter_snapshot(
+        dict(value, tracks=[first_missed]), require_historical_runs=True)}
+    memory = SceneMemory(lambda: current['snapshot'])
+    memory.vehicles[('session', 7)] = dict(
+        shape=Polygon(footprint(8., 11., -.2, .2)),
+        observed_ns=SOURCE - 100_000_000, motion='UNKNOWN',
+        last_observed_track=measured, first_observed_track=measured,
+        ever_velocity_valid=False, ever_classified_actor=False)
+    path=PolylineIndex([(0., 0.), (60., 0.)])
+    memory.update([pieces[2]], path, 8., 1.12, .1,
+        pose=(8., -5., 0.), stamp=SOURCE, now=1.)
+    assert memory.vehicles[('session', 7)][
+        'mapped_physical_infrastructure_raw_only']
+
+    fresh_source=SOURCE + 100_000_000
+    fresh_piece=footprint(8.05, 10.95, -.04, .06)
+    fresh=dict(measured, missed=False, observed_ns=fresh_source,
+        state_source_ns=fresh_source, source_footprints_raw=[fresh_piece])
+    current['snapshot']=dict(value, source_stamp_ns=fresh_source,
+        tracks=[fresh], observation_scene=dict(source_ns=fresh_source,
+            points=[point for point in fresh_piece]))
+    memory.update([fresh_piece], path, 8., 1.12, .1,
+        pose=(8., -5., 0.), stamp=fresh_source,
+        now=fresh_source / 1e9)
+    assert memory.vehicles[('session', 7)][
+        'mapped_physical_infrastructure_raw_only']
+
+    missed_source=fresh_source + 100_000_000
+    second_missed=dict(fresh, missed=True, state_source_ns=missed_source,
+        age_s=.1)
+    current['snapshot']=dict(value, source_stamp_ns=missed_source,
+        tracks=[second_missed], observation_scene=dict(
+            source_ns=missed_source, points=[]))
+    memory.update([], path, 8., 1.12, .1, pose=(8., -5., 0.),
+        stamp=missed_source, now=missed_source / 1e9)
+    record=memory.vehicles[('session', 7)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].bounds[2] - record['shape'].bounds[0] < 4.
+    assert record['shape'].bounds[3] - record['shape'].bounds[1] < 1.
+    assert record['shape'].covers(Polygon(fresh_piece))
+    assert record['shape'].covers(Polygon(pieces[2]))
+
+
+def test_line_raw_only_continuity_never_survives_actor_evidence():
+    previous_track=dict(id=7, motion='UNKNOWN', velocity_valid=False,
+        missed=False, usable=False, observed_ns=SOURCE,
+        state_source_ns=SOURCE,
+        source_footprints_raw=[footprint(8., 11.)])
+    previous=dict(shape=Polygon(footprint(7.9, 11.1, -.15, .15)),
+        observed_ns=SOURCE, motion='UNKNOWN',
+        first_observed_track=previous_track,
+        last_observed_track=previous_track,
+        ever_velocity_valid=False, ever_classified_actor=False,
+        mapped_physical_infrastructure_raw_only=True,
+        mapped_physical_infrastructure_anchor_shape=Polygon(
+            footprint(7.9, 11.1, -.15, .15)))
+    actor=dict(previous_track, observed_ns=SOURCE + 100_000_000,
+        state_source_ns=SOURCE + 100_000_000, velocity_valid=True,
+        usable=True)
+    from edgenode_dynamic_overtake.scene_memory import \
+        _continues_mapped_unknown_raw
+    piece_key=tuple(sorted((float(point[0]),float(point[1]))
+        for point in actor['source_footprints_raw'][0]))
+    assert not _continues_mapped_unknown_raw(
+        actor, previous, Polygon(footprint(7.9, 11.1, -.15, .15)),
+        SOURCE + 100_000_000, {piece_key})
+
+
+def test_line_raw_only_continuity_cannot_drift_from_immutable_anchor():
+    from edgenode_dynamic_overtake.scene_memory import \
+        _continues_mapped_unknown_raw
+    first_piece=footprint(8., 11.)
+    first=dict(id=7, motion='UNKNOWN', velocity_valid=False,
+        missed=False, usable=False, observed_ns=SOURCE,
+        state_source_ns=SOURCE, source_footprints_raw=[first_piece])
+    anchor=Polygon(footprint(7.9, 11.1, -.15, .15))
+    previous=dict(shape=anchor, observed_ns=SOURCE, motion='UNKNOWN',
+        first_observed_track=first, last_observed_track=first,
+        ever_velocity_valid=False, ever_classified_actor=False,
+        mapped_physical_infrastructure_raw_only=True,
+        mapped_physical_infrastructure_anchor_shape=anchor)
+    close_piece=footprint(8.1, 11.2)
+    close_source=SOURCE + 100_000_000
+    close=dict(first, observed_ns=close_source,
+        state_source_ns=close_source, source_footprints_raw=[close_piece])
+    close_key=tuple(sorted((float(point[0]),float(point[1]))
+        for point in close_piece))
+    assert _continues_mapped_unknown_raw(close,previous,
+        Polygon(footprint(8.,11.3,-.15,.15)),close_source,{close_key})
+
+    previous.update(shape=Polygon(footprint(8.,11.3,-.15,.15)),
+        observed_ns=close_source,last_observed_track=close)
+    drift_piece=footprint(8.3,11.4)
+    drift_source=SOURCE + 200_000_000
+    drift=dict(close,observed_ns=drift_source,
+        state_source_ns=drift_source,source_footprints_raw=[drift_piece])
+    drift_key=tuple(sorted((float(point[0]),float(point[1]))
+        for point in drift_piece))
+    assert not _continues_mapped_unknown_raw(drift,previous,
+        Polygon(footprint(8.2,11.5,-.15,.15)),drift_source,{drift_key})
+    assert not _continues_mapped_unknown_raw(close,previous,
+        Polygon(footprint(8.,11.3,-.15,.15)),close_source,set())
+
+
+@pytest.mark.parametrize('change', [
+    dict(age_s=1.21),
+    dict(observed_ns=SOURCE-1),
+    dict(state_source_ns=SOURCE+200_000_000),
+    dict(usable=True),
+    dict(velocity_valid=True),
+])
+def test_anchored_missed_raw_rejects_stale_or_actor_state(change):
+    from edgenode_dynamic_overtake.scene_memory import \
+        _anchored_missed_unknown_raw_shape
+    piece=footprint(8.,11.)
+    measured=dict(id=7,motion='UNKNOWN',velocity_valid=False,
+        missed=False,usable=False,observed_ns=SOURCE,
+        state_source_ns=SOURCE,source_footprints_raw=[piece])
+    anchor=Polygon(footprint(7.9,11.1,-.15,.15))
+    previous=dict(shape=anchor,observed_ns=SOURCE,motion='UNKNOWN',
+        first_observed_track=measured,last_observed_track=measured,
+        ever_velocity_valid=False,ever_classified_actor=False,
+        mapped_physical_infrastructure_raw_only=True,
+        mapped_physical_infrastructure_anchor_shape=anchor)
+    state_source=SOURCE+100_000_000
+    missed=dict(measured,missed=True,state_source_ns=state_source,age_s=.1)
+    missed.update(change)
+    assert _anchored_missed_unknown_raw_shape(
+        missed,previous,.1,state_source) is None
+
+
+def test_anchored_missed_raw_accepts_skipped_fresh_row_only_inside_anchor():
+    from edgenode_dynamic_overtake.scene_memory import \
+        _anchored_missed_unknown_raw_shape
+    first_piece=footprint(8.,11.)
+    measured=dict(id=7,motion='UNKNOWN',velocity_valid=False,
+        missed=False,usable=False,observed_ns=SOURCE,
+        state_source_ns=SOURCE,source_footprints_raw=[first_piece])
+    anchor=Polygon(footprint(7.9,11.1,-.15,.15))
+    previous=dict(shape=anchor,observed_ns=SOURCE,motion='UNKNOWN',
+        first_observed_track=measured,last_observed_track=measured,
+        ever_velocity_valid=False,ever_classified_actor=False,
+        mapped_physical_infrastructure_raw_only=True,
+        mapped_physical_infrastructure_anchor_shape=anchor)
+
+    # The measured row at observed_ns was not consumed by SceneMemory, but
+    # the next missed row still carries that exact last-measured raw shape.
+    observed=SOURCE+100_000_000
+    state_source=SOURCE+200_000_000
+    current_piece=footprint(8.05,10.95,-.04,.06)
+    missed=dict(measured,missed=True,usable=False,observed_ns=observed,
+        state_source_ns=state_source,age_s=.1,
+        source_footprints_raw=[current_piece])
+    shape=_anchored_missed_unknown_raw_shape(
+        missed,previous,.1,state_source)
+    assert shape is not None
+    assert shape.covers(anchor)
+    assert shape.covers(Polygon(current_piece))
+
+    outside=dict(missed,source_footprints_raw=[footprint(12.,13.)])
+    assert _anchored_missed_unknown_raw_shape(
+        outside,previous,.1,state_source) is None
+
+    stale_observed=dict(missed,observed_ns=SOURCE+1_300_000_000,
+        state_source_ns=SOURCE+1_400_000_000,age_s=.1)
+    assert _anchored_missed_unknown_raw_shape(
+        stale_observed,previous,.1,SOURCE+1_400_000_000) is None
+
+
+def test_single_island_piece_never_trusts_raw_only_flag_without_anchor():
+    classifier, value, _, pieces = island_fixture()
+    first, _ = missed_island_snapshot(classifier, value, pieces)
+    memory = SceneMemory(lambda: first)
+    update_missed_island(memory, pieces)
+    record=memory.vehicles[('session',9)]
+    assert record.pop('mapped_physical_infrastructure_anchor_shape',None) \
+        is not None
+
+    next_source=SOURCE+100_000_000
+    value['tracks'][0]['source_footprints_raw']=[pieces[0]]
+    second, _ = missed_island_snapshot(classifier,value,pieces[:1],
+        source=next_source,observed_ns=SOURCE)
+    memory.provider=lambda: second
+    update_missed_island(memory,pieces[:1],source=next_source)
+    assert 'mapped_physical_infrastructure_raw_only' not in \
+        memory.vehicles[('session',9)]
+
+
+def test_previous_raw_only_proof_allows_one_current_same_island_piece():
+    classifier, value, _, pieces = island_fixture()
+    current = {}
+    first, _ = missed_island_snapshot(classifier, value, pieces)
+    current['snapshot'] = first
+    memory = SceneMemory(lambda: current['snapshot'])
+    update_missed_island(memory, pieces)
+
+    next_source = SOURCE + 100_000_000
+    second, _ = missed_island_snapshot(
+        classifier, value, pieces[:1], source=next_source,
+        observed_ns=SOURCE)
+    current['snapshot'] = second
+    update_missed_island(memory, pieces[:1], source=next_source)
+    record = memory.vehicles[('session', 9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].area < 2.
+
+
+def test_missed_island_raw_never_overrides_actor_or_outside_support():
+    classifier, value, _, pieces = island_fixture()
+    snapshot, track = missed_island_snapshot(classifier, value, pieces)
+    track['velocity_valid'] = True
+    memory = SceneMemory(lambda: snapshot)
+    update_missed_island(memory, pieces)
+    assert 'mapped_physical_infrastructure_raw_only' not in \
+        memory.vehicles[('session', 9)]
+
+    classifier, value, _, pieces = island_fixture()
+    outside = footprint(1.3, 1.6, 9.5, 11.)
+    value['tracks'][0]['source_footprints_raw'] = [pieces[0], outside]
+    snapshot, _ = missed_island_snapshot(classifier, value, pieces)
+    memory = SceneMemory(lambda: snapshot)
+    update_missed_island(memory, pieces)
+    assert 'mapped_physical_infrastructure_raw_only' not in \
+        memory.vehicles[('session', 9)]

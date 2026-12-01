@@ -5,15 +5,66 @@ contracts. Observed occupancy is an exact union in spatial tiles, without
 convex filling or costly triangulation. Missing observations never clear it.
 """
 import math,time
-from shapely.geometry import Polygon,LineString,box
+from functools import lru_cache
+from itertools import islice
+from shapely.geometry import Polygon,LineString,MultiLineString,box
 from shapely.ops import unary_union
 from shapely.prepared import prep
 from edgenode_planning.static_obstacle_planner import StaticObstaclePlanner
 from edgenode_planning.avoidance_geometry import obstacle_polygons,inflate,swept_body
-from edgenode_planning.lane_geometry import PolylineIndex,arc,sample
+from edgenode_planning.lane_geometry import PolylineIndex,sample
 from edgenode_planning.lattice_path import poses
 from .provenance import implementation_sha256
 from .observation_memory import NormalObservationMemory
+
+
+_VISIBILITY_BATCH_SIZE=16
+
+
+def _shape_bounds(shape):
+    """Reuse exact GEOS bounds only for D's immutable keyed geometries."""
+    cached=getattr(shape,'_normal_safety_bounds',None)
+    if cached is not None:return cached
+    bounds=shape.bounds
+    if hasattr(shape,'_d_key'):
+        object.__setattr__(shape,'_normal_safety_bounds',bounds)
+    return bounds
+
+
+@lru_cache(maxsize=16384)
+def _query_box(bounds):
+    """Return the same immutable query rectangle for identical exact bounds."""
+    return box(*bounds)
+
+
+def _first_visibility_occlusion(tree,source,samples,
+                                batch_size=_VISIBILITY_BATCH_SIZE):
+    """Return the unchanged first ray-fan occlusion in bounded exact batches.
+
+    The combined fan is only an exact superset filter: a solid excluded by
+    it intersects none of the original per-distance rays.  Every retained
+    blocker is then checked again with the original prepared fan predicate in
+    distance order, so batching cannot move, add or remove the first hit.
+    """
+    pending=iter(samples)
+    while True:
+        batch=tuple(islice(pending,batch_size))
+        if not batch:return None
+        fans=[];lines=[]
+        for distance,shape in batch:
+            segments=tuple((source,target) for target in shape)
+            rays=MultiLineString(segments)
+            fans.append((distance,rays));lines.extend(segments)
+        combined=MultiLineString(tuple(lines));candidates=tree.query(combined)
+        if not len(candidates):continue
+        prepared_combined=prep(combined)
+        blockers=tuple(solid for solid in candidates
+                       if prepared_combined.intersects(solid))
+        if not blockers:continue
+        for distance,rays in fans:
+            prepared_rays=prep(rays)
+            if any(prepared_rays.intersects(solid) for solid in blockers):
+                return max(0.,distance-2.)
 
 
 class ExactObservedTiles:
@@ -75,55 +126,134 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         if reason:self._boundary_check_mode='normal_safety'
         return reason
     def plan(self,reference,groups,pose,**kwargs):
-        began=time.perf_counter();speed=kwargs.get('speed_kmh',0.);now=kwargs.get('now_sec',time.monotonic())
-        if self.state=='BLOCKED':return self._result()
+        began=time.perf_counter();mark=began;timing={};self.timing_ms=timing
+        # Keep diagnostic timings frame-local even when input/map validation
+        # returns before observation memory is updated.
+        if hasattr(self.occupancy,'timing_ms'):self.occupancy.timing_ms={}
+        speed=kwargs.get('speed_kmh',0.);now=kwargs.get('now_sec',time.monotonic())
+        if self.state=='BLOCKED':
+            timing['total']=(time.perf_counter()-began)*1000.
+            return self._result()
         if (len(reference)<2 or not all(math.isfinite(v) for v in (*pose,speed,now)) or speed<0 or
             not kwargs.get('observation_valid',True) or self._last_now is not None and now<self._last_now):
+            timing['total']=(time.perf_counter()-began)*1000.
             return self._block('NORMAL_INVALID_OR_STALE_INPUT')
         detected=obstacle_polygons(groups);self._last_now=now;self._last_pose=pose;self._detected_count=len(detected)
         self.normal_cap=None;self.reason='';self.normal_debug={};self._boundary_check_mode='diagnostic'
         reason=self._map_reason(self.previous_pose or pose,pose);self.previous_pose=pose
-        if reason:return self._block(reason)
+        timing['input_and_map']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        if reason:
+            timing['total']=(time.perf_counter()-began)*1000.
+            return self._block(reason)
         index=PolylineIndex(reference);ego=max(0.,min(index.lengths[-1],index.project(pose[:2])))
         occupancy=self.occupancy.update(detected,index,ego,self.body.rear_overhang_m,self.config.observation_padding_m,pose=pose,stamp=kwargs.get('observation_stamp_ns',now),now=now)
+        timing['occupancy']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         self.remembered=tuple(() for _ in self.occupancy.cells) # count only; geometry is never re-convexified
         self._min_clearance=math.inf
-        if occupancy.is_empty:return self._result(reference)
+        if occupancy.is_empty:
+            timing['total']=(time.perf_counter()-began)*1000.
+            return self._result(reference)
         tree=self.occupancy.tree
-        def near(shape,margin):
-            return any(shape.distance(solid)<=margin for solid in tree.query(shape.buffer(margin+1e-9)))
-        def intersects(shape):
-            return any(shape.intersects(solid) for solid in tree.query(shape))
-        actual=Polygon(self.body.polygon(*pose));self._min_clearance=actual.distance(tree.nearest(actual))
-        if self._min_clearance<=self.config.obstacle_margin_m or near(LineString((pose[:2],(pose[0]+1e-10,pose[1]))),self.config.reference_clearance_m):
-            self._failure_context=dict(phase='MEASURED_BODY',body_clearance_m=self._min_clearance)
+        def collision_context(solid,**values):
+            context=dict(values,solid_bounds=tuple(float(value)
+                for value in solid.bounds))
+            metadata=getattr(
+                self.occupancy,'collision_metadata_by_identity',{}).get(
+                    id(solid))
+            if isinstance(metadata,dict):
+                context['solid_metadata']=dict(metadata)
+            return context
+        def near_either(first,first_margin,second=None,second_margin=0.,
+                        labels=('BODY_DISTANCE','REFERENCE_DISTANCE'),
+                        phase='MEASURED_BODY'):
+            pairs=((first,first_margin,labels[0]),) if second is None else (
+                (first,first_margin,labels[0]),
+                (second,second_margin,labels[1]))
+            expanded=[]
+            for shape,margin,_ in pairs:
+                x0,y0,x1,y1=_shape_bounds(shape);amount=margin+1e-9
+                expanded.append((x0-amount,y0-amount,x1+amount,y1+amount))
+            query_bounds=(min(row[0] for row in expanded),
+                min(row[1] for row in expanded),
+                max(row[2] for row in expanded),
+                max(row[3] for row in expanded))
+            for solid in tree.query(_query_box(query_bounds)):
+                for shape,margin,label in pairs:
+                    distance=shape.distance(solid)
+                    if distance<=margin:
+                        self._collision_context=collision_context(solid,
+                            phase=phase,
+                            gate=label,distance_m=float(distance),
+                            required_m=float(margin))
+                        return True
+            return False
+        actual=Polygon(self.body.polygon(*pose));nearest=tree.nearest(actual)
+        self._min_clearance=actual.distance(nearest)
+        axle_probe=LineString((pose[:2],(pose[0]+1e-10,pose[1])))
+        measured_collision=self._min_clearance<=self.config.obstacle_margin_m
+        if measured_collision:
+            self._collision_context=collision_context(nearest,
+                phase='MEASURED_BODY',
+                gate='BODY_NEAREST_DISTANCE',
+                distance_m=float(self._min_clearance),
+                required_m=float(self.config.obstacle_margin_m))
+        else:
+            measured_collision=near_either(actual,
+                self.config.obstacle_margin_m,axle_probe,
+                self.config.reference_clearance_m)
+        if measured_collision:
+            timing['measured_body']=(time.perf_counter()-mark)*1000.
+            timing['total']=(time.perf_counter()-began)*1000.
+            self._failure_context=dict(self._collision_context,
+                body_clearance_m=self._min_clearance)
             return self._block('NORMAL_BODY_OR_REFERENCE_COLLISION')
-        path_poses=poses(reference);lengths=arc(reference);conflict=None
+        timing['measured_body']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        path_poses=poses(reference);lengths=index.lengths;conflict=None
+        path_conflict_context={}
         # The first intersecting WHOLE swept body defines rear-axle travel to
         # the unchanged body/axle floors. Do not subtract its front overhang twice.
         for i,(a,b) in enumerate(zip(path_poses,path_poses[1:])):
             if lengths[i+1]<ego:continue
             solid=Polygon(swept_body(self.body,a,b));axle=LineString((a[:2],b[:2]))
-            if near(solid,self.config.obstacle_margin_m) or near(axle,self.config.reference_clearance_m):
-                conflict=max(0.,lengths[i]-ego);break
+            if near_either(solid,self.config.obstacle_margin_m,
+                    axle,self.config.reference_clearance_m,
+                    phase='PATH_SWEEP'):
+                conflict=max(0.,lengths[i]-ego)
+                path_conflict_context=dict(self._collision_context,
+                    segment_index=i,
+                    segment_start_m=float(lengths[i]),
+                    segment_end_m=float(lengths[i+1]))
+                break
+        timing['path_conflict']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         self._path_obstacle_count=int(conflict is not None)
         required=speed/3.6*self.config.reaction_time_s+(speed/3.6)**2/(2*self.config.deceleration_mps2)
-        self._distance_context=dict(scope='NORMAL_ONLY_NO_LATERAL_MANEUVER',available_distance_m=conflict,required_stopping_m=required,speed_kmh=speed,body_clearance_m=self._min_clearance)
+        self._distance_context=dict(scope='NORMAL_ONLY_NO_LATERAL_MANEUVER',available_distance_m=conflict,required_stopping_m=required,speed_kmh=speed,body_clearance_m=self._min_clearance,path_conflict=path_conflict_context)
         if conflict is not None:
             if conflict<=required:
+                timing['total']=(time.perf_counter()-began)*1000.
                 self._failure_context=dict(self._distance_context);return self._block('NORMAL_BRAKING_DISTANCE')
             available=max(0.,conflict-2.);a=self.config.deceleration_mps2;reaction=1.1
             self.normal_cap=3.6*(math.sqrt((a*reaction)**2+2*a*available)-a*reaction)
         # Same strict 2D full-body occlusion model, now against the exact SAME
         # retained observations used by collision safety. No fresh-looking age.
         source=(pose[0]+1.19*math.cos(pose[2]),pose[1]+1.19*math.sin(pose[2]))
-        start=self.body.wheelbase_m+self.body.front_overhang_m+2.;visibility=None
-        for distance in (start+2*i for i in range(max(0,math.floor((lengths[-1]-ego-start)/2)+1))):
-            point,tangent=sample(reference,ego+distance,lengths);shape=inflate(self.body.polygon(point[0],point[1],math.atan2(tangent[1],tangent[0])),self.config.tracking_limit_m+self.config.obstacle_margin_m)
-            if any(intersects(LineString((source,target))) for target in shape):visibility=max(0.,distance-2.);break
+        start=self.body.wheelbase_m+self.body.front_overhang_m+2.
+        def visibility_samples():
+            for distance in (start+2*i for i in range(max(0,
+                    math.floor((lengths[-1]-ego-start)/2)+1))):
+                point,tangent=sample(reference,ego+distance,lengths)
+                shape=inflate(self.body.polygon(point[0],point[1],
+                    math.atan2(tangent[1],tangent[0])),
+                    self.config.tracking_limit_m+
+                    self.config.obstacle_margin_m)
+                yield distance,shape
+        visibility=_first_visibility_occlusion(
+            tree,source,visibility_samples())
         if visibility is not None:
             a=self.config.deceleration_mps2;reaction=1.7 # original 1.1 + unchanged worst-case .6 source age
             cap=3.6*(math.sqrt((a*reaction)**2+2*a*max(0.,visibility-1.))-a*reaction)
             self.normal_cap=cap if self.normal_cap is None else min(self.normal_cap,cap)
+        timing['visibility']=(time.perf_counter()-mark)*1000.
+        timing['total']=(time.perf_counter()-began)*1000.
         self.normal_debug=dict(lateral_planning_enabled=False,occupancy='CURRENT_PLUS_CONFIRMED_STATIC',observation_memory=self.occupancy.debug,memory_cells=len(self.occupancy.cells),first_conflict_distance_m=conflict,visible_distance_m=visibility,speed_cap_kmh=self.normal_cap,elapsed_ms=(time.perf_counter()-began)*1000)
         return self._result(reference)

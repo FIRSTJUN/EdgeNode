@@ -59,6 +59,7 @@ def test_real_guard_callback_uses_same_serialized_group_after_input_returns():
     sub=node.create_subscription(String,'/d100_wakeup_original',receive,1)
     pub=node.create_publisher(String,'/d100_wakeup_original',1)
     admission=install(node)
+    wakeup.bind_admission(admission)
     assert wakeup.guard.callback_group is sub.callback_group
     assert wakeup.guard.callback_group.admission is admission
     executor=MultiThreadedExecutor(num_threads=2,context=context);executor.add_node(node)

@@ -40,6 +40,7 @@ def test_long_preview_preserves_normal_twenty_metre_output_and_route_progress(no
 def test_hazard_outside_control_window_is_checked_without_publishing_preview(node, clock):
     feed(node, clock, points=node.test_obstacle(32., 36.))
     node.plan()
+    node.publish_s4_global_path()
     assert node.avoidance_planner.state=='DETECT'
     assert not node.avoidance_planner.candidates
     assert output(node, 'global_path').poses

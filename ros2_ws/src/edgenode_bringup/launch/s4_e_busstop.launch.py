@@ -19,6 +19,7 @@ def generate_launch_description():
         DeclareLaunchArgument('localization_trace_file', default_value=''),
         DeclareLaunchArgument('planning_callback_scheduling',
             default_value='serialized_priority_rpc'),
+        DeclareLaunchArgument('planning_cpu_affinity', default_value=''),
         DeclareLaunchArgument('perception_input_scheduling',
             default_value='serialized_drain_fast_ground'),
         DeclareLaunchArgument('coordinated_reference_depth', default_value='2'),
@@ -61,7 +62,8 @@ def generate_launch_description():
     forwarded = {name: LaunchConfiguration(name) for name in (
         'enable_drive', 'planning_profile_file', 'tracking_profile_file',
         'use_source_gps_velocity', 'localization_trace_file',
-        'planning_callback_scheduling', 'perception_input_scheduling',
+        'planning_callback_scheduling', 'planning_cpu_affinity',
+        'perception_input_scheduling',
         'coordinated_reference_depth', 'native_support_bounds',
         'native_ground_neighbors', 'exact_point_filter',
         'bounded_past_pose_support',

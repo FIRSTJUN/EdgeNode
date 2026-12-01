@@ -5,14 +5,55 @@ uses the complete paired LiDAR frame, excluding only pieces positively owned
 by a sensor track in that exact source frame. Missing vehicle tracks remain
 uncertain solids until behind Ego; expiration is never a free-space claim.
 """
-import math
-from shapely.geometry import Polygon,Point,GeometryCollection,LineString
+import math,time
+from functools import lru_cache
+from shapely.geometry import Polygon,Point,GeometryCollection,LineString,box
+from shapely.prepared import prep
 from shapely.strtree import STRtree
 from shapely.ops import unary_union
 from .static_memory import DStaticObservationMemory
 from .geometry_ops import inflate
 from .traffic import projected_piece
 from .mapped_infrastructure import BASIS as MAPPED_INFRASTRUCTURE_BASIS
+
+
+class DrivableStaticHistoryFilter:
+    """Keep long-lived raw history only where a legal vehicle can reach it.
+
+    Every latest raw solid still enters ``SceneMemory.geometry`` and its
+    collision STRtree below.  This filter changes only whether an *unowned*
+    raw surface is copied into the temporal static-history matcher.  Planning
+    already requires the complete vehicle body to be covered by the surveyed
+    road corridor.  A padded solid outside that corridor plus the unchanged
+    obstacle/tracking reserve therefore cannot contact any admissible body.
+    Static obstacles on the road, neighboring legal lanes and all separately
+    tracked vehicle records remain untouched.
+    """
+    BASIS='D_DRIVABLE_STATIC_HISTORY_V1'
+
+    def __init__(self,road,clearance_m):
+        if (road is None or isinstance(clearance_m,bool) or
+                not isinstance(clearance_m,(int,float)) or
+                not math.isfinite(clearance_m) or clearance_m<0.):
+            raise ValueError('valid road and static-history clearance required')
+        geometry=getattr(road,'_exact_geometry',None)
+        if geometry is None and hasattr(road,'cells'):
+            geometry=unary_union([Polygon(cell) for cell,_ in road.cells])
+        if geometry is None and hasattr(road,'geom_type'):geometry=road
+        if (geometry is None or geometry.is_empty or not geometry.is_valid):
+            raise ValueError('valid road and static-history clearance required')
+        self.clearance_m=float(clearance_m)
+        self._support=geometry.buffer(self.clearance_m)
+        if self._support.is_empty or not self._support.is_valid:
+            raise ValueError('valid static-history road support required')
+        self._prepared=prep(self._support)
+
+    def select(self,pieces,padding):
+        selected=[]
+        for piece in pieces:
+            shape=Polygon(inflate(piece,padding))
+            if self._prepared.intersects(shape):selected.append(piece)
+        return selected
 
 
 def _moving_owner(track):
@@ -370,10 +411,13 @@ def _mapped_infrastructure_runs(proof, source):
     active_source_ids = {
         row.get('source_id') for row in proof.get('excluded_tracks', ())
         if isinstance(row, dict) and row.get('source_id') is not None}
+    historical_runs = proof.get(
+        'historical_unknown_runs_requested') is True
     result = []
     for row in proof.get('accepted_runs', ()):
         if (not isinstance(row, dict) or
-                row.get('source_id') not in active_source_ids):
+                (row.get('source_id') not in active_source_ids and
+                 not historical_runs)):
             continue
         coordinates = row.get('line_coordinates')
         interval = row.get('interval_m')
@@ -392,6 +436,51 @@ def _mapped_infrastructure_runs(proof, source):
     return tuple(result)
 
 
+@lru_cache(maxsize=4096)
+def _cached_pinned_island(ring, holes, support_padding):
+    """Build immutable surveyed island geometry only once."""
+    shape=Polygon(ring,holes)
+    return (shape,shape.boundary)
+
+
+@lru_cache(maxsize=4096)
+def _cached_pinned_island_support(ring, holes, support_padding):
+    shape,_=_cached_pinned_island(ring,holes,support_padding)
+    return shape.buffer(support_padding+1e-9)
+
+
+@lru_cache(maxsize=64)
+def _cached_pinned_island_index(keys):
+    shapes=tuple(_cached_pinned_island(*key)[0] for key in keys)
+    tree=STRtree(list(shapes))
+    return tree,{id(shape):index for index,shape in enumerate(shapes)}
+
+
+def _pinned_island_candidates(shape, islands):
+    """Use raw-island AABBs only as a superset before exact support tests."""
+    if not islands:
+        return ()
+    keys=tuple(region['geometry_key'] for region in islands)
+    tree,identifiers=_cached_pinned_island_index(keys)
+    padding=max(region['support_padding'] for region in islands)+1e-9
+    x0,y0,x1,y1=shape.bounds
+    indices=set()
+    for candidate in tree.query(box(x0-padding,y0-padding,
+                                    x1+padding,y1+padding)):
+        if hasattr(candidate,'geom_type'):
+            index=identifiers.get(id(candidate))
+            if index is None:
+                continue
+        else:
+            index=int(candidate)
+        indices.add(index)
+    return tuple(islands[index] for index in sorted(indices))
+
+
+def _pinned_island_support(region):
+    return _cached_pinned_island_support(*region['geometry_key'])
+
+
 def _mapped_infrastructure_islands(proof, source, *, require_excluded=True):
     """Decode pinned islands referenced by a current excluded track."""
     if (not isinstance(proof, dict) or
@@ -401,10 +490,20 @@ def _mapped_infrastructure_islands(proof, source, *, require_excluded=True):
             proof.get('c3_physical_hard_gate_preserved') is not True):
         return ()
     support_padding = proof.get('island_support_padding_m')
+    track_support_band = proof.get('track_support_band_m')
+    minimum_sparse_span = proof.get('minimum_sparse_span_m')
     if (isinstance(support_padding, bool) or
             not isinstance(support_padding, (int, float)) or
             not math.isfinite(support_padding) or
-            not 0. < support_padding <= .25):
+            not 0. < support_padding <= .25 or
+            isinstance(track_support_band, bool) or
+            not isinstance(track_support_band, (int, float)) or
+            not math.isfinite(track_support_band) or
+            not support_padding <= track_support_band <= 1. or
+            isinstance(minimum_sparse_span, bool) or
+            not isinstance(minimum_sparse_span, (int, float)) or
+            not math.isfinite(minimum_sparse_span) or
+            not 10. <= minimum_sparse_span <= 100.):
         return ()
     active = {
         tuple(row.get('source_ids', ()))
@@ -421,18 +520,27 @@ def _mapped_infrastructure_islands(proof, source, *, require_excluded=True):
                     for value in source_ids)):
             continue
         try:
-            shape = Polygon(row.get('ring_coordinates'),
-                            row.get('hole_coordinates', ()))
-        except (TypeError, ValueError):
+            ring=tuple(tuple(float(value) for value in point)
+                       for point in row.get('ring_coordinates'))
+            holes=tuple(tuple(tuple(float(value) for value in point)
+                              for point in hole)
+                        for hole in row.get('hole_coordinates', ()))
+            geometry_key=(ring,holes,float(support_padding))
+            shape,boundary=_cached_pinned_island(
+                ring,holes,float(support_padding))
+        except (TypeError, ValueError, IndexError):
             continue
         if shape.is_empty or not shape.is_valid or shape.area <= 0.:
             continue
         result.append(dict(source_ids=source_ids, shape=shape,
-            support_padding=float(support_padding)))
+            boundary=boundary,geometry_key=geometry_key,
+            support_padding=float(support_padding),
+            track_support_band_m=float(track_support_band),
+            minimum_sparse_span_m=float(minimum_sparse_span)))
     return tuple(result)
 
 
-def _mapped_current_raw(proof, source, scene_points):
+def _mapped_current_raw(proof, source, scene_points, *, scene_keys=None):
     """Return exact current mapped pieces; never infer or replay old raw."""
     if (not isinstance(proof, dict) or
             proof.get('basis') != MAPPED_INFRASTRUCTURE_BASIS or
@@ -447,9 +555,10 @@ def _mapped_current_raw(proof, source, scene_points):
         try:return tuple(sorted((float(point[0]), float(point[1]))
                                 for point in piece))
         except (TypeError, ValueError, IndexError):return None
-    scene_keys = {
-        key(scene_points[offset:offset + 8])
-        for offset in range(0, len(scene_points), 8)}
+    if scene_keys is None:
+        scene_keys = {
+            key(scene_points[offset:offset + 8])
+            for offset in range(0, len(scene_points), 8)}
     result = []
     for piece in proof.get('mapped_current_raw_footprints', ()):
         if (not isinstance(piece, (list, tuple)) or len(piece) != 8 or
@@ -466,17 +575,215 @@ def _mapped_current_raw(proof, source, scene_points):
     return tuple(result)
 
 
+def historical_unknowns_resolved_by_current_islands(
+        records, proof, source, scene_points, padding):
+    """Prove that every retained UNKNOWN can use this frame's island proof.
+
+    The planner uses this only to decide whether the much broader pinned-line
+    scan is still necessary.  It reuses the exact proof decoders and the same
+    ``_mapped_unknown_raw_shape`` predicate that SceneMemory immediately runs
+    on the returned snapshot.  A missing/invalid proof, an unmatched record,
+    or a line-only record therefore remains fail-closed and requests the
+    original scan.  Current raw collision geometry is never removed here.
+    """
+    records = tuple(records)
+    if not records:
+        return False
+    islands = _mapped_infrastructure_islands(
+        proof, source, require_excluded=False)
+    current_raw = _mapped_current_raw(
+        proof, source, scene_points)
+    if not islands or not current_raw:
+        return False
+    return all(_mapped_unknown_raw_shape(
+        record, (), islands, padding, current_raw) is not None
+        for record in records)
+
+
 def _mapped_static_history_shape(shape, islands):
     if shape is None or shape.is_empty or not shape.is_valid:
         return False
     return any(
-        region['shape'].buffer(region['support_padding'] + 1e-9).covers(shape)
-        and shape.distance(region['shape'].boundary) <=
+        _pinned_island_support(region).covers(shape)
+        and shape.distance(region['boundary']) <=
             region['support_padding'] + 1e-9
-        for region in islands)
+        for region in _pinned_island_candidates(shape,islands))
 
 
-def _mapped_unknown_raw_shape(record, runs, islands, padding):
+def _mapped_static_history_indices(tracks, islands):
+    """Return exact mapped-history matches with one query per active island.
+
+    The previous implementation queried the immutable island index once for
+    every retained static track.  Reversing only that broad phase is exact:
+    if an island support covers a track, their envelopes necessarily
+    intersect.  Track order, island proof order and the final covers/distance
+    predicates remain unchanged.
+    """
+    if not tracks or not islands:return set()
+    shapes=[];track_indices=[];by_identity={}
+    for index,record in enumerate(tracks):
+        shape=record.get('shape') if isinstance(record,dict) else None
+        if shape is None or shape.is_empty or not shape.is_valid:continue
+        position=len(shapes);shapes.append(shape);track_indices.append(index)
+        by_identity.setdefault(id(shape),[]).append(index)
+    if not shapes:return set()
+    tree=STRtree(shapes);candidates=[[] for _ in tracks]
+    for region in islands:
+        support=_pinned_island_support(region)
+        for candidate in tree.query(support):
+            if hasattr(candidate,'geom_type'):
+                indices=by_identity.get(id(candidate),())
+            else:
+                position=int(candidate)
+                indices=(track_indices[position],) if 0<=position<len(track_indices) else ()
+            for index in indices:candidates[index].append((region,support))
+    matched=set()
+    for index,record in enumerate(tracks):
+        shape=record.get('shape') if isinstance(record,dict) else None
+        if shape is None:continue
+        for region,support in candidates[index]:
+            if (support.covers(shape) and
+                    shape.distance(region['boundary']) <=
+                    region['support_padding'] + 1e-9):
+                matched.add(index);break
+    return matched
+
+
+def _longest_rectangle_edge(shape):
+    if shape is None or shape.is_empty:
+        return 0.
+    rectangle = shape.minimum_rotated_rectangle
+    if rectangle.is_empty or rectangle.geom_type != 'Polygon':
+        return 0.
+    points = tuple(rectangle.exterior.coords)
+    return max((math.dist(first, second)
+                for first, second in zip(points, points[1:])), default=0.)
+
+
+def _fresh_closed_island_cap_fragment(shapes, region,
+                                      current_island_shapes):
+    """Bind one compact cap return only with a fresh closed-island proof.
+
+    A single tracker footprint can be the joined return from a surveyed
+    island cap.  It cannot use the historical/recent bridge, which correctly
+    requires multiple stored views.  This narrower path instead requires two
+    independent boundary-supported pieces in the *current* source, an exact
+    intersection with the immutable closed island, and the existing cap-only
+    longitudinal envelope.  A side excess or detached object remains on the
+    conservative projection path.
+    """
+    if not shapes or len(current_island_shapes) < 2:
+        return False
+    combined=unary_union(shapes)
+    compact_limit=region['minimum_sparse_span_m']/6.
+    if (_longest_rectangle_edge(combined)>compact_limit+1e-9 or
+            not all(shape.intersects(region['shape']) for shape in shapes)):
+        return False
+    tolerance=region['support_padding']
+    track_support_band=region.get('track_support_band_m')
+    if (not isinstance(track_support_band,(int,float)) or
+            isinstance(track_support_band,bool) or
+            not math.isfinite(track_support_band) or
+            not tolerance<=track_support_band<=1.):
+        return False
+    ring,holes,_=region['geometry_key']
+    track_support=_cached_pinned_island_support(
+        ring,holes,float(track_support_band))
+    rectangle=region['shape'].minimum_rotated_rectangle
+    coordinates=(list(rectangle.exterior.coords)[:4]
+        if rectangle.geom_type=='Polygon' else [])
+    edges=[]
+    for first,second in zip(coordinates,coordinates[1:]+coordinates[:1]):
+        dx=second[0]-first[0];dy=second[1]-first[1]
+        edges.append((math.hypot(dx,dy),dx,dy))
+    if len(edges)!=4:return False
+    length,dx,dy=max(edges,key=lambda row:row[0])
+    width=min(row[0] for row in edges)
+    if not (length>0. and width>0. and length>=3.*width):return False
+    ux,uy=dx/length,dy/length;vx,vy=-uy,ux
+    island_coordinates=list(region['shape'].exterior.coords)[:-1]
+    island_long=[ux*x+uy*y for x,y in island_coordinates]
+    island_side=[vx*x+vy*y for x,y in island_coordinates]
+    long_low,long_high=min(island_long),max(island_long)
+    side_low,side_high=min(island_side),max(island_side)
+    cap_extension=track_support_band+tolerance
+    low_tail=False;high_tail=False
+    for shape in shapes:
+        if not track_support.covers(shape.centroid):return False
+        points=list(shape.exterior.coords)[:-1]
+        along=[ux*x+uy*y for x,y in points]
+        across=[vx*x+vy*y for x,y in points]
+        if (min(across)<side_low-tolerance-1e-9 or
+                max(across)>side_high+tolerance+1e-9 or
+                min(along)<long_low-cap_extension-1e-9 or
+                max(along)>long_high+cap_extension+1e-9):
+            return False
+        low_tail=low_tail or min(along)<long_low-tolerance
+        high_tail=high_tail or max(along)>long_high+tolerance
+    return bool(low_tail!=high_tail)
+
+
+def _mapped_static_history_residuals(tracks, islands, current_raw,
+                                     fully_retired):
+    """Split stale map-wide island accumulation from unrelated residuals.
+
+    A confirmed static union may have inherited its confirmation from a long
+    permanent C3 island and then accumulated one-frame pieces outside the
+    strict island support.  Whole-shape ``covers`` cannot retire that record.
+    With two exact current raw island pieces and at least two vehicle lengths
+    of confirmed history inside the strict support, remove only the mapped
+    part.  The filter's pinned sparse span is exactly three vehicle lengths,
+    so two thirds retains that physical scale without another free constant.
+    The outside residual loses the island-derived confirmation and must be
+    re-observed; it remains collision occupancy meanwhile.
+    """
+    if not tracks or not islands or not current_raw:
+        return {}
+    current_shapes = []
+    for piece in current_raw:
+        try:
+            shape = Polygon([(float(point[0]), float(point[1]))
+                             for point in piece])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not shape.is_empty and shape.is_valid and shape.area > 0.:
+            current_shapes.append(shape)
+    if not current_shapes:
+        return {}
+    active = []
+    for region in islands:
+        support = _pinned_island_support(region)
+        count = sum(support.covers(shape) and
+            shape.distance(region['boundary']) <=
+                region['support_padding'] + 1e-9
+            for shape in current_shapes)
+        if count >= 2:
+            active.append((region, support))
+    residuals = {}
+    for index, record in enumerate(tracks):
+        if index in fully_retired or not isinstance(record, dict):
+            continue
+        if record.get('confirmed') is not True:
+            continue
+        shape = record.get('shape')
+        if shape is None or shape.is_empty or not shape.is_valid:
+            continue
+        for region, support in active:
+            core = shape.intersection(support)
+            contamination_span=(2./3.)*region['minimum_sparse_span_m']
+            if (core.is_empty or core.area <= 1e-8 or
+                    _longest_rectangle_edge(core) + 1e-9 <
+                        contamination_span):
+                continue
+            residual = shape.difference(support)
+            residuals[index] = (None if residual.is_empty or
+                not residual.is_valid or residual.area <= 1e-8 else residual)
+            break
+    return residuals
+
+
+def _mapped_unknown_raw_shape(record, runs, islands, padding,
+                              current_raw=(), current_proved_islands=()):
     """Replace only an unproved C3 projection with its stored raw returns."""
     if (not isinstance(record, dict) or record.get('motion') != 'UNKNOWN' or
             record.get('ever_velocity_valid') is not False or
@@ -510,14 +817,79 @@ def _mapped_unknown_raw_shape(record, runs, islands, padding):
     if not shapes:
         return None
     combined = unary_union(shapes)
-    for region in islands:
-        island = region['shape']
+    current_proved_keys={region.get('geometry_key')
+        for region in current_proved_islands if isinstance(region,dict)}
+    for region in _pinned_island_candidates(combined,islands):
         tolerance = region['support_padding']
-        support = island.buffer(tolerance + 1e-9)
-        if (support.covers(combined.centroid) and
-                all(support.covers(shape) and
-                    shape.distance(island.boundary) <= tolerance + 1e-9
-                    for shape in shapes)):
+        support = _pinned_island_support(region)
+        boundary = region['boundary']
+        current_island_shapes = []
+        for piece in current_raw:
+            if not isinstance(piece, (list, tuple)) or len(piece) != 8:
+                return None
+            try:
+                values = [(float(point[0]), float(point[1]))
+                          for point in piece]
+            except (TypeError, ValueError, IndexError):
+                return None
+            if not all(math.isfinite(value)
+                       for point in values for value in point):
+                return None
+            shape = Polygon(values)
+            if shape.is_empty or not shape.is_valid or shape.area <= 0.:
+                return None
+            if (support.covers(shape) and
+                    shape.distance(boundary) <= tolerance + 1e-9):
+                current_island_shapes.append(shape)
+        # A current, exact pinned-island proof is mandatory.  Two current raw
+        # pieces establish it for a new missed UNKNOWN.  One current piece may
+        # only continue a record that was already reduced to its raw support.
+        continued_island = bool(
+            record.get('mapped_physical_infrastructure_raw_only') is True and
+            _mapped_anchor_covers(record, combined))
+        # A compact multi-return wholly inside the exact closed exclusion can
+        # be an interior face of that same C3 structure.  Do not infer this
+        # from the map or a cached proof alone: require two current raw pieces
+        # on the immutable boundary in this exact source.  The stored raw must
+        # also stay inside the exclusion (not merely its registration buffer)
+        # and below the existing compact-fragment bound.  This replaces only
+        # the tracker's synthetic passenger projection; both stored and
+        # current raw collision geometry remain present.
+        current_closed_island_proof = len(current_island_shapes) >= 2
+        compact_interior = bool(
+            len(shapes) >= 2 and
+            region['shape'].covers(combined) and
+            _longest_rectangle_edge(combined) <=
+                region['minimum_sparse_span_m'] / 6. + 1e-9)
+        # A missed UNKNOWN can carry two exact recent views of an island's
+        # interior while the current coherent scene sees one opposing-boundary
+        # return.  ``current_proved_islands`` contains only islands owned by a
+        # currently excluded track, not a map-only or one-side raw match, and
+        # ``current_island_shapes`` binds that proof to this exact immutable
+        # island.  In that narrow case the recent pair need not itself touch
+        # the boundary.  One-sided current raw, a cached map alone, one recent
+        # piece, a vehicle-length body, or anything outside the unchanged
+        # quarter-metre support remains fail-closed.
+        current_proved_multiview = bool(
+            record.get('recent_missed_pinned_island_raw') is True and
+            region.get('geometry_key') in current_proved_keys and
+            len(shapes) >= 2 and current_island_shapes and
+            all(support.covers(shape) for shape in shapes) and
+            _longest_rectangle_edge(combined) <=
+                region['minimum_sparse_span_m'] / 6. + 1e-9)
+        boundary_supported = all(
+            support.covers(shape) and
+            shape.distance(boundary) <= tolerance + 1e-9
+            for shape in shapes)
+        compact_cap_fragment = _fresh_closed_island_cap_fragment(
+            shapes,region,current_island_shapes)
+        if ((len(current_island_shapes) >= 2 or continued_island or
+                current_proved_multiview)
+                and current_island_shapes and
+                support.covers(combined.centroid) and
+                (boundary_supported or
+                 (current_closed_island_proof and compact_interior) or
+                 compact_cap_fragment or current_proved_multiview)):
             return unary_union([
                 Polygon(inflate(piece, padding)) for piece in pieces])
     for run in runs:
@@ -539,9 +911,311 @@ def _mapped_unknown_raw_shape(record, runs, islands, padding):
                 Polygon(inflate(piece, padding)) for piece in pieces])
     return None
 
+
+def _recent_missed_pinned_island_raw_shape(record, islands, padding):
+    """Replay only a short exact raw proof on a previously proved island.
+
+    This closes a planner-frame gap without turning tracker identity into map
+    evidence.  The island was already proved from a coherent current source,
+    is SHA-pinned and has no driving centerline.  The missed row must contain
+    multiple compact raw pieces still lying on that same immutable boundary.
+    """
+    if (not isinstance(record,dict) or
+            record.get('recent_missed_pinned_island_raw') is not True):
+        return None
+    last=record.get('last_observed_track')
+    pieces=last.get('source_footprints_raw') if isinstance(last,dict) else None
+    if not isinstance(pieces,(list,tuple)) or len(pieces)<2:
+        return None
+    shapes=[]
+    for piece in pieces:
+        if not isinstance(piece,(list,tuple)) or len(piece)!=8:return None
+        try:values=[(float(point[0]),float(point[1])) for point in piece]
+        except (TypeError,ValueError,IndexError):return None
+        if not all(math.isfinite(value) for point in values for value in point):
+            return None
+        shape=Polygon(values)
+        if shape.is_empty or not shape.is_valid or shape.area<=0.:return None
+        shapes.append(shape)
+    combined=unary_union(shapes)
+    for region in _pinned_island_candidates(combined,islands):
+        support=_pinned_island_support(region)
+        tolerance=region['support_padding']
+        # A compact fragment may be a permanent island return.  A full
+        # vehicle-length side cannot use this bridge even if one face happens
+        # to align with the boundary.  The limit is derived from the existing
+        # three-body sparse-span contract, not a new vehicle constant.
+        compact_limit=region['minimum_sparse_span_m']/6.
+        # At least one exact piece must still touch the surveyed boundary.
+        # Other compact pieces may be returns from the interior face of the
+        # same closed protection structure, but every one remains bounded by
+        # its immutable support.  Zero-boundary interior objects stay on the
+        # conservative passenger-projection path.
+        boundary_supported=sum(
+            shape.distance(region['boundary'])<=tolerance+1e-9
+            for shape in shapes)
+        strict_support=all(support.covers(shape) for shape in shapes)
+        # At a surveyed closed-island cap, a time-aligned paired return can
+        # straddle the cap endpoint by more than the quarter-metre absolute
+        # registration band while remaining inside the unchanged 2x tracking
+        # support band.  This is not a global tolerance increase: the island
+        # must already have an independent coherent-source proof, at least two
+        # exact recent pieces must each touch its immutable boundary, their
+        # combined centroid stays in the strict support, and the existing
+        # compact-fragment bound still rejects a vehicle-length side.  Current
+        # and stored raw collision geometry remain present byte-for-byte.
+        track_support_band=region.get('track_support_band_m')
+        bounded_cap_tail=False
+        if (not strict_support and len(shapes)>=2 and
+                boundary_supported>=2 and
+                isinstance(track_support_band,(int,float)) and
+                not isinstance(track_support_band,bool) and
+                math.isfinite(track_support_band) and
+                tolerance<=track_support_band<=1.):
+            ring,holes,_=region['geometry_key']
+            track_support=_cached_pinned_island_support(
+                ring,holes,float(track_support_band))
+            bounded_cap_tail=(
+                all(support.covers(shape.centroid) for shape in shapes) and
+                all(track_support.covers(shape) for shape in shapes))
+            if not bounded_cap_tail:
+                # Time-aligned cap returns can include a short tail beyond
+                # the isotropic track band while still crossing the surveyed
+                # cap.  Admit only that longitudinal case: the pinned island
+                # must be strongly elongated, every centroid remains inside
+                # the unchanged track support, lateral extent stays inside
+                # the strict registration band, and longitudinal extent is
+                # bounded by the existing track + registration bands.  A
+                # side return, compact square island or detached object
+                # cannot use this cap-only envelope.
+                rectangle=region['shape'].minimum_rotated_rectangle
+                coordinates=(list(rectangle.exterior.coords)[:4]
+                    if rectangle.geom_type=='Polygon' else [])
+                edges=[]
+                for first,second in zip(
+                        coordinates,coordinates[1:]+coordinates[:1]):
+                    dx=second[0]-first[0];dy=second[1]-first[1]
+                    edges.append((math.hypot(dx,dy),dx,dy))
+                if len(edges)==4:
+                    length,dx,dy=max(edges,key=lambda row:row[0])
+                    width=min(row[0] for row in edges)
+                    if length>0. and width>0. and length>=3.*width:
+                        ux,uy=dx/length,dy/length
+                        vx,vy=-uy,ux
+                        island_coordinates=list(
+                            region['shape'].exterior.coords)[:-1]
+                        island_long=[ux*x+uy*y
+                            for x,y in island_coordinates]
+                        island_side=[vx*x+vy*y
+                            for x,y in island_coordinates]
+                        long_low,long_high=min(island_long),max(island_long)
+                        side_low,side_high=min(island_side),max(island_side)
+                        cap_extension=track_support_band+tolerance
+                        low_tail=False;high_tail=False;cap_bounded=True
+                        for shape in shapes:
+                            if not track_support.covers(shape.centroid):
+                                cap_bounded=False;break
+                            points=list(shape.exterior.coords)[:-1]
+                            along=[ux*x+uy*y for x,y in points]
+                            across=[vx*x+vy*y for x,y in points]
+                            if (min(across)<side_low-tolerance-1e-9 or
+                                    max(across)>side_high+tolerance+1e-9 or
+                                    min(along)<long_low-cap_extension-1e-9 or
+                                    max(along)>long_high+cap_extension+1e-9):
+                                cap_bounded=False;break
+                            low_tail=low_tail or min(along)<long_low-tolerance
+                            high_tail=high_tail or max(along)>long_high+tolerance
+                        bounded_cap_tail=bool(cap_bounded and
+                            low_tail!=high_tail)
+        if (_longest_rectangle_edge(combined)<=compact_limit+1e-9 and
+                support.covers(combined.centroid) and
+                boundary_supported>=1 and
+                (strict_support or bounded_cap_tail)):
+            result=unary_union([Polygon(inflate(piece,padding))
+                                for piece in pieces])
+            return result if not result.is_empty and result.is_valid else None
+    return None
+
+
+def _mapped_anchor_covers(record, shape):
+    anchor = (record.get('mapped_physical_infrastructure_anchor_shape')
+        if isinstance(record, dict) else None)
+    if (anchor is None or anchor.is_empty or not anchor.is_valid or
+            shape is None or shape.is_empty or not shape.is_valid):
+        return False
+    tolerance = .25 + 1e-9
+    return bool(anchor.buffer(tolerance).covers(shape) and
+        anchor.intersects(shape))
+
+
+def _exact_track_raw_shape(track, padding):
+    pieces = track.get('source_footprints_raw') if isinstance(track, dict) \
+        else None
+    if not pieces:
+        return None
+    shapes = []
+    for piece in pieces:
+        if not isinstance(piece, (list, tuple)) or len(piece) != 8:
+            return None
+        try:
+            values = [(float(point[0]), float(point[1])) for point in piece]
+        except (TypeError, ValueError, IndexError):
+            return None
+        if not all(math.isfinite(value) for point in values for value in point):
+            return None
+        raw = Polygon(values)
+        if raw.is_empty or not raw.is_valid or raw.area <= 0.:
+            return None
+        shapes.append(Polygon(inflate(piece, padding)))
+    result = unary_union(shapes)
+    return result if not result.is_empty and result.is_valid else None
+
+
+def _continues_mapped_unknown_raw(track, previous, shape, source,
+                                  current_piece_keys):
+    """Carry a pinned verdict across one exact, stationary re-observation.
+
+    A fresh tracker row normally replaces the SceneMemory record.  Without
+    this continuity check it also discarded a prior map verdict, so the next
+    missed row expanded the same sub-metre C3 return by its covariance.  The
+    carry is deliberately narrower than tracker association: same identity is
+    supplied by the caller key, source time must be measured (not predicted),
+    the gap stays inside the configured 1.2 s missed lifetime, and the exact
+    raw support must remain inside the immutable last independently pinned
+    anchor.  This path never advances that anchor.
+    """
+    if (not isinstance(track, dict) or not isinstance(previous, dict) or
+            previous.get('mapped_physical_infrastructure_raw_only') is not True or
+            previous.get('motion') != 'UNKNOWN' or
+            previous.get('ever_velocity_valid') is not False or
+            previous.get('ever_classified_actor') is not False or
+            track.get('motion') != 'UNKNOWN' or
+            track.get('missed') is not False or
+            track.get('usable') is not False or
+            track.get('velocity_valid') is not False):
+        return False
+    observed = track.get('observed_ns')
+    state_source = track.get('state_source_ns')
+    previous_observed = previous.get('observed_ns')
+    if (type(source) is not int or type(observed) is not int or observed <= 0 or
+            state_source != observed or observed != source or
+            type(previous_observed) is not int or
+            not 0 <= observed - previous_observed <= 1_200_000_000):
+        return False
+    pieces=track.get('source_footprints_raw') or ()
+    try:
+        piece_keys={tuple(sorted((float(point[0]),float(point[1]))
+            for point in piece)) for piece in pieces if len(piece)==8}
+    except (TypeError,ValueError,IndexError):
+        return False
+    if (not pieces or len(piece_keys)!=len(pieces) or
+            not piece_keys.issubset(current_piece_keys)):
+        return False
+    return _mapped_anchor_covers(previous, shape)
+
+
+def _anchored_missed_unknown_raw_shape(track, previous, padding, source):
+    """Retain an immutable pinned shape only inside the tracker missed TTL.
+
+    The planner can legitimately skip the intervening measured tracker row.
+    In that case ``track.observed_ns`` advances while the SceneMemory record
+    still names the older observation.  The identity alone is insufficient,
+    so accept that bridge only when the current track's exact last measured
+    raw support remains inside the immutable independently pinned anchor.
+    Neither the bridge nor a later missed row may advance that anchor.
+    """
+    if (not isinstance(track, dict) or not isinstance(previous, dict) or
+            previous.get('mapped_physical_infrastructure_raw_only') is not True or
+            previous.get('motion') != 'UNKNOWN' or
+            previous.get('ever_velocity_valid') is not False or
+            previous.get('ever_classified_actor') is not False or
+            track.get('motion') != 'UNKNOWN' or
+            track.get('missed') is not True or
+            track.get('usable') is not False or
+            track.get('velocity_valid') is not False):
+        return None
+    observed = track.get('observed_ns')
+    state_source = track.get('state_source_ns')
+    previous_observed = previous.get('observed_ns')
+    age = track.get('age_s')
+    if (type(source) is not int or type(observed) is not int or
+            type(state_source) is not int or state_source != source or
+            type(previous_observed) is not int or
+            not 0 <= observed - previous_observed <= 1_200_000_000 or
+            isinstance(age, bool) or not isinstance(age, (int, float)) or
+            not math.isfinite(age) or not 0. <= age <= 1.2 or
+            not 0 <= source - observed <= 1_200_000_000):
+        return None
+    last = previous.get('last_observed_track')
+    if (not isinstance(last, dict) or last.get('motion') != 'UNKNOWN' or
+            last.get('velocity_valid') is True):
+        return None
+    raw = _exact_track_raw_shape(track, padding)
+    if not _mapped_anchor_covers(previous, raw):
+        return None
+    anchor = previous.get('mapped_physical_infrastructure_anchor_shape')
+    shape = unary_union((anchor, raw))
+    return shape if not shape.is_empty and shape.is_valid else None
+
+
+def _mapped_missed_unknown_raw_shape(track, previous, runs, islands,
+                                     current_proved_islands, proved_islands,
+                                     padding, current_raw, source):
+    """Keep measured raw support for one fail-closed missed C3 track.
+
+    ``runs`` and ``islands`` are both fresh proofs from the current complete
+    scene.  Omitting runs here allowed an UNKNOWN roadside face that was
+    proved against a pinned C3 line while measured to expand through its
+    unbounded tracker covariance as soon as it became missed.
+    """
+    if (not isinstance(track, dict) or track.get('motion') != 'UNKNOWN' or
+            track.get('missed') is not True or
+            track.get('usable') is not False or
+            track.get('road_motion_conditioned') is not False or
+            track.get('velocity_valid') is not False):
+        return None
+    observed=track.get('observed_ns');state_source=track.get('state_source_ns')
+    age=track.get('age_s')
+    if (type(source) is not int or type(observed) is not int or
+            type(state_source) is not int or state_source != source or
+            isinstance(age,bool) or not isinstance(age,(int,float)) or
+            not math.isfinite(age) or not 0. <= age <= 1.2 or
+            not 0 <= source-observed <= 1_200_000_000):
+        return None
+    if previous:
+        if (not isinstance(previous, dict) or
+                previous.get('motion') != 'UNKNOWN' or
+                previous.get('ever_velocity_valid') is not False or
+                previous.get('ever_classified_actor') is not False):
+            return None
+        first = previous.get('first_observed_track')
+    else:
+        first = track
+    # A missed tracker row carries the exact raw footprints of its most recent
+    # measured observation.  Use that row rather than a SceneMemory record
+    # that can legitimately lag by one planner transaction.  For a pinned,
+    # centerline-free closed C3 island, two such recent raw pieces plus at
+    # least one current exact island return are the same geometric proof the
+    # fresh-row classifier applies; the current raw collision solid remains.
+    last = track
+    if not isinstance(first, dict) or not isinstance(last, dict):
+        return None
+    record = dict(motion='UNKNOWN', first_observed_track=first,
+        last_observed_track=last, ever_velocity_valid=False,
+        ever_classified_actor=False,
+        recent_missed_pinned_island_raw=bool(
+            age <= 1.2 and source-observed <= 1_200_000_000))
+    recent=_recent_missed_pinned_island_raw_shape(
+        record,proved_islands,padding)
+    if recent is not None:return recent
+    return _mapped_unknown_raw_shape(
+        record, runs, islands, padding, current_raw,
+        current_proved_islands)
+
 class SceneMemory:
-    def __init__(self,provider,*,cached_observation_properties=False):
-        self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={};self._coalesced_missed_aliases={};self._unknown_alias_edges={}
+    def __init__(self,provider,*,cached_observation_properties=False,
+            static_history_filter=None):
+        self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={};self.timing_ms={};self._coalesced_missed_aliases={};self._unknown_alias_edges={};self._proved_pinned_islands={};self._collision_parts={};self.static_history_filter=static_history_filter;self._static_history_filter_debug={}
         if cached_observation_properties:
             from .observation_properties import CachedObservationProperties
             self.static=CachedObservationProperties()
@@ -550,37 +1224,99 @@ class SceneMemory:
     @property
     def cells(self):return self.static.cells+list(self.vehicles.values())
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
+        timing={};started=time.perf_counter();mark=started
         value=self.provider();scene=value.get('observation_scene',{});source=scene.get('source_ns')
+        timing['provider']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         infrastructure=value.get('mapped_physical_infrastructure_nontraffic',{})
         scene_points=scene.get('points',[]) if isinstance(scene,dict) else []
+        def key(piece):
+            return tuple(sorted((float(p[0]),float(p[1])) for p in piece))
+        scene_rows=[]
+        if isinstance(scene_points,list) and len(scene_points)%8==0:
+            for offset in range(0,len(scene_points),8):
+                piece=scene_points[offset:offset+8]
+                scene_rows.append((piece,key(piece)))
+        scene_keys={piece_key for _,piece_key in scene_rows}
         infrastructure_runs=_mapped_infrastructure_runs(
             infrastructure,source)
         infrastructure_islands=_mapped_infrastructure_islands(
             infrastructure,source)
         static_islands=_mapped_infrastructure_islands(
             infrastructure,source,require_excluded=False)
+        # A coherent current raw proof may be reused only as immutable map
+        # geometry for the short recent-missed bridge above.  Static-history
+        # retirement continues to use ``static_islands`` from this source and
+        # never consumes this cache.
+        for region in static_islands:
+            self._proved_pinned_islands.setdefault(
+                region['geometry_key'],region)
+        proved_pinned_islands=tuple(self._proved_pinned_islands.values())
         mapped_current=_mapped_current_raw(
-            infrastructure,source,scene_points)
-        def key(piece):
-            return tuple(sorted((float(p[0]),float(p[1])) for p in piece))
+            infrastructure,source,scene_points,scene_keys=scene_keys)
         mapped_keys={key(piece) for piece in mapped_current}
+        timing['mapped_decode']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        static_started=mark
         retired_static_history=0
+        pruned_static_history=0
         if mapped_keys and static_islands:
+            retired_indices=_mapped_static_history_indices(
+                self.static.tracks,static_islands)
+            residuals=_mapped_static_history_residuals(
+                self.static.tracks,static_islands,mapped_current,
+                retired_indices)
             retained=[]
-            for record in self.static.tracks:
-                if _mapped_static_history_shape(
-                        record.get('shape'),static_islands):
+            for track_index,record in enumerate(self.static.tracks):
+                if track_index in retired_indices:
                     retired_static_history+=1
-                else:retained.append(record)
+                    continue
+                if track_index in residuals:
+                    residual=residuals[track_index]
+                    if residual is None:
+                        retired_static_history+=1
+                        continue
+                    # Confirmation belonged to the long, immutable island
+                    # core.  Keep the outside residual as immediate
+                    # occupancy, but require it to earn confirmation again.
+                    updated=dict(record,shape=residual,confirmed=False,
+                        count=1,seen_sequence=self.static.sequence,
+                        clear_frames=0)
+                    retained.append(updated)
+                    pruned_static_history+=1
+                    continue
+                retained.append(record)
             self.static.tracks=retained
+        timing['static_retirement']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        static_covered_keys=set()
         if source is not None and source==value.get('source_stamp_ns'):
             owned={key(piece) for t in value.get('tracks',[]) if t['observed_ns']==source for piece in t.get('source_footprints_raw',[])}
-            points=scene_points;unowned=[]
-            for i in range(0,len(points),8):
-                piece=points[i:i+8]
-                if (len(piece)==8 and key(piece) not in owned and
-                        key(piece) not in mapped_keys):unowned.append(piece)
+            unowned=[]
+            for piece,piece_key in scene_rows:
+                if (len(piece)==8 and piece_key not in owned and
+                        piece_key not in mapped_keys):unowned.append(piece)
+            unfiltered_count=len(unowned)
+            if self.static_history_filter is not None:
+                unowned=self.static_history_filter.select(unowned,padding)
+            self._static_history_filter_debug=dict(
+                basis=(self.static_history_filter.BASIS
+                    if self.static_history_filter is not None else
+                    'UNFILTERED_FAIL_CLOSED'),
+                current_unowned_raw=unfiltered_count,
+                admitted_to_static_history=len(unowned),
+                current_raw_collision_preserved=True,
+                tracked_vehicle_history_unchanged=True)
+            timing['static_partition']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
             self.static.update(unowned,index,ego,rear,padding,pose=pose,stamp=source,now=now)
+            # ``NormalObservationMemory.update`` either unions every current
+            # unowned solid into a matched track or appends that same solid as
+            # a new track.  This is an exact same-transaction covers proof;
+            # retain it by source key so the final collision index need not
+            # rediscover the relationship with one STRtree query per solid.
+            static_covered_keys={key(piece) for piece in unowned}
+        timing['static_update']=(time.perf_counter()-mark)*1000.
+        timing['static_memory']=(time.perf_counter()-static_started)*1000.;mark=time.perf_counter()
+        static_timing=getattr(self.static,'timing_ms',None)
+        if isinstance(static_timing,dict):
+            timing['static_memory_detail']=dict(static_timing)
         session=value.get('tracker_session_id');tracks=value.get('tracks',[])
         # A planner-side classifier may prove that transient UNKNOWN IDs are
         # parts of one pinned C3 physical structure.  Current polygons remain
@@ -591,10 +1327,17 @@ class SceneMemory:
         for name,record in self.vehicles.items():
             if name[0]!=session:continue
             raw_shape=_mapped_unknown_raw_shape(
-                record,infrastructure_runs,infrastructure_islands,padding)
+                record,infrastructure_runs,static_islands,padding,
+                mapped_current)
             if raw_shape is None:continue
             record['shape']=raw_shape
             record['mapped_physical_infrastructure_raw_only']=True
+            # This branch succeeded against a fresh current-source pinned
+            # line/island proof.  Only such an independent proof may advance
+            # the immutable continuity anchor.
+            record['mapped_physical_infrastructure_anchor_shape']=raw_shape
+            record['mapped_physical_infrastructure_anchor_observed_ns']=\
+                record.get('observed_ns')
             retired_infrastructure.append(name[1])
         if type(source) is int:
             self._coalesced_missed_aliases={name:record for name,record in
@@ -659,6 +1402,7 @@ class SceneMemory:
         chain_alias_keys=set(chain_alias_owners)
         coalesced_now=(handoff_keys|birth_alias_keys|chain_alias_keys|
             {(session,identifier) for identifier in split_ids})
+        timing['identity_association']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         if type(source) is int:
             for name in coalesced_now:
                 identifier=name[1]
@@ -695,22 +1439,53 @@ class SceneMemory:
                 # A fresh non-missed observation must be proved again.  This
                 # prevents a later tracker-ID reuse from inheriting an alias.
                 self._coalesced_missed_aliases.pop(name,None)
+            previous=self.vehicles.get(name,{})
+            mapped_missed_shape=None
+            anchored_missed_shape=None
+            fresh_mapped_proof=False
+            continued_mapped_raw=False
             if track['missed']:
-                shape=Polygon(projected_piece(track,0.,max(0.,now-track['state_source_ns']/1e9),1.5))
-            else:shape=unary_union([Polygon(inflate(p,padding)) for p in track['source_footprints_raw']])
-            for previous,record in list(self.vehicles.items()):
-                if previous[0]!=session and record['shape'].intersects(shape) and record['shape'].centroid.distance(shape.centroid)<.75:
+                anchored_missed_shape=_anchored_missed_unknown_raw_shape(
+                    track,previous,padding,source)
+                if anchored_missed_shape is not None:
+                    mapped_missed_shape=anchored_missed_shape
+                else:
+                    mapped_missed_shape=_mapped_missed_unknown_raw_shape(
+                        track,previous,infrastructure_runs,static_islands,
+                        infrastructure_islands,proved_pinned_islands,padding,
+                        mapped_current,source)
+                    fresh_mapped_proof=mapped_missed_shape is not None
+                shape=(mapped_missed_shape if mapped_missed_shape is not None
+                    else Polygon(projected_piece(track,0.,max(
+                        0.,now-track['state_source_ns']/1e9),1.5)))
+                if (mapped_missed_shape is not None and
+                        track['id'] not in retired_infrastructure):
+                    retired_infrastructure.append(track['id'])
+            else:
+                shape=unary_union([Polygon(inflate(p,padding))
+                    for p in track['source_footprints_raw']])
+                continued_mapped_raw=_continues_mapped_unknown_raw(
+                    track,previous,shape,source,scene_keys)
+                if continued_mapped_raw:
+                    # Keep both the immutable proved support and the current
+                    # exact raw collision return.  Neither is free space.
+                    shape=unary_union((previous[
+                        'mapped_physical_infrastructure_anchor_shape'],shape))
+            for previous_name,record in list(self.vehicles.items()):
+                if previous_name[0]!=session and record['shape'].intersects(shape) and record['shape'].centroid.distance(shape.centroid)<.75:
                     # A reset can rename a continuously observed vehicle.
                     # Positive overlapping source geometry replaces that
                     # vehicle hypothesis; unowned static history is untouched.
-                    del self.vehicles[previous]
-            previous=self.vehicles.get(name,{});last=(previous.get('last_observed_track')
+                    del self.vehicles[previous_name]
+            last=(previous.get('last_observed_track')
                 if track.get('missed') else dict(track))
             if not isinstance(last,dict):last=dict(track)
             first=previous.get('first_observed_track')
-            if not isinstance(first,dict) and not track.get('missed'):
+            if (not isinstance(first,dict) and
+                    (not track.get('missed') or
+                     mapped_missed_shape is not None)):
                 first=dict(track)
-            self.vehicles[name]=dict(shape=shape,observed_ns=track['observed_ns'],
+            updated=dict(shape=shape,observed_ns=track['observed_ns'],
                 motion=track.get('motion','UNKNOWN'),last_observed_track=last,
                 first_observed_track=first,
                 ever_velocity_valid=bool(
@@ -719,18 +1494,156 @@ class SceneMemory:
                 ever_classified_actor=bool(
                     previous.get('ever_classified_actor') is True or
                     track.get('motion') in ('MOVING','STATIC')))
+            if fresh_mapped_proof:
+                updated['mapped_physical_infrastructure_raw_only']=True
+                updated['mapped_physical_infrastructure_anchor_shape']=shape
+                updated['mapped_physical_infrastructure_anchor_observed_ns']=\
+                    track.get('observed_ns')
+            elif anchored_missed_shape is not None or continued_mapped_raw:
+                updated['mapped_physical_infrastructure_raw_only']=True
+                updated['mapped_physical_infrastructure_anchor_shape']=\
+                    previous['mapped_physical_infrastructure_anchor_shape']
+                updated['mapped_physical_infrastructure_anchor_observed_ns']=\
+                    previous.get(
+                        'mapped_physical_infrastructure_anchor_observed_ns')
+            self.vehicles[name]=updated
+        timing['vehicle_geometry']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         for name,record in list(self.vehicles.items()):
             shape=record['shape'];x0,y0,x1,y1=shape.bounds
             corners=((x0,y0),(x0,y1),(x1,y0),(x1,y1))
             if all(math.cos(pose[2])*(x-pose[0])+math.sin(pose[2])*(y-pose[1])<-rear-.5 for x,y in corners) and all(index.project(p)<ego-rear-.5 for p in corners):del self.vehicles[name]
         current_collision=list(observed)
-        current_keys={key(piece) for piece in current_collision}
+        current_rows=[(piece,key(piece)) for piece in current_collision]
+        current_keys={piece_key for _,piece_key in current_rows}
         for piece in mapped_current:
             if key(piece) not in current_keys:
-                current_collision.append(piece);current_keys.add(key(piece))
-        shapes=[t['shape'] for t in self.static.tracks]+[v['shape'] for v in self.vehicles.values()]+[Polygon(inflate(p,padding)) for p in current_collision]
-        shapes=[part for shape in shapes for part in collision_parts(shape)];self.tree=STRtree(shapes);self.geometry=GeometryCollection(shapes)
+                piece_key=key(piece);current_collision.append(piece)
+                current_rows.append((piece,piece_key));current_keys.add(piece_key)
+        static_shapes=[t['shape'] for t in self.static.tracks]
+        vehicle_rows=list(self.vehicles.items())
+        vehicle_shapes=[record['shape'] for _,record in vehicle_rows]
+        current_shapes=[(Polygon(inflate(piece,padding)),piece_key)
+                        for piece,piece_key in current_rows]
+        # A retained GEOS geometry is immutable.  Its exact normalized
+        # collision parts therefore remain byte-for-byte valid until a
+        # matching observation replaces that shape with a new union object.
+        # Dense K-City frames otherwise repeat GeometryCollection/MultiPolygon
+        # normalization for hundreds of unchanged history rows every source.
+        # Keep the geometry object beside the id to make Python id reuse
+        # impossible, and discard entries as soon as the owner shape retires.
+        collision_cache=getattr(self,'_collision_parts',{})
+        def remembered_collision_parts(shape):
+            record=collision_cache.get(id(shape))
+            if record is not None and record[0] is shape:return record[1]
+            parts=tuple(collision_parts(shape))
+            collision_cache[id(shape)]=(shape,parts)
+            return parts
+        static_parts=[]
+        static_metadata=[]
+        for track_index,record in enumerate(self.static.tracks):
+            for part in remembered_collision_parts(record['shape']):
+                static_parts.append(part)
+                static_metadata.append(dict(solid_source='STATIC_HISTORY',
+                    static_track_index=track_index,
+                    confirmed=record.get('confirmed') is True,
+                    count=record.get('count'),
+                    clear_frames=record.get('clear_frames')))
+        vehicle_parts=[]
+        vehicle_metadata=[]
+        for name,record in vehicle_rows:
+            last=record.get('last_observed_track')
+            raw=_exact_track_raw_shape(last,0.) if isinstance(last,dict) else None
+            for part in remembered_collision_parts(record['shape']):
+                vehicle_parts.append(part)
+                vehicle_metadata.append(dict(
+                    solid_source=('MAPPED_VEHICLE_RAW' if record.get(
+                        'mapped_physical_infrastructure_raw_only') is True
+                        else 'VEHICLE_TRACK'),
+                    tracker_session_id=name[0],track_id=name[1],
+                    motion=record.get('motion'),
+                    observed_ns=record.get('observed_ns'),
+                    ever_velocity_valid=record.get('ever_velocity_valid'),
+                    ever_classified_actor=record.get(
+                        'ever_classified_actor'),
+                    missed=(last.get('missed') if isinstance(last,dict)
+                        else None),
+                    last_age_s=(last.get('age_s') if isinstance(last,dict)
+                        else None),
+                    last_state_source_ns=(last.get('state_source_ns')
+                        if isinstance(last,dict) else None),
+                    last_usable=(last.get('usable') if isinstance(last,dict)
+                        else None),
+                    last_velocity_valid=(last.get('velocity_valid')
+                        if isinstance(last,dict) else None),
+                    last_road_motion_conditioned=(last.get(
+                        'road_motion_conditioned')
+                        if isinstance(last,dict) else None),
+                    raw_count=(len(last.get('source_footprints_raw') or ())
+                        if isinstance(last,dict) else 0),
+                    raw_bounds=(tuple(float(value) for value in raw.bounds)
+                        if raw is not None else None),
+                    proved_pinned_island_count=len(proved_pinned_islands)))
+        remembered_parts=static_parts+vehicle_parts
+        remembered_metadata=static_metadata+vehicle_metadata
+        current_parts=[(part,piece_key) for shape,piece_key in current_shapes
+                       for part in collision_parts(shape)]
+        # Current raw geometry remains in ``geometry`` byte-for-byte.  For the
+        # safety query index only, a current part wholly covered by one
+        # remembered static/vehicle solid is an exact union duplicate: it can
+        # neither lower distance nor add an intersection.  Removing only that
+        # duplicate keeps every final predicate exact while shrinking the
+        # high-density STRtree queried hundreds of times per callback.
+        static_tree=getattr(self.static,'tree',None)
+        current_static_ids={id(shape) for shape in static_shapes}
+        vehicle_tree=STRtree(vehicle_shapes) if vehicle_shapes else None
+        indexed_current=[]
+        indexed_current_metadata=[]
+        for part,piece_key in current_parts:
+            covered=piece_key in static_covered_keys
+            if not covered:covered=bool(static_tree is not None and any(
+                id(candidate) in current_static_ids and candidate.covers(part)
+                for candidate in static_tree.query(part)))
+            if (not covered and vehicle_tree is not None):
+                covered=any(candidate.covers(part)
+                    for candidate in vehicle_tree.query(part))
+            if not covered:
+                indexed_current.append(part)
+                indexed_current_metadata.append(dict(
+                    solid_source=('MAPPED_CURRENT_RAW'
+                        if piece_key in mapped_keys else 'CURRENT_RAW')))
+        # Preserve the original exact parts in the query index.  Live opt40
+        # measurement showed that rebuilding their exact unary union every
+        # frame costs more than it saves even after 350 solids.  STRtree over
+        # these parts represents the identical collision set without that
+        # repeated construction.
+        static_index_union=False
+        indexed_static=static_parts
+        indexed_static_metadata=static_metadata
+        indexed_shapes=indexed_static+vehicle_parts+indexed_current
+        indexed_metadata=(indexed_static_metadata+vehicle_metadata+
+            indexed_current_metadata)
+        all_shapes=remembered_parts+[part for part,_ in current_parts]
+        self.tree=STRtree(indexed_shapes);self.geometry=GeometryCollection(all_shapes)
+        retained_shapes=static_shapes+vehicle_shapes
+        self._collision_parts={id(shape):collision_cache[id(shape)]
+            for shape in retained_shapes if id(shape) in collision_cache and
+            collision_cache[id(shape)][0] is shape}
+        # Diagnostics only: preserve the exact STRtree order/geometry while
+        # allowing a fail-closed stop to name the solid class that triggered
+        # it.  No metadata participates in any collision predicate.
+        self.collision_metadata_by_identity={
+            id(shape):metadata for shape,metadata in
+            zip(indexed_shapes,indexed_metadata)}
+        timing['retirement_and_index']=(time.perf_counter()-mark)*1000.
+        timing['static_index_union']=static_index_union
+        timing['static_index_input_solids']=len(static_parts)
+        timing['static_index_solids']=len(indexed_static)
+        timing['collision_solids_all']=len(all_shapes)
+        timing['collision_solids_indexed']=len(indexed_shapes)
+        timing['total']=(time.perf_counter()-started)*1000.
+        self.timing_ms=timing
         self.debug=dict(static=self.static.debug,tracked_vehicle_solids=len(self.vehicles),current_raw_solids=len(observed),source_owned_partition=True,missing_vehicle_is_not_free_space=True,
+            static_history_filter=dict(self._static_history_filter_debug),
             coalesced_same_body_split_ids=sorted(identifier for identifier in split_ids if identifier is not None),
             coalesced_track_handoff_ids=sorted(previous[1] for previous in handoff_keys),
             coalesced_unknown_birth_alias_ids=sorted(previous[1]
@@ -749,6 +1662,8 @@ class SceneMemory:
                 not mapped_current or all(
                     key(piece) in current_keys for piece in mapped_current)),
             mapped_static_history_retired=retired_static_history,
+            mapped_static_history_pruned=pruned_static_history,
+            proved_pinned_island_count=len(proved_pinned_islands),
             mapped_static_history_union_deduplicated=bool(
                 mapped_current and infrastructure.get(
                     'mapped_static_history_union_deduplicated') is True),

@@ -672,6 +672,22 @@ def test_phase_f_runs_normal_for_exact_retained_outer_lane_shape():
     assert proof['lateral_permission'] is False
 
 
+def test_phase_f_raw_only_mapped_infrastructure_is_not_traffic_state():
+    memory = retained_memory(Polygon([(18.0, -1.0), (22.0, -1.0),
+                                      (22.0, 1.0), (18.0, 1.0)]),
+                             'UNKNOWN')
+    next(iter(memory.vehicles.values()))[
+        'mapped_physical_infrastructure_raw_only'] = True
+    proof = phase_f_owner()._phase_f_adjacent_moving_traffic(
+        {'tracks': []},
+        [(0.0, 0.0, 0.0), (100.0, 0.0, 0.0)],
+        (0.0, 0.0, 0.0), empty_stationary_partition(), memory)
+    assert not proof['proven']
+    assert proof['reason'] == \
+        'F_NO_CURRENT_OR_FORWARD_RETAINED_MOVING_TRACK'
+    assert proof['retained_tracks'] == []
+
+
 def test_phase_f_retained_same_lane_shape_stays_fail_closed():
     proof = phase_f_owner()._phase_f_adjacent_moving_traffic(
         {'tracks': []},

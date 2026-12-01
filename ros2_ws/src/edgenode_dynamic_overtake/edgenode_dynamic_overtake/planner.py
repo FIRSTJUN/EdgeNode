@@ -19,7 +19,8 @@ from edgenode_planning.avoidance_geometry import obstacle_polygons
 from .trajectory import (maneuver,APPROACH_M,PREPARED_APPROACH_M,
     MAXIMUM_PREPARED_APPROACH_M,transition_length)
 from .traffic import assess,rectangle
-from .scene_memory import (SceneMemory,collision_parts,
+from .scene_memory import (SceneMemory,DrivableStaticHistoryFilter,collision_parts,
+    historical_unknowns_resolved_by_current_islands,
     moving_same_body_split_ids,moving_same_body_split_owners)
 from .lane_clearance import clearance_pair,parallel_clearance
 from .provenance import implementation_sha256
@@ -832,7 +833,15 @@ class DynamicPlanner(Static20Planner):
             raise ValueError('F entry command speed outside certified entry envelope')
         self.entry_command_speed_kmh=float(command_speed)
         self.normal_guard=CachedNormalSafetyPlanner.from_existing(self.normal_guard)
-        self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=self.cached_observation_properties)
+        road=getattr(self.network,'road_corridor',None)
+        self._static_history_filter=(None if road is None else
+            DrivableStaticHistoryFilter(road,
+                self.config.obstacle_margin_m+
+                self.config.tracking_limit_m+
+                self.config.observation_padding_m))
+        self.normal_guard.occupancy=SceneMemory(self.traffic_provider,
+            cached_observation_properties=self.cached_observation_properties,
+            static_history_filter=self._static_history_filter)
         self._proposal_executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=initialize,initargs=(copy(self),));self._proposal_warmup=self._proposal_executor.submit(os.getpid)
     def _actual_curvature_admissible(self,actual_curvature):
         if super()._actual_curvature_admissible(actual_curvature):return True
@@ -853,9 +862,10 @@ class DynamicPlanner(Static20Planner):
         super().close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
-        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None
+        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_static_history_filter']=None
         return state
     def _mapped_traffic_value(self):
+        began=time.perf_counter()
         value=self._raw_traffic_provider()
         source=value.get('source_stamp_ns') if isinstance(value,dict) else None
         session=value.get('tracker_session_id') if isinstance(value,dict) else None
@@ -868,7 +878,65 @@ class DynamicPlanner(Static20Planner):
                 band_m=self.config.tracking_limit_m+
                     self.config.obstacle_margin_m)
             self._mapped_physical_filter=classifier
+        occupancy=getattr(getattr(self,'normal_guard',None),'occupancy',None)
+        vehicles=getattr(occupancy,'vehicles',{})
+        historical_records=tuple(record for record in vehicles.values()
+            if isinstance(record,dict) and
+            record.get('motion')=='UNKNOWN' and
+            record.get('ever_velocity_valid') is False and
+            record.get('ever_classified_actor') is False and
+            record.get('mapped_physical_infrastructure_raw_only') is not True)
+        # First run only the current-source classifier.  Most K-City false
+        # passenger births sit on a loader-pinned closed C3 island, whose
+        # exact current proof can also resolve the retained SceneMemory row.
+        # Reuse SceneMemory's own predicate before asking for the map-wide
+        # line scan.  Any record that is not independently island-proved falls
+        # back to the unchanged historical run path below.
         filtered=classifier.filter_snapshot(value)
+        initial_ms=(time.perf_counter()-began)*1000.
+        historical_island_resolved=False
+        historical_runs_reused=False
+        if historical_records:
+            scene=(value.get('observation_scene',{})
+                if isinstance(value,dict) else {})
+            proof=(filtered.get('mapped_physical_infrastructure_nontraffic',{})
+                if isinstance(filtered,dict) else {})
+            historical_island_resolved=\
+                historical_unknowns_resolved_by_current_islands(
+                    historical_records,proof,source,
+                    scene.get('points') if isinstance(scene,dict) else None,
+                    self.config.observation_padding_m)
+            if not historical_island_resolved:
+                # If the current-source pass already needed the complete line
+                # scan, its accepted runs are byte-for-byte the runs the
+                # historical pass would recompute for this same immutable
+                # source.  Promote only their decoder scope.  Missing proof
+                # or an island-only pass still falls back to the unchanged
+                # fail-closed historical scan.
+                accepted_runs=proof.get('accepted_runs') if isinstance(
+                    proof,dict) else None
+                from .mapped_infrastructure import BASIS as mapped_basis
+                if (isinstance(accepted_runs,list) and accepted_runs and
+                        proof.get('basis')==mapped_basis and
+                        proof.get('source_ns')==source and
+                        proof.get('raw_collision_points_preserved') is True and
+                        proof.get('mapped_current_raw_collision_preserved') is True and
+                        proof.get('c3_physical_hard_gate_preserved') is True):
+                    proof=dict(proof,
+                        historical_unknown_runs_requested=True)
+                    filtered=dict(filtered,
+                        mapped_physical_infrastructure_nontraffic=proof)
+                    historical_runs_reused=True
+                else:
+                    filtered=classifier.filter_snapshot(
+                        value,require_historical_runs=True)
+        timing=dict(getattr(classifier,'timing_ms',{}))
+        timing['initial_filter_and_setup']=initial_ms
+        timing['historical_record_count']=len(historical_records)
+        timing['historical_island_resolved']=historical_island_resolved
+        timing['historical_runs_reused']=historical_runs_reused
+        timing['total']=(time.perf_counter()-began)*1000.
+        self._last_mapped_filter_timing_ms=timing
         self._mapped_traffic_cache=(session,source,filtered)
         return filtered
     def reset(self):
@@ -884,7 +952,7 @@ class DynamicPlanner(Static20Planner):
         self._phase_f_longitudinal_recovery=None
         self._mapped_traffic_cache=None
         self._stationary_history_session=None;self._stationary_track_history={}
-        if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False))
+        if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False),static_history_filter=getattr(self,'_static_history_filter',None))
     def _stationary_continuity(self,value,tracks,stable_ids):
         session=value.get('tracker_session_id');source=value.get('source_stamp_ns')
         if getattr(self,'_stationary_history_session',None)!=session:
@@ -1168,11 +1236,21 @@ class DynamicPlanner(Static20Planner):
         bounds=getattr(self,'_d_rollout_collision_bounds',None)
         if bounds is None:return original(first,second,obstacles,prepared=prepared)
         return bounds.evaluate(self,first,second,obstacles,prepared,original)
-    def _follow(self,reference,groups,pose,kwargs,lead=None,reason='D_TRACK_WARMUP',native_clear=False):
+    def _follow(self,reference,groups,pose,kwargs,lead=None,
+            reason='D_TRACK_WARMUP',native_clear=False,normal_clear=False):
         normal=self.normal_guard.plan(reference,groups,pose,**kwargs)
         self.dynamic_debug['normal_follow_safety']=normal.get('phase_a_normal_safety',{})
+        self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
+            getattr(self.normal_guard.occupancy,'timing_ms',{}))
+        self.dynamic_debug['normal_safety_timing_ms']=dict(
+            getattr(self.normal_guard,'timing_ms',{}))
+        self.dynamic_debug['mapped_filter_timing_ms']=dict(
+            getattr(self,'_last_mapped_filter_timing_ms',{}))
         self.dynamic_debug['normal_follow_distance_context']=dict(getattr(self.normal_guard,'_distance_context',{}))
-        if normal['blocked']:return self.stop('D_FOLLOW_'+normal['reason'])
+        if normal['blocked']:
+            self.dynamic_debug['normal_follow_failure_context']=dict(
+                normal.get('failure_context',{}))
+            return self.stop('D_FOLLOW_'+normal['reason'])
         if lead is None:
             # The Phase A normal guard already converts every current or
             # retained raw conflict into its conservative braking cap.  A raw
@@ -1182,7 +1260,24 @@ class DynamicPlanner(Static20Planner):
             # safe 3.1 km/h crawl with a zero command forever.  A genuine
             # current-source lead still enters the branch below and retains
             # the unchanged stationary-lead headway cap.
-            cap=self._dynamic_speed() if native_clear else 5.
+            # A current/retained traffic hypothesis proved wholly behind Ego
+            # must still keep lateral planning closed, but it is not a forward
+            # speed hazard.  Phase F therefore leaves longitudinal speed to
+            # the unchanged NORMAL curvature/conflict/visibility cap instead
+            # of imposing the old 5/30 km/h traffic warmup limits.  Missing
+            # geometry, any forward uncertainty, disarmed operation and D/E
+            # continue through the existing conservative caps.
+            normal_clear=bool(normal_clear and
+                getattr(self,'mixed_traffic_normal_enabled',False) and
+                kwargs.get('motion_authorized',False))
+            cap=(None if normal_clear else
+                self._dynamic_speed() if native_clear else 5.)
+            if normal_clear:
+                self.dynamic_debug['phase_f_behind_traffic_normal_speed']=dict(
+                    basis='CURRENT_AND_RETAINED_TRAFFIC_STRICTLY_BEHIND_EGO',
+                    lateral_planning_enabled=False,
+                    normal_safety_speed_cap_unchanged=True,
+                    forward_uncertainty_rejected=True)
         else:
             follow_context=dict(
                 self.dynamic_debug['normal_follow_distance_context'])
@@ -1212,7 +1307,8 @@ class DynamicPlanner(Static20Planner):
                         'lead_missing_since_monotonic_s',time.monotonic())
                     if time.monotonic()-missing_since>.6:
                         self._phase_f_longitudinal_recovery=None
-        current=normal.get('speed_cap_kmh');cap=cap if current is None else min(cap,current)
+        current=normal.get('speed_cap_kmh')
+        if current is not None:cap=current if cap is None else min(cap,current)
         if (lead is not None and
                 getattr(self,'mixed_traffic_normal_enabled',False) and
                 getattr(self,'_proposal_future',None) is not None):
@@ -1289,6 +1385,8 @@ class DynamicPlanner(Static20Planner):
             center=track.get('center_xy')
             if center is None or float((np.asarray(center)-np.asarray(pose[:2]))@forward)>=0.:return True
         for record in getattr(memory,'vehicles',{}).values():
+            if record.get('mapped_physical_infrastructure_raw_only') is True:
+                continue
             if record.get('motion') not in ('UNKNOWN','MOVING'):continue
             shape=record.get('shape')
             if shape is None or shape.is_empty:return True
@@ -1357,6 +1455,8 @@ class DynamicPlanner(Static20Planner):
             return proof
         retained_required=(self.body.width_m/2.+required)
         for name,record in getattr(memory,'vehicles',{}).items():
+            if record.get('mapped_physical_infrastructure_raw_only') is True:
+                continue
             if record.get('motion') not in ('MOVING','UNKNOWN'):continue
             row=dict(tracker_session_id=name[0] if isinstance(name,tuple) else None,
                 track_id=name[1] if isinstance(name,tuple) and len(name)>1 else name,
@@ -2149,6 +2249,7 @@ class DynamicPlanner(Static20Planner):
             raise
     def _plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
         if self.state=='BLOCKED':return self._result()
+        self.dynamic_debug=dict(getattr(self,'dynamic_debug',{}))
         if getattr(self,'input_admitter',None) is not None:self.input_admitter()
         coverage=self.coverage_provider()
         if coverage.get('fixed_sensor_faults'):return self.stop('D_FIXED_SENSOR_INSTALLATION_CONTRACT_FAILED')
@@ -2189,8 +2290,10 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug.update(
                 coalesced_moving_same_body_split_ids=sorted(moving_split_ids),
                 moving_split_raw_obstacles_preserved=True)
+        stationary_body_envelope_enabled=getattr(
+            self,'stationary_body_envelope_enabled',False)
         fragment_partition=stationary_fragment_partition(tracks,
-            phase_e_fragment_bridge=self.stationary_body_envelope_enabled)
+            phase_e_fragment_bridge=stationary_body_envelope_enabled)
         continuity_unknown=self._stationary_continuity(
             value,tracks,set(fragment_partition['stable_ids']))
         if continuity_unknown:
@@ -2203,15 +2306,17 @@ class DynamicPlanner(Static20Planner):
         current_unknown=bool(fragment_partition['unresolved_unknown'])
         traffic_risk=current_moving or current_unknown
         memory=getattr(getattr(self,'normal_guard',None),'occupancy',None)
-        retained_values=getattr(memory,'vehicles',{}).values()
+        retained_values=(v for v in getattr(memory,'vehicles',{}).values()
+            if v.get('mapped_physical_infrastructure_raw_only') is not True)
         retained_moving=any(v.get('motion')=='MOVING' for v in retained_values)
-        retained_values=getattr(memory,'vehicles',{}).values()
+        retained_values=(v for v in getattr(memory,'vehicles',{}).values()
+            if v.get('mapped_physical_infrastructure_raw_only') is not True)
         retained_unknown=any(v.get('motion')=='UNKNOWN' for v in retained_values)
         stable_static_dispatch=bool(fragment_partition['stable_ids'] or
             fragment_partition['recent_missed_static_owner_ids'] or
             fragment_partition['stationary_hypothesis_ids'] or
             continuity_unknown) and not traffic_risk
-        if self.stationary_body_envelope_enabled and stable_static_dispatch:
+        if stationary_body_envelope_enabled and stable_static_dispatch:
             admitted_ids=(set(fragment_partition['stable_ids'])|
                 set(fragment_partition['recent_missed_static_owner_ids'])|
                 set(fragment_partition['stationary_hypothesis_ids'])|
@@ -2230,7 +2335,17 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug['stationary_fragment_dispatch']=fragment_partition
         if self.dynamic is None and self.state!='NORMAL':
             if not (traffic_risk or retained_mover):
-                return super().plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
+                result=super().plan(reference,groups,pose,
+                    route_waypoints=route_waypoints,**kwargs)
+                self.dynamic_debug=dict(result.get('dynamic_debug',{}))
+                self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
+                    getattr(self.normal_guard.occupancy,'timing_ms',{}))
+                self.dynamic_debug['normal_safety_timing_ms']=dict(
+                    getattr(self.normal_guard,'timing_ms',{}))
+                self.dynamic_debug['mapped_filter_timing_ms']=dict(
+                    getattr(self,'_last_mapped_filter_timing_ms',{}))
+                result['dynamic_debug']=self.dynamic_debug
+                return result
             if self.state!='DETECT':return self.stop('D_TRAFFIC_DURING_COMMITTED_STATIC_MANEUVER')
             # Cancel only uncommitted static search; retain the normal guard,
             # its exact static history and last observed vehicle solids.
@@ -2256,8 +2371,13 @@ class DynamicPlanner(Static20Planner):
                         assumed_lead_speed_kmh=0.,raw_velocity_not_used=True,
                         current_source_only=True,lateral_permission=False,
                         entry_permission=False)
+                normal_clear=(lead is None and
+                    getattr(self,'mixed_traffic_normal_enabled',False) and
+                    kwargs.get('motion_authorized',False) and
+                    not self._forward_uncertainty(value,memory,pose))
                 return self._follow(reference,groups,pose,kwargs,lead,
-                    reason='D_KINEMATIC_TIME_WARMUP')
+                    reason='D_KINEMATIC_TIME_WARMUP',
+                    normal_clear=normal_clear)
             value=select_basis(converted,getattr(self,'prediction_time_basis',SOURCE_CLOCK))
             if self.dynamic is not None and self._time_uncertainty_hold_active:
                 return self._time_uncertainty_hold_result(
@@ -2280,8 +2400,24 @@ class DynamicPlanner(Static20Planner):
                         return super().plan(reference,groups,pose,
                             route_waypoints=route_waypoints,**kwargs)
                     ahead=self._forward_uncertainty(value,memory,pose)
-                    return self._follow(reference,groups,pose,kwargs,reason='D_MOVING_OR_UNKNOWN_OBSERVATION_UNCERTAIN' if ahead else 'D_TRAFFIC_BEHIND_KEEP_NATIVE',native_clear=not ahead)
-                return super().plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
+                    normal_clear=(not ahead and getattr(
+                        self,'mixed_traffic_normal_enabled',False))
+                    return self._follow(reference,groups,pose,kwargs,
+                        reason=('D_MOVING_OR_UNKNOWN_OBSERVATION_UNCERTAIN'
+                            if ahead else 'D_TRAFFIC_BEHIND_KEEP_NATIVE'),
+                        native_clear=not ahead,
+                        normal_clear=normal_clear)
+                result=super().plan(reference,groups,pose,
+                    route_waypoints=route_waypoints,**kwargs)
+                self.dynamic_debug=dict(result.get('dynamic_debug',{}))
+                self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
+                    getattr(self.normal_guard.occupancy,'timing_ms',{}))
+                self.dynamic_debug['normal_safety_timing_ms']=dict(
+                    getattr(self.normal_guard,'timing_ms',{}))
+                self.dynamic_debug['mapped_filter_timing_ms']=dict(
+                    getattr(self,'_last_mapped_filter_timing_ms',{}))
+                result['dynamic_debug']=self.dynamic_debug
+                return result
             self.dynamic_debug=dict(lead_id=lead['track']['id'],gap_m=lead['gap_m'],lead_speed_kmh=lead['forward_speed_mps']*3.6,relative_speed_mps=kwargs['speed_kmh']/3.6-lead['forward_speed_mps'])
             if not kwargs.get('motion_authorized',False):return self._follow(reference,groups,pose,kwargs,lead,'D_DRIVE_DISABLED')
             if lead['track']['frames']<25 or lead['track'].get('motion_sigma_mps',1.)>.3:

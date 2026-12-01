@@ -67,6 +67,7 @@ class PlanningNodeTest(unittest.TestCase):
             latest_speed_kmh=0., latest_turn_curvature=0.,
             _use_ego_status=False,_sensor_pause=None,_sensor_pause_offset_ns=0,
             _sensor_resume_validation=False,_return_search=Mock(),
+            _entry_search=Mock(),
             _validation_pending_stamp_ns=None,_validation_fresh_stamps=set(),
             _candidate_marker_ids=set(),
             _avoidance_path_publishers={name:Mock() for name in ('original_lane_center','left_lane_center',
@@ -84,6 +85,9 @@ class PlanningNodeTest(unittest.TestCase):
         )
         self.node.avoidance_planner.plan.side_effect = lambda reference,*args,**kwargs: dict(
             state='NORMAL',points=reference,blocked=False,reason='',active=False)
+        self.node.avoidance_planner.config = SimpleNamespace(
+            continuous_lane_follow=False, avoid_speed_kmh=20.,
+            deceleration_mps2=4.)
         self.node.avoidance_planner.needs_validation_stop.return_value=False
         self.node.avoidance_planner.state='NORMAL'
         self.node.get_clock.return_value.now.return_value.to_msg.return_value = self.stamp
@@ -149,6 +153,107 @@ class PlanningNodeTest(unittest.TestCase):
         self.set_speed_route([[x, 0, 0] for x in range(31)])
         self.parameters['enable_drive'] = True
         PlanningNode.plan(self.node)
+
+
+    def install_d_normal_output_gate(self, *, transaction=True):
+        """Model D/F's real staged NORMAL publishers around the base plan."""
+        from edgenode_dynamic_overtake.queued_source import NormalOutputs
+
+        self.set_speed_route([[x, 0, 0] for x in range(31)])
+        self.parameters['enable_drive'] = True
+        self.node._d_normal_transaction = transaction
+        self.node._d_transaction_path_published = False
+        self.node.sensor_reason = lambda now: ''
+        self.node._entry_search = Mock()
+        self.node.avoidance_planner.config = SimpleNamespace(
+            continuous_lane_follow=False, avoid_speed_kmh=20.,
+            deceleration_mps2=4.)
+        events = []
+        raw_path = self.node.local_path_pub
+        raw_speed = self.node.target_speed_pub
+        raw_path.publish.side_effect = lambda value: events.append(('local_path', value))
+        raw_speed.publish.side_effect = lambda value: events.append(('target_speed', value))
+        self.node.target_error_pub.publish.side_effect = (
+            lambda value: events.append(('target_error', value)))
+        outputs = NormalOutputs(raw_path, raw_speed, self.node)
+        self.node.local_path_pub = outputs.path
+        self.node.target_speed_pub = outputs.speed
+        for name in ('avoidance_state', 'avoidance_stage', 'avoidance_debug'):
+            getattr(self.node, name + '_pub').publish.side_effect = (
+                lambda value, topic=name: events.append((topic, value)))
+        self.node.candidate_pub.publish.side_effect = (
+            lambda value: events.append(('candidate_markers', value)))
+        self.node.diagnostics_pub = Mock()
+        self.node.diagnostics_pub.publish.side_effect = (
+            lambda value: events.append(('planning_diagnostics', value)))
+        for name, publisher in self.node._avoidance_path_publishers.items():
+            publisher.publish.side_effect = (
+                lambda value, topic=name: events.append((topic, value)))
+        return outputs, events
+
+
+    def test_armed_d_normal_commits_staged_path_and_positive_target_before_diagnostics(self):
+        outputs, events = self.install_d_normal_output_gate()
+
+        PlanningNode.plan(self.node)
+
+        topics = [name for name, _ in events]
+        self.assertEqual(topics[:3], ['local_path', 'target_speed', 'target_error'])
+        self.assertGreater(events[1][1].data, 0.)
+        self.assertGreater(topics.index('avoidance_debug'), topics.index('target_speed'))
+        self.assertGreater(topics.index('candidate_markers'), topics.index('target_speed'))
+        self.assertGreater(topics.index('planning_diagnostics'), topics.index('target_speed'))
+        self.assertIsNone(outputs.pending)
+
+
+    def test_armed_d_normal_without_planning_diagnostics_still_commits(self):
+        outputs, events = self.install_d_normal_output_gate()
+        del self.node.diagnostics_pub
+
+        PlanningNode.plan(self.node)
+
+        topics = [name for name, _ in events]
+        self.assertEqual(topics[:3], ['local_path', 'target_speed', 'target_error'])
+        self.assertGreater(topics.index('avoidance_debug'), topics.index('target_speed'))
+        self.assertNotIn('planning_diagnostics', topics)
+        self.assertIsNone(outputs.pending)
+
+
+    def test_armed_d_normal_queued_stale_source_emits_no_precommit_debug_path_or_positive_speed(self):
+        from edgenode_dynamic_overtake.deadline import PlanningTransactionDeferred
+
+        outputs, events = self.install_d_normal_output_gate()
+        def cancel(_):
+            raise PlanningTransactionDeferred(
+                'D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL')
+        self.node.sensor_reason = cancel
+
+        with self.assertRaises(PlanningTransactionDeferred):
+            PlanningNode.plan(self.node)
+        # plan_with_deadline performs this same discard in its exception path.
+        outputs.discard()
+
+        self.assertEqual(events, [])
+        self.assertIsNone(outputs.pending)
+        for name in ('avoidance_state', 'avoidance_stage', 'avoidance_debug'):
+            getattr(self.node, name + '_pub').publish.assert_not_called()
+        self.node.target_error_pub.publish.assert_not_called()
+        self.node.candidate_pub.publish.assert_not_called()
+        self.node.diagnostics_pub.publish.assert_not_called()
+        for publisher in self.node._avoidance_path_publishers.values():
+            publisher.publish.assert_not_called()
+
+
+    def test_armed_active_maneuver_keeps_path_diagnostics_before_target(self):
+        _, events = self.install_d_normal_output_gate(transaction=False)
+
+        PlanningNode.plan(self.node)
+
+        topics = [name for name, _ in events]
+        self.assertLess(topics.index('local_path'), topics.index('avoidance_debug'))
+        self.assertLess(topics.index('avoidance_debug'), topics.index('target_speed'))
+        self.assertLess(topics.index('planning_diagnostics'), topics.index('target_speed'))
+        self.assertLess(topics.index('target_error'), topics.index('target_speed'))
 
 
     def assert_drive(self, status, speed=0.0):
@@ -982,6 +1087,50 @@ class PlanningNodeTest(unittest.TestCase):
         self.assertEqual(previous_path.header.stamp, self.stamp)
         self.node.dijkstra_planner.plan.assert_called_once()
         self.assert_stopped()
+
+    def test_s4_global_path_callback_publishes_only_current_cached_route(self):
+        message = Path()
+        self.node._route_key = ('link_42', 'goal_default')
+        self.node._route_result = self.route
+        key = (self.node._route_key, id(self.node._route_result), 'map')
+        self.node._global_path_cache = (key, message)
+        PlanningNode.publish_s4_global_path(self.node)
+        self.node.global_path_pub.publish.assert_called_once_with(message)
+        self.assertEqual(message.header.stamp, self.stamp)
+        self.assertEqual(self.node._global_path_published_ns,
+            self.node.get_clock.return_value.now.return_value.nanoseconds)
+        PlanningNode.publish_s4_global_path(self.node)
+        self.node.global_path_pub.publish.assert_called_once_with(message)
+
+        self.node.global_path_pub.publish.reset_mock()
+        self.parameters['enable_drive'] = True
+        self.node.get_clock.return_value.now.return_value.nanoseconds += 2_000_000_000
+        PlanningNode.publish_s4_global_path(self.node)
+        self.node.global_path_pub.publish.assert_not_called()
+
+        self.parameters['enable_drive'] = False
+        PlanningNode.publish_s4_global_path(self.node)
+        self.node.global_path_pub.publish.assert_called_once_with(message)
+
+        self.node.global_path_pub.publish.reset_mock()
+        self.node._route_result = dict(self.node._route_result)
+        PlanningNode.publish_s4_global_path(self.node)
+        self.node.global_path_pub.publish.assert_not_called()
+
+    def test_s4_global_path_callback_publishes_changed_route_while_armed(self):
+        self.parameters['enable_drive'] = True
+        self.node._global_path_published_key = (('old', 'goal'), 1, 'map')
+        self.node._global_path_published_ns = 1
+        self.node._route_key = ('link_42', 'goal_default')
+        self.node._route_result = self.route
+        message = Path()
+        key = (self.node._route_key, id(self.node._route_result), 'map')
+        self.node._global_path_cache = (key, message)
+
+        PlanningNode.publish_s4_global_path(self.node)
+
+        self.node.global_path_pub.publish.assert_called_once_with(message)
+        self.assertEqual(self.node._global_path_published_key, key)
 
 
     def test_real_matcher_and_planner_publish_synthetic_route(self):

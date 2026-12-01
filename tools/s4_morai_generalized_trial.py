@@ -10,10 +10,12 @@ from edgenode_morai_grpc_client import call
 from morai_drive import Monitor,rclpy
 from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import (qos_profile_sensor_data, QoSProfile,
+    ReliabilityPolicy)
 from rclpy.signals import SignalHandlerOptions
 from nav_msgs.msg import Path as NavPath,Odometry
 from geometry_msgs.msg import PoseArray
+from morai_ros2_msgs.msg import CtrlCmd
 from std_srvs.srv import Trigger
 from std_msgs.msg import String,Float32
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
@@ -24,6 +26,10 @@ import yaml
 from pyproj import Proj,Transformer
 from edgenode_localization.map_heading import grid_convergence
 from s4_async_jsonl import JsonlWriter
+from s4_d_actuator_ack import (ActuatorAcknowledgement,
+    neutral_stopped_with_brake, neutral_stop_command_acknowledged)
+
+ACTUATOR_COMMAND_DEPTH = 64
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -42,6 +48,10 @@ p.add_argument('--additional-obstacle',action='append',default=[],metavar='LINK:
 p.add_argument('--approach-speed-kmh',type=float,default=10.)
 p.add_argument('--seconds',type=float,default=100.)
 p.add_argument('--record-bag',action='store_true')
+p.add_argument('--verify-actual-actuator',action='store_true',
+ help='Compare ROS commands with read-only MORAI actual inputs and disarm on mismatch')
+p.add_argument('--minimal-evidence',action='store_true',
+ help='Keep compact samples and summary only; do not archive source snapshots')
 p.add_argument('--prepare-before-spawn',action='store_true',
  help='Record the ready native candidate bank at the start pose before placing the obstacle')
 a=p.parse_args()
@@ -60,6 +70,18 @@ if a.actor_motion_kmh and a.tracking_only_seconds is None:p.error('moving NPC cu
 if not all(math.isfinite(v) and v>0 for v in (a.approach_speed_kmh,a.seconds)):p.error('positive finite speed and duration required')
 a.output.mkdir(exist_ok=False)
 writer=JsonlWriter(a.output)
+def evidence_row(row):
+ if not a.minimal_evidence:return row
+ topics=('/ego_vehicle_status','/ctrl_cmd','/planning/target_speed',
+  '/planning/fsm_state','/planning/drive_status','/planning/map_match_status',
+  '/planning/s4_sensor_state','/planning/avoidance_debug',
+  '/planning/normal_speed_debug','/planning/goal_state',
+  '/control/path_error','/collision_data','pose')
+ result=dict(t=row.get('t'),values={key:row.get('values',{})[key]
+  for key in topics if key in row.get('values',{})})
+ for key in ('observer_inbox_refresh','actual_actuator','supervision_phase'):
+  if key in row:result[key]=row[key]
+ return result
 def trial_route(planner,saved):
  if a.alternate_goal_node:
   route=planner.plan_route(a.link,[a.alternate_goal_node])
@@ -70,6 +92,13 @@ def trial_route(planner,saved):
 class Recorder(Monitor):
  def __init__(self):
   super().__init__(reliable_supervision=True);self.paths={};self.solids=[]
+  self.actuator_observer=None
+  if a.verify_actual_actuator:
+   self.actuator_observer=rclpy.create_node('a_actuator_command_history')
+   self.actuator_history=self.actuator_observer.create_subscription(
+       CtrlCmd,'/ctrl_cmd',lambda _:None,
+       QoSProfile(depth=ACTUATOR_COMMAND_DEPTH,
+                  reliability=ReliabilityPolicy.RELIABLE))
   self._candidate_key=None;self._candidate_ref=None;self._candidate_serial=0;self._candidate_counts={}
   self.create_subscription(Float32,'/localization/grid_convergence_deg',lambda m:self.receive('/localization/grid_convergence_deg',m),qos_profile_sensor_data)
   self.create_subscription(String,'/perception/lidar_diagnostics',lambda m:self.receive('/perception/lidar_diagnostics',m),qos_profile_sensor_data)
@@ -103,6 +132,20 @@ class Recorder(Monitor):
   self.wait(lambda:self.values.get('/planning/s4_sensor_state',{}).get('ready'))
   r=self.call(self.create_client(Trigger,'/planning/reset_avoidance'),Trigger.Request())
   if not r.success:raise RuntimeError(r.message)
+ def take_actuator_commands(self):
+  commands=[]
+  sub=self.actuator_history
+  for _ in range(ACTUATOR_COMMAND_DEPTH):
+   with sub.handle:taken=sub.handle.take_message(sub.msg_type,sub.raw)
+   if taken is None:break
+   message,info=taken
+   stamp=(info.get('source_timestamp',0) if isinstance(info,dict)
+          else getattr(info,'source_timestamp',0))
+   if type(stamp) is not int or stamp<=0:
+    raise RuntimeError('DDS actuator command source timestamp missing')
+   commands.append((stamp,dict(accel=message.accel,brake=message.brake,
+                               steer=message.front_steer)))
+  return commands
  def admit_latest_supervision(self):
   essential={'/ego_vehicle_status','/ctrl_cmd','/collision_data','/planning/target_speed',
       '/planning/s4_sensor_state','/planning/fsm_state','/planning/goal_state','/planning/avoidance_debug'}
@@ -133,7 +176,7 @@ class Recorder(Monitor):
   while time.monotonic()-started<15.:
    self.spin(.05);v=self.values;debug=v.get('/planning/avoidance_debug',{})
    row=self.record(trial_started);row['supervision_phase']='PLANNED_DECELERATION';rows.append(row)
-   writer.emit('samples',row)
+   writer.emit('samples',evidence_row(row))
    if (not self.fresh() or v.get('/collision_data') or
        not v.get('/planning/s4_sensor_state',{}).get('ready') or
        v.get('/planning/fsm_state')!='NORMAL_DRIVE' or debug.get('blocked')):
@@ -202,6 +245,7 @@ try:
  summary['trial_spec']['autonomous_goal']=a.autonomous_goal
  summary['trial_spec'].update(expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception)
  summary['verification']='MORAI_TRACKING_ONLY' if a.tracking_only_seconds else 'MORAI_LIVE'
+ summary['evidence_profile']='MINIMAL_DEVELOPMENT' if a.minimal_evidence else 'FULL_VALIDATION'
  names=['clipped_footprints','tiled_minimum_area_bounds','native_geometry','footprint_tile_size_m','publish_debug_clouds','time_aligned_obstacles','roi_max_x','ground_z_threshold','source_pair_wait_sec','source_pose_max_gap_sec']
  summary['perception_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(
   n.create_client(GetParameters,'/lidar_obstacle_node/get_parameters'),GetParameters.Request(names=names)).values)))
@@ -214,33 +258,38 @@ try:
         'normal_occlusion_speed_enabled','normal_occlusion_sensor_forward_m','surveyed_road_file','surveyed_road_sha256']
  names+=['avoidance_native_reference_rollout','avoidance_observed_union_memory','avoidance_native_obstacle_geometry']
  names+=['traffic_tracking_diagnostics_enabled']
+ names+=['phase_b_normal_tracking_clearance_enabled',
+         'avoidance_max_front_steer_normalized','avoidance_max_wheel_angle_rad']
  summary['s4_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(n.getter,GetParameters.Request(names=names)).values)))
- summary['code_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
- summary['working_diff_sha256']=hashlib.sha256(subprocess.check_output(['git','diff'])).hexdigest()
- changed=subprocess.check_output(['git','diff','--name-only'],text=True).splitlines()
- changed+=subprocess.check_output(['git','ls-files','--others','--exclude-standard'],text=True).splitlines()
- summary['working_files_sha256']={name:hashlib.sha256(Path(name).read_bytes()).hexdigest()
-                                for name in changed if Path(name).is_file()}
- with tarfile.open(a.output/'source-snapshot.tar.gz','w:gz') as archive:
-  for name in summary['working_files_sha256']:archive.add(name,arcname=name)
+ if not a.minimal_evidence:
+  summary['code_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+  summary['working_diff_sha256']=hashlib.sha256(subprocess.check_output(['git','diff'])).hexdigest()
+  changed=subprocess.check_output(['git','diff','--name-only'],text=True).splitlines()
+  changed+=subprocess.check_output(['git','ls-files','--others','--exclude-standard'],text=True).splitlines()
+  summary['working_files_sha256']={name:hashlib.sha256(Path(name).read_bytes()).hexdigest()
+                                  for name in changed if Path(name).is_file()}
+  with tarfile.open(a.output/'source-snapshot.tar.gz','w:gz') as archive:
+   for name in summary['working_files_sha256']:archive.add(name,arcname=name)
  import edgenode_planning
  from edgenode_planning.planning_provenance import implementation_files as planning_implementation_files
  runtime_source=Path(edgenode_planning.__file__).parent
- summary['runtime_planning_files_sha256']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in planning_implementation_files()}
- with tarfile.open(a.output/'runtime-planning-source.tar.gz','w:gz') as archive:
-  for f in planning_implementation_files():archive.add(f,arcname='edgenode_planning/'+f.name)
+ if not a.minimal_evidence:
+  summary['runtime_planning_files_sha256']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in planning_implementation_files()}
+  with tarfile.open(a.output/'runtime-planning-source.tar.gz','w:gz') as archive:
+   for f in planning_implementation_files():archive.add(f,arcname='edgenode_planning/'+f.name)
  import edgenode_perception
  perception_source=Path(edgenode_perception.__file__).parent
  from edgenode_perception.provenance import implementation_files,implementation_manifest
  perception_files=implementation_manifest()
- summary['runtime_perception_files_sha256']=perception_files
+ if not a.minimal_evidence:summary['runtime_perception_files_sha256']=perception_files
  summary['expected_perception_implementation_sha256']=hashlib.sha256(json.dumps(perception_files,sort_keys=True).encode()).hexdigest()
  actual_perception=n.values.get('/perception/lidar_diagnostics',{}).get('implementation_sha256')
  summary['runtime_perception_implementation_sha256']=actual_perception
  if actual_perception!=summary['expected_perception_implementation_sha256']:
   raise RuntimeError('runtime Perception source fingerprint differs; reload the single stopped producer and Planning session')
- with tarfile.open(a.output/'runtime-perception-source.tar.gz','w:gz') as archive:
-  for f in implementation_files():archive.add(f,arcname='edgenode_perception/'+f.name)
+ if not a.minimal_evidence:
+  with tarfile.open(a.output/'runtime-perception-source.tar.gz','w:gz') as archive:
+   for f in implementation_files():archive.add(f,arcname='edgenode_perception/'+f.name)
  if a.record_bag:
   topics=['/ego_vehicle_status','/ctrl_cmd','/localization/odometry','/control/path_error',
    '/control/lookahead_distance','/collision_data','/lidar/points','/Imu','/gps',
@@ -288,7 +337,7 @@ try:
   prepared_route=trial_route(planner,saved)
   n.set_parameters_remote(dict(route_start_link_id=a.link,route_node_ids=prepared_route['remaining_waypoints'],cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
   n.spin(.8);n.reset()
-  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.values.get('/planning/s4_sensor_state',{}).get('ready'),30.)
+  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.paths.get('global_path') and n.values.get('/planning/s4_sensor_state',{}).get('ready'),30.)
   if summary['s4_parameters'].get('static_avoidance_method')=='lane_candidates':
    n.wait(lambda:n.values.get('/planning/avoidance_debug',{}).get('lane_candidate_bank_ready'),15.)
   summary['candidate_preparation_before_spawn']=n.snapshot()
@@ -342,8 +391,32 @@ try:
  route=trial_route(planner,saved)
  n.set_parameters_remote(dict(route_start_link_id=a.link,route_node_ids=route['remaining_waypoints'],cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
  n.spin(.8);n.reset()
- n.wait(lambda:n.fresh() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.values.get('/planning/s4_sensor_state',{}).get('ready') and not n.values['/planning/s4_sensor_state'].get('latched_reason'),30.)
+ n.wait(lambda:n.fresh() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.paths.get('global_path') and n.values.get('/planning/s4_sensor_state',{}).get('ready') and not n.values['/planning/s4_sensor_state'].get('latched_reason'),30.)
  assert n.count_publishers('/ctrl_cmd')==1 and n.values['/collision_data']==0 and n.stopped()
+ if a.verify_actual_actuator:
+  # A relocation can finish while the observer still holds the final 0.8
+  # SENSOR_HOLD command and MORAI has already accepted the ordinary 0.65
+  # stopped command.  Require a fresh matching ROS/actual pair instead of
+  # judging those two adjacent safe-stop samples as one actuator mismatch.
+  ack_started=time.monotonic();actual=None;ack_samples=0
+  while time.monotonic()-ack_started<2.:
+   n.spin(.05);actual=call('actor.Actor','GetActorState',ego['actor_info']);ack_samples+=1
+   if (actual.get('vehicle_state',{}).get('gear_mode')=='GEAR_MODE_D' and
+       neutral_stop_command_acknowledged(n.values.get('/ctrl_cmd',{}),actual)):
+    break
+  summary['actual_actuator_before_arming']=actual
+  summary['prearm_actuator_ack']=dict(
+      elapsed_s=time.monotonic()-ack_started,samples=ack_samples)
+  assert neutral_stopped_with_brake(actual),(
+      '출발 전 실제 가속 0·조향 중립·브레이크·정지 확인 실패')
+  assert actual.get('vehicle_state',{}).get('gear_mode')=='GEAR_MODE_D',(
+      '출발 전 실제 D단 확인 실패')
+  assert neutral_stop_command_acknowledged(n.values['/ctrl_cmd'],actual),(
+      '출발 전 ROS 정지 명령과 실제 안전 제동 불일치')
+  initial_commands=n.take_actuator_commands()
+  now_ns=n.get_clock().now().nanoseconds
+  assert any(0<=now_ns-stamp<=350_000_000 for stamp,_ in initial_commands),(
+      '출발 전 실제 DDS 제어 원본 시각 확인 실패')
  expected_route=route
  if summary['s4_parameters'].get('normal_merge_correction_enabled'):
   from edgenode_planning.route_clearance import correct_route
@@ -352,6 +425,25 @@ try:
   from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope,sonata_geometry
   network=LaneNetwork(planner);network.boundaries=HDMapBoundaries('/workspace/local_data/kcity_hdmap','/workspace/local_data/kcity_mgeo')
   body=(morai_sonata_collision_envelope() if summary['s4_parameters']['vehicle_geometry_profile']=='morai_sonata_collision_envelope' else sonata_geometry())
+  surveyed_file=summary['s4_parameters'].get('surveyed_road_file')
+  if surveyed_file:
+   from edgenode_planning.surveyed_road_artifact import load_artifact
+   network.road_corridor=network.boundaries.road_surface_corridor(network)
+   network.road_corridor=load_artifact(surveyed_file,
+       summary['s4_parameters'].get('surveyed_road_sha256',''),network)
+  if summary['s4_parameters'].get('normal_surveyed_center_correction_enabled'):
+   # The integrated B-through-F node warms the immutable full mission before
+   # callbacks start, then extends only failed optional center corrections.
+   # Reproduce that exact map-only cache before checking a resumed suffix.
+   warm=planner.plan_route(mission['route_start_link_id'],mission['route_node_ids'])
+   if warm is None:raise RuntimeError('configured warm mission unavailable')
+   correct_route(warm,network,body,surveyed_centering=True)
+   if summary['s4_parameters'].get('phase_b_normal_tracking_clearance_enabled'):
+    from edgenode_static20_experiment.normal_clearance import extend_normal_cache
+    steering_bound=math.tan(
+        summary['s4_parameters']['avoidance_max_front_steer_normalized']*
+        summary['s4_parameters']['avoidance_max_wheel_angle_rad'])/body.wheelbase_m
+    extend_normal_cache(network,body,steering_curvature_limit=steering_bound)
   expected_route=correct_route(route,network,body,
       surveyed_centering=summary['s4_parameters'].get('normal_surveyed_center_correction_enabled',False))
   summary['normal_merge_corrections']=expected_route['normal_merge_corrections']
@@ -359,9 +451,10 @@ try:
  assert n.paths['global_path']==expected_route['points'],'runtime path must match exact saved mission suffix or independently recomputed surveyed merge'
  summary['preflight']=n.snapshot();summary['parameters_trial']=n.parameters()
  if new_actor is not None:summary['obstacle_state']=call('actor.Actor','GetActorState',new_actor)
- (a.output/'preflight.json').write_text(json.dumps(summary,indent=2))
- (a.output/'global-path.json').write_text(json.dumps(n.paths['global_path']))
- (a.output/'initial-lidar.json').write_text(json.dumps(n.solids))
+ if not a.minimal_evidence:
+  (a.output/'preflight.json').write_text(json.dumps(summary,indent=2))
+  (a.output/'global-path.json').write_text(json.dumps(n.paths['global_path']))
+  (a.output/'initial-lidar.json').write_text(json.dumps(n.solids))
  route_index=PolylineIndex(route['points'])
  if a.tracking_only_seconds:
   # SetVelocity changes initial velocity only; NPC AI can accelerate again.
@@ -371,6 +464,7 @@ try:
   if limit.get('status')!='STATUS_CODE_SUCCESS':raise RuntimeError('NPC speed limit unavailable: '+str(limit))
   summary['npc_motion_setup']=[limit,call('actor.Actor','SetPause',dict(actor_info=new_actor,enable=False))]
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
+ actuator_guard=ActuatorAcknowledgement();actuator_next=0.
  phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;goal_hold_since=None;safe_stop_since=None
  n.set_parameters_remote({'enable_drive':a.tracking_only_seconds is None})
  duration=a.tracking_only_seconds or a.seconds;moving_match_sources=set()
@@ -378,7 +472,27 @@ try:
  while time.monotonic()-started<duration:
   n.spin(.05);n.admit_latest_supervision();row=n.record(started);rows.append(row);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
   if bag is not None and bag.poll() is not None:raise RuntimeError('rosbag recorder exited during trial')
-  writer.emit('samples',row)
+  writer.emit('samples',evidence_row(row))
+  if a.verify_actual_actuator and time.monotonic()>=actuator_next:
+   originals=n.take_actuator_commands()
+   request_ns=n.get_clock().now().nanoseconds
+   request_monotonic=time.monotonic()
+   actual=call('actor.Actor','GetActorState',ego['actor_info'])
+   now=time.monotonic();actuator_next=now+.2
+   row['actual_actuator']=dict(ros_ns=n.get_clock().now().nanoseconds,
+       state=actual,command=dict(v['/ctrl_cmd']),
+       command_request_ros_ns=request_ns,
+       published_commands=[dict(source_ns=stamp,command=command)
+                           for stamp,command in originals])
+   causal=[(request_monotonic+(stamp-request_ns)/1e9,command)
+           for stamp,command in originals if stamp<=request_ns]
+   reason=actuator_guard.observe_published(now,causal,actual)
+   if reason:
+    summary['actual_actuator_failure']=dict(row['actual_actuator'],reason=reason)
+    n.set_parameters_remote({'enable_drive':False})
+    summary['immediate_fault_ros_stop_requested']=dict(
+        ros_ns=n.get_clock().now().nanoseconds,sdk_ego_control_used=False)
+    raise RuntimeError(reason)
   if not phases or phases[-1]!=stage:phases.append(stage)
   for key,points in n.paths.items():
    if key in ('global_path','control_local_path') or not points:continue
@@ -489,6 +603,15 @@ finally:
  summary['supervisor_stop_requested_ros_ns']=n.get_clock().now().nanoseconds
  try:summary['stop_confirmed']=n.stop()
  except Exception as error:summary['stop_error']=str(error)
+ if a.verify_actual_actuator:
+  try:
+   summary['actual_actuator_after_stop']=call(
+       'actor.Actor','GetActorState',ego['actor_info'])
+   if not neutral_stopped_with_brake(summary['actual_actuator_after_stop']):
+    summary['stop_confirmed']=False
+    summary['stop_error']='실제 MORAI 제동·정지 ACK 실패'
+  except Exception as error:
+   summary['stop_confirmed']=False;summary['stop_error']=str(error)
  if perception_paused_pid is not None:
   summary['before_perception_resume']=n.snapshot()
   try:
@@ -528,6 +651,11 @@ finally:
   if original is not None and mission is not None:
    n.reset();n.set_parameters_remote(dict(mission,enable_drive=False,cruise_speed_kmh=original['cruise_speed_kmh'],sharp_curve_speed_kmh=original['sharp_curve_speed_kmh'],drive_duration_sec=original['drive_duration_sec']));n.spin(.8);n.reset()
   summary['final_stop_confirmed']=n.stop()
+  if a.verify_actual_actuator:
+   summary['final_actual_actuator']=call(
+       'actor.Actor','GetActorState',ego['actor_info'])
+   summary['final_stop_confirmed']=(summary['final_stop_confirmed'] and
+       neutral_stopped_with_brake(summary['final_actual_actuator']))
   n.wait(n.fresh);summary['final_parameters']=n.parameters();summary['final']=n.snapshot();summary['actors_after']=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True));summary['restored']={x['actor_info']['id']['value'] for x in summary['actors_after']['states']}==initial_ids
   after={x['actor_info']['id']['value']:x for x in summary['actors_after']['states']}
   errors={}
@@ -553,7 +681,9 @@ finally:
  except Exception as error:summary['recorder_error']=str(error);summary['success']=False
  summary['observer_inbox_refresh_events']=[dict(t_s=row['t'],**row['observer_inbox_refresh']) for row in rows if 'observer_inbox_refresh' in row]
  (a.output/'summary.json').write_text(json.dumps(summary,indent=2))
- (a.output/'samples-finalized.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+ (a.output/'samples-finalized.jsonl').write_text(''.join(
+     json.dumps(evidence_row(row))+'\n' for row in rows))
  print(json.dumps({k:v for k,v in summary.items() if k not in ('actors_before','actors_after','preflight','candidate_and_selected_paths','before_restore','final','ego_before','obstacle_state')}),flush=True)
+ if n.actuator_observer is not None:n.actuator_observer.destroy_node()
  n.destroy_node();rclpy.shutdown()
 raise SystemExit(0 if summary.get('success') and summary.get('restored') else 1)
