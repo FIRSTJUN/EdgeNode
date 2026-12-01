@@ -80,25 +80,33 @@ class HDMapBoundaries:
         for name in ('_physical_prepared','_physical_tree','_physical_by_geometry'):state.pop(name,None)
         return state
 
+    def physical_swept_reason(self, polygon):
+        """Check only immutable C3 geometry, excluding ordinary B2 marks."""
+        if not hasattr(self,'_physical_geometry'):
+            return 'PHYSICAL_BOUNDARY_UNAVAILABLE'
+        from shapely.geometry import Polygon
+        from shapely.prepared import prep
+        shape=Polygon(polygon)
+        if not shape.is_valid:return 'INVALID_PHYSICAL_BOUNDARY_SWEEP'
+        if not hasattr(self,'_physical_prepared'):self._physical_prepared=prep(self._physical_geometry)
+        if self._physical_prepared.intersects(shape):
+            # Common clear sweeps finish in one exact native query. Only
+            # a real contact needs the source identifier lookup.
+            if not hasattr(self,'_physical_tree'):
+                from shapely.strtree import STRtree
+                self._physical_tree=STRtree([g for key,g in self._physical_lines])
+                self._physical_by_geometry={id(g):key for key,g in self._physical_lines}
+            for candidate in self._physical_tree.query(shape):
+                if hasattr(candidate,'geom_type'):edge=candidate;identifier=self._physical_by_geometry[id(edge)]
+                else:identifier,edge=self._physical_lines[int(candidate)]
+                if shape.intersects(edge):return 'PHYSICAL_BOUNDARY_COLLISION:'+identifier
+            return 'PHYSICAL_BOUNDARY_COLLISION:SOURCE_LOOKUP_UNAVAILABLE'
+        return ''
+
     def swept_reason(self, polygon):
         if hasattr(self,'_physical_geometry'):
-            from shapely.geometry import Polygon
-            from shapely.prepared import prep
-            shape=Polygon(polygon)
-            if not shape.is_valid:return 'INVALID_PHYSICAL_BOUNDARY_SWEEP'
-            if not hasattr(self,'_physical_prepared'):self._physical_prepared=prep(self._physical_geometry)
-            if self._physical_prepared.intersects(shape):
-                # Common clear sweeps finish in one exact native query. Only
-                # a real contact needs the source identifier lookup.
-                if not hasattr(self,'_physical_tree'):
-                    from shapely.strtree import STRtree
-                    self._physical_tree=STRtree([g for key,g in self._physical_lines])
-                    self._physical_by_geometry={id(g):key for key,g in self._physical_lines}
-                for candidate in self._physical_tree.query(shape):
-                    if hasattr(candidate,'geom_type'):edge=candidate;identifier=self._physical_by_geometry[id(edge)]
-                    else:identifier,edge=self._physical_lines[int(candidate)]
-                    if shape.intersects(edge):return 'PHYSICAL_BOUNDARY_COLLISION:'+identifier
-                return 'PHYSICAL_BOUNDARY_COLLISION:SOURCE_LOOKUP_UNAVAILABLE'
+            reason=self.physical_swept_reason(polygon)
+            if reason:return reason
         lo_x, hi_x, lo_y, hi_y = polygon_bounds(polygon)
         nearby = set()
         for x in range(int(lo_x // 10), int(hi_x // 10) + 1):

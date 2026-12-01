@@ -898,6 +898,82 @@ def test_scene_memory_island_proof_downgrades_projection_but_keeps_raw():
     assert memory.debug['mapped_static_history_retired'] == 1
 
 
+def test_unconditioned_moving_c3_faces_never_expand_on_short_miss():
+    classifier, value, _, pieces = island_fixture()
+    moving = dict(value['tracks'][0], motion='MOVING',
+        velocity_valid=True, usable=True, missed=False, frames=8,
+        road_motion_conditioned=False, heading_rad=0.,
+        center_xy=(.2, 10.2), velocity_xy_mps=(-8., -5.),
+        covariance=[[9., 0., 0., 0.], [0., 9., 0., 0.],
+                    [0., 0., 9., 0.], [0., 0., 0., 9.]],
+        vehicle_length_model_m=4.93, vehicle_width_model_m=2.12)
+    current = {'snapshot': classifier.filter_snapshot(
+        dict(value, tracks=[moving]))}
+    memory = SceneMemory(lambda: current['snapshot'])
+    path = PolylineIndex([(0., 0.), (0., 30.)])
+
+    memory.update(pieces, path, 10., 1.12, .1,
+        pose=(-5., 10., 0.), stamp=SOURCE, now=1.)
+    record = memory.vehicles[('session', 9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['ever_road_motion_conditioned'] is False
+    assert record['shape'].bounds[2] - record['shape'].bounds[0] < 1.
+    assert record['shape'].bounds[3] - record['shape'].bounds[1] < 2.
+
+    missed_source = SOURCE + 100_000_000
+    missed = dict(moving, missed=True, state_source_ns=missed_source,
+        age_s=.1)
+    current['snapshot'] = dict(value, source_stamp_ns=missed_source,
+        tracks=[missed], observation_scene=dict(
+            source_ns=missed_source, points=[]))
+    memory.update([], path, 10., 1.12, .1,
+        pose=(-5., 10., 0.), stamp=missed_source,
+        now=missed_source / 1e9)
+
+    record = memory.vehicles[('session', 9)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['shape'].bounds[2] - record['shape'].bounds[0] < 1.
+    assert record['shape'].bounds[3] - record['shape'].bounds[1] < 2.
+    assert record['shape'].covers(Polygon(pieces[0]))
+    assert record['shape'].covers(Polygon(pieces[1]))
+
+
+def test_ever_road_conditioned_vehicle_cannot_use_c3_raw_reduction():
+    classifier, value, _, pieces = island_fixture()
+    moving = dict(value['tracks'][0], motion='MOVING',
+        velocity_valid=True, usable=True, missed=False, frames=8,
+        road_motion_conditioned=True, heading_rad=0.,
+        center_xy=(.2, 10.2), velocity_xy_mps=(4., 0.),
+        covariance=[[.1, 0., 0., 0.], [0., .1, 0., 0.],
+                    [0., 0., .1, 0.], [0., 0., 0., .1]],
+        vehicle_length_model_m=4.93, vehicle_width_model_m=2.12)
+    current = {'snapshot': classifier.filter_snapshot(
+        dict(value, tracks=[moving]))}
+    memory = SceneMemory(lambda: current['snapshot'])
+    path = PolylineIndex([(0., 0.), (0., 30.)])
+    memory.update(pieces, path, 10., 1.12, .1,
+        pose=(-5., 10., 0.), stamp=SOURCE, now=1.)
+    record = memory.vehicles[('session', 9)]
+    assert record['ever_road_motion_conditioned'] is True
+    assert not record.get('mapped_physical_infrastructure_raw_only', False)
+
+    # A later unconditioned frame cannot erase prior road-motion evidence.
+    next_source = SOURCE + 100_000_000
+    current_track = dict(moving, road_motion_conditioned=False,
+        observed_ns=next_source, state_source_ns=next_source)
+    next_value = dict(value, source_stamp_ns=next_source,
+        tracks=[current_track], observation_scene=dict(
+            source_ns=next_source,
+            points=[point for piece in pieces for point in piece]))
+    current['snapshot'] = classifier.filter_snapshot(next_value)
+    memory.update(pieces, path, 10., 1.12, .1,
+        pose=(-5., 10., 0.), stamp=next_source,
+        now=next_source / 1e9)
+    record = memory.vehicles[('session', 9)]
+    assert record['ever_road_motion_conditioned'] is True
+    assert not record.get('mapped_physical_infrastructure_raw_only', False)
+
+
 def test_scene_memory_splits_long_island_history_from_outside_residual():
     classifier, value, _, pieces = island_fixture()
     filtered = classifier.filter_snapshot(value)

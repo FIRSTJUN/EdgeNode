@@ -1053,6 +1053,52 @@ def _mapped_unknown_raw_shape(record, runs, islands, padding,
     return None
 
 
+def _mapped_unconditioned_moving_raw_shape(record, islands, padding,
+                                            current_raw=()):
+    """Reduce only a never-road-conditioned moving hypothesis to C3 raw.
+
+    A changing pair of roadside LiDAR faces can accumulate statistically
+    significant displacement and briefly satisfy the tracker's generic
+    ``MOVING`` test.  If that hypothesis is then missed, the unconstrained
+    covariance projection is several metres wide even though every measured
+    return belongs to one immutable, non-driving C3 island.
+
+    This is deliberately narrower than changing the tracker classification:
+    a current, independently decoded closed-island proof is required, the
+    track must never have received road-motion conditioning, and the exact
+    last raw surfaces remain collision solids.  Line-only evidence is not
+    accepted here, so a real moving body merely aligned with a roadside line
+    cannot use this reduction.
+    """
+    if (not isinstance(record, dict) or record.get('motion') != 'MOVING' or
+            record.get('ever_road_motion_conditioned') is not False):
+        return None
+    first = record.get('first_observed_track')
+    last = record.get('last_observed_track')
+    if not isinstance(first, dict) or not isinstance(last, dict):
+        return None
+    frames = last.get('frames')
+    if (last.get('motion') != 'MOVING' or
+            last.get('missed') is not False or
+            last.get('usable') is not True or
+            last.get('velocity_valid') is not True or
+            last.get('road_motion_conditioned') is not False or
+            not isinstance(frames, int) or frames < 5):
+        return None
+    # Reuse the closed-island geometry proof without weakening its existing
+    # UNKNOWN-only public contract.  Classification fields are normalized in
+    # a private copy solely for that predicate; the stored tracker evidence
+    # and its collision metadata remain unchanged.
+    proxy = dict(record, motion='UNKNOWN', ever_velocity_valid=False,
+                 ever_classified_actor=False)
+    proxy['first_observed_track'] = dict(
+        first, motion='UNKNOWN', velocity_valid=False)
+    proxy['last_observed_track'] = dict(
+        last, motion='UNKNOWN', velocity_valid=False)
+    return _mapped_unknown_raw_shape(
+        proxy, (), islands, padding, current_raw)
+
+
 def _recent_missed_pinned_island_raw_shape(record, islands, padding):
     """Replay only a short exact raw proof on a previously proved island.
 
@@ -1353,6 +1399,43 @@ def _anchored_missed_unknown_raw_shape(track, previous, padding, source):
     return shape if not shape.is_empty and shape.is_valid else None
 
 
+def _anchored_missed_unconditioned_moving_raw_shape(
+        track, previous, padding, source):
+    """Carry a freshly C3-proved unconditioned track for at most 0.6 s."""
+    if (not isinstance(track, dict) or not isinstance(previous, dict) or
+            previous.get('mapped_physical_infrastructure_raw_only') is not True or
+            previous.get('motion') != 'MOVING' or
+            previous.get('ever_road_motion_conditioned') is not False or
+            track.get('motion') != 'MOVING' or
+            track.get('missed') is not True or
+            track.get('velocity_valid') is not True or
+            track.get('road_motion_conditioned') is not False):
+        return None
+    last = previous.get('last_observed_track')
+    if (not isinstance(last, dict) or
+            last.get('road_motion_conditioned') is not False):
+        return None
+    observed = track.get('observed_ns')
+    state_source = track.get('state_source_ns')
+    previous_observed = previous.get('observed_ns')
+    age = track.get('age_s')
+    if (type(source) is not int or type(observed) is not int or
+            type(state_source) is not int or state_source != source or
+            type(previous_observed) is not int or
+            not 0 <= observed - previous_observed <=
+                DERIVED_TRACK_FRESHNESS_NS or
+            isinstance(age, bool) or not isinstance(age, (int, float)) or
+            not math.isfinite(age) or not 0. <= age <= .6 or
+            not 0 <= source - observed <= DERIVED_TRACK_FRESHNESS_NS):
+        return None
+    raw = _exact_track_raw_shape(track, padding)
+    if not _mapped_anchor_covers(previous, raw):
+        return None
+    anchor = previous.get('mapped_physical_infrastructure_anchor_shape')
+    shape = unary_union((anchor, raw))
+    return shape if not shape.is_empty and shape.is_valid else None
+
+
 def _mapped_missed_unknown_raw_shape(track, previous, runs, islands,
                                      current_proved_islands, proved_islands,
                                      padding, current_raw, source):
@@ -1621,6 +1704,9 @@ class SceneMemory:
             raw_shape=_mapped_unknown_raw_shape(
                 record,infrastructure_runs,static_islands,padding,
                 mapped_current)
+            if raw_shape is None:
+                raw_shape=_mapped_unconditioned_moving_raw_shape(
+                    record,static_islands,padding,mapped_current)
             if raw_shape is None:continue
             record['shape']=raw_shape
             record['mapped_physical_infrastructure_raw_only']=True
@@ -1736,10 +1822,15 @@ class SceneMemory:
             anchored_missed_shape=None
             retained_unclassified_shape=None
             fresh_mapped_proof=False
+            fresh_mapped_unconditioned_proof=False
             continued_mapped_raw=False
             if track['missed']:
                 anchored_missed_shape=_anchored_missed_unknown_raw_shape(
                     track,previous,padding,source)
+                if anchored_missed_shape is None:
+                    anchored_missed_shape=\
+                        _anchored_missed_unconditioned_moving_raw_shape(
+                            track,previous,padding,source)
                 if anchored_missed_shape is not None:
                     mapped_missed_shape=anchored_missed_shape
                 else:
@@ -1790,6 +1881,9 @@ class SceneMemory:
             ever_classified_actor=bool(
                     previous.get('ever_classified_actor') is True or
                     track.get('motion') in ('MOVING','STATIC'))
+            ever_road_motion_conditioned=bool(
+                    previous.get('ever_road_motion_conditioned') is True or
+                    track.get('road_motion_conditioned') is True)
             raw_collision_only=bool(
                 track.get('motion')=='UNKNOWN' and
                 not ever_velocity_valid and not ever_classified_actor and
@@ -1801,8 +1895,15 @@ class SceneMemory:
                 first_observed_track=first,
                 ever_velocity_valid=ever_velocity_valid,
                 ever_classified_actor=ever_classified_actor,
+                ever_road_motion_conditioned=ever_road_motion_conditioned,
                 unclassified_raw_collision_only=raw_collision_only)
-            if fresh_mapped_proof:
+            if not track.get('missed'):
+                mapped_shape=_mapped_unconditioned_moving_raw_shape(
+                    updated,static_islands,padding,mapped_current)
+                if mapped_shape is not None:
+                    shape=mapped_shape;updated['shape']=shape
+                    fresh_mapped_unconditioned_proof=True
+            if fresh_mapped_proof or fresh_mapped_unconditioned_proof:
                 updated['mapped_physical_infrastructure_raw_only']=True
                 updated['mapped_physical_infrastructure_anchor_shape']=shape
                 updated['mapped_physical_infrastructure_anchor_observed_ns']=\

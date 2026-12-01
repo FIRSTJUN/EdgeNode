@@ -26,7 +26,15 @@ class Static20PlanningNode(PlanningNode):
             from .normal_clearance import extend_normal_cache
             steering_bound=math.tan(self.get_parameter('avoidance_max_front_steer_normalized').value*
                 self.get_parameter('avoidance_max_wheel_angle_rad').value)/old.body.wheelbase_m
+            # Keep the normal reference outside the same physical registration
+            # envelope used for C3 returns plus NORMAL's unchanged body floor.
+            # Observation padding remains part of each live raw solid and is
+            # not used to erase a return; any larger real shape still stops.
+            # B2 lane markings retain only the ordinary tracking margin.
+            physical_margin=(old.config.tracking_limit_m+
+                2.*old.config.obstacle_margin_m)
             self._phase_b_normal_clearance=extend_normal_cache(old.network,old.body,
+                physical_margin=physical_margin,
                 steering_curvature_limit=steering_bound)
             self.get_logger().info('B normal reference clearance: '+json.dumps(self._phase_b_normal_clearance,sort_keys=True))
         self._phase_b_plan_timer=next(t for t in self.timers if t.callback==self.plan)

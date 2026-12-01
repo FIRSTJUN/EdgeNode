@@ -17,6 +17,23 @@ class Boundaries:
         return 'FORBIDDEN_OR_PHYSICAL_BOUNDARY' if Polygon(polygon).intersects(self.geometry) else ''
 
 
+class SplitBoundaries:
+    def __init__(self):
+        # The long B2 line is deliberately inside the stronger C3 margin but
+        # outside the ordinary .15 m tracking margin.  Only the short C3 line
+        # is allowed to drive the stronger correction.
+        self.lane=LineString([(0.,1.4),(22.,1.4)])
+        self.physical=LineString([(7.,1.57),(15.,1.57)])
+    def swept_reason(self,polygon):
+        shape=Polygon(polygon)
+        if shape.intersects(self.physical):return 'PHYSICAL_BOUNDARY_COLLISION:C3'
+        if shape.intersects(self.lane):return 'LANE_BOUNDARY_COLLISION:B2'
+        return ''
+    def physical_swept_reason(self,polygon):
+        return ('PHYSICAL_BOUNDARY_COLLISION:C3' if
+            Polygon(polygon).intersects(self.physical) else '')
+
+
 class Road:
     source='synthetic measured road fixture'
     def __init__(self,shape=None):self.shape=shape if shape is not None else Polygon([(-5,-2),(85,-2),(85,1.5),(-5,1.5)])
@@ -66,3 +83,19 @@ def test_existing_successful_a_cache_is_preserved_and_only_optional_failed_entry
     assert cache[('existing',BODY,.15)] is original
     assert cache[('tight',BODY,.15)][0] is not None
     assert len(audit)==1 and audit[0]['selected']
+
+
+def test_short_link_uses_physical_margin_without_hardening_b2_lane_marking():
+    points=tuple((float(x),0.,0.) for x in range(23))
+    boundaries=SplitBoundaries();road=Road(
+        Polygon([(-5,-2),(27,-2),(27,2),(-5,2)]))
+    assert not clearance_reason(points,boundaries,road,BODY,.15)
+    assert clearance_reason(points,boundaries,road,BODY,.15,
+        physical_margin=.8).startswith('PHYSICAL_BOUNDARY_COLLISION:')
+    path,certificate=centered_reference(points,boundaries,road,BODY,.15,
+        physical_margin=.8)
+    assert path is not None
+    assert certificate['physical_boundary_margin_m']==.8
+    assert certificate['requested_offset_m']<0.
+    assert not clearance_reason(path,boundaries,road,BODY,.15,
+        physical_margin=.8)

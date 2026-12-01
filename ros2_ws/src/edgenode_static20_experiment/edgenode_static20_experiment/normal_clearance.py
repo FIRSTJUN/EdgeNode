@@ -23,12 +23,18 @@ def candidate_path(points, offset, *, spacing=.25):
     import numpy as np
     from scipy.interpolate import make_interp_spline
     lengths=arc(points);total=lengths[-1]
-    if total<35.:raise ValueError('insufficient native support')
+    if total<12.:raise ValueError('insufficient native support')
+    # Short native links occur between ordinary K-City lane sections.  Keep
+    # the same zero offset/slope/curvature at both ends, but scale the lateral
+    # ramp to the available link instead of rejecting every link below 35 m.
+    # Three equal windows leave a full-offset middle while avoiding a sharp
+    # one-sided correction at a link boundary.
+    ramp=min(18.,total/3.)
     count=max(6,math.ceil(total/5.))
     stations=np.linspace(0.,total,count+1);targets=[]
     for station in stations:
         point,tangent=sample(points,float(station),lengths)
-        shift=offset*smooth_window(float(station),total)
+        shift=offset*smooth_window(float(station),total,ramp)
         targets.append([point[0]-tangent[1]*shift,point[1]+tangent[0]*shift])
     conditions=[]
     for station in (0.,total):
@@ -42,11 +48,23 @@ def candidate_path(points, offset, *, spacing=.25):
     return (tuple(points[0]),)+path[1:-1]+(tuple(points[-1]),)
 
 
-def clearance_reason(path, boundaries, road, body, margin):
+def clearance_reason(path, boundaries, road, body, margin, *,
+                     physical_margin=None):
+    physical_margin=margin if physical_margin is None else physical_margin
+    if (not all(math.isfinite(value) and value>=0.
+                for value in (margin,physical_margin)) or
+            physical_margin<margin):
+        return 'INVALID_NORMAL_CLEARANCE_MARGIN'
     previous=None
     for pose in poses(path):
-        polygon=inflate(swept_body(body,previous or pose,pose),margin)
+        swept=swept_body(body,previous or pose,pose)
         previous=pose
+        if physical_margin>margin:
+            physical=getattr(boundaries,'physical_swept_reason',None)
+            if physical is None:return 'PHYSICAL_BOUNDARY_UNAVAILABLE'
+            reason=physical(inflate(swept,physical_margin))
+            if reason:return reason
+        polygon=inflate(swept,margin)
         reason=boundaries.swept_reason(polygon)
         if reason:return reason
         if not road.covers(polygon):return 'MEASURED_ROAD_CONTAINMENT_UNPROVEN'
@@ -54,10 +72,13 @@ def clearance_reason(path, boundaries, road, body, margin):
 
 
 def centered_reference(points, boundaries, road, body, margin=.15,
+                       physical_margin=None,
                        steering_curvature_limit=math.tan(.7*.610865)/2.84):
     """Finite small-offset search with full proof, including unchanged ends."""
     if road is None:return None,'MEASURED_ROAD_UNAVAILABLE'
-    if not clearance_reason(points,boundaries,road,body,margin):
+    physical_margin=margin if physical_margin is None else physical_margin
+    if not clearance_reason(points,boundaries,road,body,margin,
+            physical_margin=physical_margin):
         return None,'ORIGINAL_ALREADY_HAS_TRACKING_CLEARANCE'
     original_peak=max(map(abs,curvatures(points)),default=math.inf)
     # The normal speed planner still limits lateral acceleration from the
@@ -71,7 +92,8 @@ def centered_reference(points, boundaries, road, body, margin=.15,
             candidate=candidate_path(points,offset)
             peak=max(map(abs,curvatures(candidate)),default=math.inf)
             reason='NORMAL_CENTER_CURVATURE' if peak>curvature_bound else clearance_reason(
-                candidate,boundaries,road,body,margin)
+                candidate,boundaries,road,body,margin,
+                physical_margin=physical_margin)
         except ValueError as error:
             reason=str(error)
         if reason:
@@ -87,6 +109,7 @@ def centered_reference(points, boundaries, road, body, margin=.15,
             continue
         return candidate,dict(source=road.source,algorithm='B_MAP_ONLY_C2_NORMAL_CENTER',
             requested_offset_m=offset,max_center_shift_m=shift,tracking_margin_m=margin,
+            physical_boundary_margin_m=physical_margin,
             max_curvature_inv_m=peak,original_max_curvature_inv_m=original_peak,
             curvature_bound_inv_m=curvature_bound,endpoint_preserved=True,endpoint_derivatives_preserved=True,
             full_link_swept_body_proved=True,unchanged_caps_are_not_reclassified=False,
@@ -95,7 +118,8 @@ def centered_reference(points, boundaries, road, body, margin=.15,
     return None,rejected
 
 
-def extend_normal_cache(network,body,margin=.15,*,steering_curvature_limit=math.tan(.7*.610865)/2.84):
+def extend_normal_cache(network,body,margin=.15,*,physical_margin=None,
+                        steering_curvature_limit=math.tan(.7*.610865)/2.84):
     """Reuse the existing route correction seam without changing v61 or A."""
     cache=getattr(network,'_normal_center_cache',{})
     audit=[]
@@ -106,7 +130,8 @@ def extend_normal_cache(network,body,margin=.15,*,steering_curvature_limit=math.
         link=network.links[identifier]
         if link.get('link_type') not in ('6',6):continue
         path,certificate=centered_reference(link['points'],network.boundaries,
-            network.road_corridor,body,margin,steering_curvature_limit)
+            network.road_corridor,body,margin,physical_margin,
+            steering_curvature_limit)
         if path is not None:
             certificate=dict(certificate,link=identifier)
             cache[key]=(path,certificate)
