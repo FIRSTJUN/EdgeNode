@@ -1507,7 +1507,8 @@ class SceneMemory:
     def tracks(self):return self.static.tracks
     @property
     def cells(self):return self.static.cells+list(self.vehicles.values())
-    def exact_path_sweeps_clear(self,rows,body_margin,reference_margin):
+    def exact_path_sweeps_clear(self,rows,body_margin,reference_margin,
+            tracking_limit):
         """Prove the unchanged NORMAL body/axle predicates have no hit.
 
         NORMAL historically queries the obstacle STRtree once for every path
@@ -1524,18 +1525,29 @@ class SceneMemory:
         # the probe radius by sec(pi/64), making every chord lie outside the
         # requested Euclidean-distance circle instead of inside it.
         chord_scale=1./math.cos(math.pi/64.)
+        metadata_by_identity=getattr(
+            self,'collision_metadata_by_identity',{})
+        def prepared_probe(shape,margin):
+            radius=(float(margin)+1e-9)*chord_scale
+            cached=getattr(shape,'prepared_buffer',None)
+            if callable(cached):return cached(radius)
+            probe=shape.buffer(radius)
+            return probe,prep(probe)
         for _,body,axle in rows:
             for shape,margin in ((body,body_margin),
                                  (axle,reference_margin)):
-                radius=(float(margin)+1e-9)*chord_scale
-                cached=getattr(shape,'prepared_buffer',None)
-                if callable(cached):
-                    probe,prepared=cached(radius)
-                else:
-                    probe=shape.buffer(radius);prepared=prep(probe)
-                if any(prepared.intersects(obstacle)
-                        for obstacle in self.tree.query(probe)):
-                    return False
+                probe,prepared=prepared_probe(shape,margin)
+                for obstacle in self.tree.query(probe):
+                    metadata=metadata_by_identity.get(id(obstacle),{})
+                    effective=(min(float(margin),float(tracking_limit))
+                        if isinstance(metadata,dict) and
+                        metadata.get('solid_source')=='MAPPED_CURRENT_RAW' and
+                        metadata.get('paired_physical_face_proof') is True
+                        else float(margin))
+                    candidate_prepared=prepared
+                    if effective<float(margin):
+                        _,candidate_prepared=prepared_probe(shape,effective)
+                    if candidate_prepared.intersects(obstacle):return False
         return True
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
         timing={};started=time.perf_counter();mark=started

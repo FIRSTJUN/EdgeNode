@@ -270,7 +270,8 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             try:
                 proved_clear=bool(exact_clear(path_sweeps,
                     self.config.obstacle_margin_m,
-                    self.config.reference_clearance_m))
+                    self.config.reference_clearance_m,
+                    self.config.tracking_limit_m))
             except Exception:
                 # An acceleration is never allowed to become a free-space
                 # assumption.  Fall back to the original ordered predicate.

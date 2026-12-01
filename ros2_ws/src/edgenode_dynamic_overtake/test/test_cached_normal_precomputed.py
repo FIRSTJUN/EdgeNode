@@ -71,11 +71,28 @@ def test_path_sweep_clear_proof_never_excludes_an_original_distance_hit():
     for obstacle in obstacles:
         assert body.distance(obstacle) <= .25 or axle.distance(obstacle) <= .2
         memory.tree = STRtree((obstacle,))
-        assert not memory.exact_path_sweeps_clear(rows, .25, .2)
+        assert not memory.exact_path_sweeps_clear(rows, .25, .2, .15)
 
     far = Polygon(((.9, 1.4), (1.1, 1.4), (1.1, 1.5), (.9, 1.5)))
     memory.tree = STRtree((far,))
-    assert memory.exact_path_sweeps_clear(rows, .25, .2)
+    assert memory.exact_path_sweeps_clear(rows, .25, .2, .15)
+
+
+def test_path_sweep_proof_uses_the_same_paired_physical_face_margin():
+    memory = SceneMemory(lambda: {})
+    body = polygon(((0., -1.), (2., -1.), (2., 1.), (0., 1.)))
+    axle = line(((0., 0.), (2., 0.)))
+    rows = ((0, body, axle),)
+    obstacle = Polygon(((.9, 1.2), (1.1, 1.2), (1.1, 1.3), (.9, 1.3)))
+    memory.tree = STRtree((obstacle,))
+    memory.collision_metadata_by_identity = {id(obstacle): dict(
+        solid_source='MAPPED_CURRENT_RAW',
+        paired_physical_face_proof=True)}
+    assert abs(body.distance(obstacle)-.2) < 1e-12
+    assert memory.exact_path_sweeps_clear(rows, .25, .2, .15)
+
+    memory.collision_metadata_by_identity = {}
+    assert not memory.exact_path_sweeps_clear(rows, .25, .2, .15)
 
 
 def test_possible_batch_hit_falls_back_to_original_first_conflict_context():
