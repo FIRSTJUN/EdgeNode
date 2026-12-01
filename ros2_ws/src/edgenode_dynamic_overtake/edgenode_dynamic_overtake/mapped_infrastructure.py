@@ -37,6 +37,35 @@ def _shape(piece):
     return result if result.is_valid and not result.is_empty and result.area > 0. else None
 
 
+def _lazy_collision_shape(piece):
+    """Decode the same convex footprint after NORMAL hull normalization.
+
+    The coherent observation scene deliberately keeps its strict eight-point
+    wire format and continues through ``_shape`` above.  NORMAL safety first
+    applies ``obstacle_polygons()``, however, so the identical rectangle can
+    reach the lazy, collision-only C3 proof as a three-to-eight vertex convex
+    hull.  Requiring eight points here made map provenance depend on whether
+    collinear edge midpoints survived that normalization.
+
+    Accept only a finite, valid convex representation with no more vertices
+    than the original footprint.  Every geometric C3 alignment, compactness,
+    registration and whole-body gate below remains unchanged.
+    """
+    if (not isinstance(piece, (list, tuple)) or
+            not 3 <= len(piece) <= 8):
+        return None
+    try:
+        values = tuple((float(point[0]), float(point[1])) for point in piece)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not all(math.isfinite(value) for point in values for value in point):
+        return None
+    result = Polygon(values)
+    if result.is_empty or not result.is_valid or result.area <= 0.:
+        return None
+    return result if result.equals(result.convex_hull) else None
+
+
 def _artifact_digests(values, prefix):
     result = set()
     for value in values:
@@ -568,7 +597,7 @@ class MappedPhysicalInfrastructureFilter:
                 not 0.<=observation_padding_m<=.25):
             return None
         measurement_tolerance=float(observation_padding_m)
-        shape=_shape(piece)
+        shape=_lazy_collision_shape(piece)
         records=self._pinned_records()
         if shape is None or not records:return None
         # NORMAL's direct obstacle groups can contain a current main-LiDAR

@@ -319,6 +319,25 @@ def test_single_face_margin_proof_is_lazy_and_keeps_frame_classifier_generic():
     assert proof['raw_margin_only'] is True
 
 
+def test_lazy_single_face_proof_accepts_normalized_convex_hull():
+    classifier,_,_=paired_face_fixture()
+    original=footprint(8.,9.8,-.1,.2)
+    normalized=list(Polygon(original).convex_hull.exterior.coords)[:-1]
+    assert len(normalized)==4
+    proof=classifier.single_physical_face_margin_proof(normalized)
+    assert proof['evidence_mode']==\
+        'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_LAZY_RAW'
+    assert proof['raw_margin_only'] is True
+
+    metadata=LazyCollisionMetadata(
+        {7:dict(solid_source='CURRENT_RAW',
+            paired_physical_face_proof=False)},
+        {7:normalized},classifier.single_physical_face_margin_proof)
+    resolved=metadata.get(7)
+    assert resolved['solid_source']=='MAPPED_CURRENT_RAW'
+    assert resolved['paired_physical_face_proof'] is True
+
+
 def test_single_face_lazy_proof_uses_bounded_registration_tolerance_and_tags_raw():
     classifier,_,_=paired_face_fixture()
     # Parallel short raw face is separated from the exact pinned line by the
