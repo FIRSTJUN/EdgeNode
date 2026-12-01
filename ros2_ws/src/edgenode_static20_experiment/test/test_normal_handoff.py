@@ -20,6 +20,24 @@ def test_clear_normal_path_keeps_phase_a_guard_and_never_invokes_lateral_plannin
         assert result['phase_a_normal_guard_implementation_sha256'] and result['phase_b_implementation_sha256']
     finally:p.close()
 
+
+def test_clear_phase_a_scene_retires_stale_static20_confirmation(monkeypatch):
+    def forbidden(*args,**kwargs):raise AssertionError(
+        'stale duplicate memory must not invoke lateral planning')
+    monkeypatch.setattr(LaneCandidatePlanner,'plan',forbidden);p=planner()
+    stale=box(55,-1,2,4)
+    p.remembered=(stale,)
+    p._normal_tracks=[dict(solid=stale,count=2,misses=0,confirmed=True)]
+    p._normal_detection_frames=2;p._confirmed_path_obstacles=1
+    try:
+        result=p.plan(PATH,[],(0.,0.,0.),speed_kmh=20.,now_sec=0.,
+            observation_stamp_ns=1)
+        assert not result['blocked'] and not result['active']
+        assert p.remembered==() and p._normal_tracks==[]
+        assert p._confirmed_path_obstacles==0
+    finally:p.close()
+
+
 def test_b2_diagnostic_is_not_promoted_to_a_phase_b_stop(monkeypatch):
     def forbidden(*args,**kwargs):raise AssertionError('unexpected lateral planner invocation')
     monkeypatch.setattr(LaneCandidatePlanner,'plan',forbidden)

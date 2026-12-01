@@ -70,7 +70,17 @@ class Static20Planner(LaneCandidatePlanner):
             if normal['blocked']:
                 self._failure_context=normal.get('failure_context',{});return self.stop('B_NORMAL_'+normal['reason'])
             conflict=normal.get('phase_a_normal_safety',{}).get('first_conflict_distance_m')
-            if (conflict is None and not self.remembered) or not self._preparation_conflict(reference,groups):
+            if conflict is None:
+                # Phase A owns the unified current + confirmed-static scene.
+                # Do not let Static20's separate confirmation cache resurrect
+                # a road-surface fragment after SENSOR_HOLD when that owner
+                # proves the route clear.  A real occluded obstacle remains in
+                # Phase A's confirmed occupancy and therefore still reports a
+                # conflict here.
+                self.remembered=();self._normal_tracks=[]
+                self._normal_detection_frames=self._confirmed_path_obstacles=0
+                self._hazards=();self._detection_trigger_m=None
+            if conflict is None or not self._preparation_conflict(reference,groups):
                 self._last_pose=pose;self._detected_count=normal['detected_object_count'];self._path_obstacle_count=normal['path_obstacle_count']
                 result=self._result(reference);result.update(active=False,speed_cap_kmh=normal['speed_cap_kmh'],
                     phase_a_normal_guard_implementation_sha256=normal['phase_a_implementation_sha256'],
