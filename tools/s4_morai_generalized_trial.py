@@ -104,7 +104,8 @@ def evidence_row(row):
     'provider','mapped_decode','static_retirement','static_partition',
     'static_update','static_memory','identity_association',
     'vehicle_geometry','retirement_and_index','collision_solids_all',
-    'collision_solids_indexed','total'),
+    'collision_solids_indexed','same_source_collision_reused',
+    'pose_retirement_deferred_conservatively','total'),
    'normal_safety_timing_ms':(
     'input_and_map','occupancy','measured_body','path_conflict',
     'visibility','total'),

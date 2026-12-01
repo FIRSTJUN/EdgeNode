@@ -1238,6 +1238,34 @@ class SceneMemory:
         timing={};started=time.perf_counter();mark=started
         value=self.provider();scene=value.get('observation_scene',{});source=scene.get('source_ns')
         timing['provider']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        # Planning can validate one admitted sensor transaction more than once
+        # before the next source arrives.  Its current raw collision polygons,
+        # static history and non-missed vehicle shapes are immutable for that
+        # transaction, so rebuilding all GEOS parts and the same STRtree only
+        # adds callback contention.  Keep an exact immutable observation key;
+        # a changed auxiliary view cannot accidentally reuse the old index.
+        #
+        # Missed tracks are deliberately excluded: their projected collision
+        # envelope depends on ``now`` even while the source stamp is fixed.
+        # Pose-based behind retirement may wait for the next distinct source;
+        # retaining a solid slightly longer is conservative and never proves
+        # free space.
+        observation_key=tuple(tuple(tuple(float(value) for value in point)
+            for point in piece) for piece in observed)
+        reuse=getattr(self,'_collision_source_reuse',None)
+        tracks=value.get('tracks',()) if isinstance(value,dict) else ()
+        time_dependent=any(isinstance(track,dict) and track.get('missed')
+            for track in tracks)
+        if (not time_dependent and reuse is not None and reuse[0] is value and
+                reuse[1:]==(source,stamp,float(padding),observation_key)):
+            timing.update(same_source_collision_reused=True,
+                pose_retirement_deferred_conservatively=True,
+                total=(time.perf_counter()-started)*1000.)
+            self.timing_ms=timing
+            self.debug=dict(self.debug,
+                same_source_collision_reused=True,
+                pose_retirement_deferred_conservatively=True)
+            return self.geometry
         infrastructure=value.get('mapped_physical_infrastructure_nontraffic',{})
         scene_points=scene.get('points',[]) if isinstance(scene,dict) else []
         def key(piece):
@@ -1699,4 +1727,6 @@ class SceneMemory:
                 if type(record.get('owner_id'))is int),
                 key=lambda row:(row['alias_id'],row['owner_id'])),
             retained_vehicle_evidence=[dict(tracker_session_id=name[0],track_id=name[1],observed_ns=record['observed_ns'],motion=record['motion'],bounds=record['shape'].bounds) for name,record in self.vehicles.items()])
+        self._collision_source_reuse=(value,source,stamp,float(padding),
+            observation_key)
         return self.geometry

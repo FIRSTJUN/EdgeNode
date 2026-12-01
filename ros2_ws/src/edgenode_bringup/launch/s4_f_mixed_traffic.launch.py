@@ -66,7 +66,12 @@ def generate_launch_description():
         DeclareLaunchArgument('localization_trace_file', default_value=''),
         DeclareLaunchArgument('planning_callback_scheduling',
             default_value='serialized_priority_rpc'),
-        DeclareLaunchArgument('planning_cpu_affinity', default_value=''),
+        # Fixed 16-core MORAI host measurement: Planning owns 4--7, MORAI's
+        # saturated main thread remains on 11, and the remaining ROS nodes use
+        # the disjoint support set below.
+        DeclareLaunchArgument('planning_cpu_affinity', default_value='4-7'),
+        DeclareLaunchArgument('support_cpu_affinity',
+            default_value='0-3,8-10,12-15'),
         DeclareLaunchArgument('perception_input_scheduling',
             default_value='serialized_drain_fast_ground'),
         DeclareLaunchArgument('coordinated_reference_depth', default_value='2'),
@@ -104,6 +109,7 @@ def generate_launch_description():
         'native_global_handoff_m',
         'use_source_gps_velocity', 'localization_trace_file',
         'planning_callback_scheduling', 'planning_cpu_affinity',
+        'support_cpu_affinity',
         'perception_input_scheduling',
         'coordinated_reference_depth', 'native_support_bounds',
         'native_ground_neighbors', 'exact_point_filter',

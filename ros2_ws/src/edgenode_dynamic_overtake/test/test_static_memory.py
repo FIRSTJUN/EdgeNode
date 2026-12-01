@@ -91,6 +91,57 @@ def test_drivable_history_filter_retains_onroad_occlusion_and_reuses_exact_parts
         part.wkb for part in memory.geometry.geoms)
 
 
+def test_same_source_reuses_exact_collision_index_only_for_immutable_geometry():
+    source={'value':None}
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    piece=_octagon(20.,1.)
+    source['value']=dict(source_stamp_ns=1,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=1,points=list(piece)))
+    first=memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=1,now=0.)
+    first_tree=memory.tree
+
+    duplicate=memory.update(([tuple(point) for point in piece],),index,2.,1.12,.1,
+        pose=(2.,0.,0.),stamp=1,now=.05)
+    assert duplicate is first and memory.tree is first_tree
+    assert memory.timing_ms['same_source_collision_reused'] is True
+    assert memory.debug['pose_retirement_deferred_conservatively'] is True
+
+    # A same-stamp auxiliary/raw change is still current collision evidence.
+    # It must rebuild rather than inherit the previous source index.
+    changed=_octagon(40.,1.)
+    rebuilt=memory.update((changed,),index,2.,1.12,.1,
+        pose=(2.,0.,0.),stamp=1,now=.06)
+    assert memory.tree is not first_tree
+    assert not memory.timing_ms.get('same_source_collision_reused',False)
+    assert rebuilt.intersects(Polygon(changed).centroid)
+
+
+def test_same_source_missed_track_recomputes_time_dependent_collision_shape():
+    source={'value':None}
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    piece=_octagon(20.,0.)
+    track=dict(id=7,observed_ns=1,state_source_ns=0,
+        source_footprints_raw=[piece],missed=True,motion='UNKNOWN',
+        center_xy=(20.5,.5),velocity_xy_mps=(1.,0.),heading_rad=0.,
+        covariance=np.diag((.01,.01,.01,.01)).tolist(),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        road_motion_conditioned=False,velocity_valid=False,usable=False)
+    source['value']=dict(source_stamp_ns=1,tracker_session_id='session',
+        tracks=[track],observation_scene=dict(source_ns=1,points=list(piece)))
+    memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=1,now=1.)
+    first_tree=memory.tree
+    memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=1,now=1.1)
+    assert memory.tree is not first_tree
+    assert not memory.timing_ms.get('same_source_collision_reused',False)
+
+
 def test_stale_derived_vehicle_cannot_reenter_collision_memory_but_current_raw_remains():
     source={'value':None}
     memory=SceneMemory(lambda:source['value'],
