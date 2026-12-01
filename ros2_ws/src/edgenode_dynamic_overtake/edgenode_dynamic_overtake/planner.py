@@ -1380,12 +1380,41 @@ class DynamicPlanner(Static20Planner):
         return result
     def _forward_uncertainty(self,value,memory,pose):
         forward=np.array((math.cos(pose[2]),math.sin(pose[2])))
+        session=value.get('tracker_session_id') if isinstance(value,dict) else None
+        vehicles=getattr(memory,'vehicles',{})
         for track in value.get('tracks',[]):
             if track.get('motion') not in ('UNKNOWN','MOVING'):continue
+            # A never-classified UNKNOWN is raw collision evidence, not yet a
+            # traffic actor.  Its exact current surface (or the bounded 0.6 s
+            # retained surface for a missed row) is already checked by the
+            # normal body/path/braking guard.  Do not additionally impose the
+            # legacy 5 km/h traffic-reacquisition cap merely because its map
+            # centroid is ahead.  Lateral D/F admission remains closed because
+            # this method grants only NORMAL longitudinal speed.
+            if (track.get('motion')=='UNKNOWN' and
+                    track.get('usable') is False and
+                    track.get('velocity_valid') is False):
+                raw=track.get('source_footprints_raw')
+                age=track.get('age_s')
+                raw_valid=bool(isinstance(raw,(list,tuple)) and raw and
+                    all(isinstance(piece,(list,tuple)) and len(piece)==8
+                        for piece in raw) and
+                    isinstance(age,(int,float)) and
+                    not isinstance(age,bool) and math.isfinite(age) and
+                    0.<=age<=.6)
+                retained=(vehicles.get((session,track.get('id')),{}).get(
+                    'unclassified_raw_collision_only') is True)
+                if ((raw_valid and track.get('missed') is False) or
+                        (retained and isinstance(age,(int,float)) and
+                         not isinstance(age,bool) and math.isfinite(age) and
+                         0.<=age<=.6)):
+                    continue
             center=track.get('center_xy')
             if center is None or float((np.asarray(center)-np.asarray(pose[:2]))@forward)>=0.:return True
-        for record in getattr(memory,'vehicles',{}).values():
+        for record in vehicles.values():
             if record.get('mapped_physical_infrastructure_raw_only') is True:
+                continue
+            if record.get('unclassified_raw_collision_only') is True:
                 continue
             if record.get('motion') not in ('UNKNOWN','MOVING'):continue
             shape=record.get('shape')

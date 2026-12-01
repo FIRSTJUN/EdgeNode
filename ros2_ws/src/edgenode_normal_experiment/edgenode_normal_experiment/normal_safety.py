@@ -190,6 +190,21 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             if isinstance(metadata,dict):
                 context['solid_metadata']=dict(metadata)
             return context
+        def collision_margin(solid,requested):
+            metadata=getattr(
+                self.occupancy,'collision_metadata_by_identity',{}).get(
+                    id(solid),{})
+            if (isinstance(metadata,dict) and
+                    metadata.get('solid_source')=='MAPPED_CURRENT_RAW' and
+                    metadata.get('paired_physical_face_proof') is True):
+                # The exact current raw solid remains in the query, and the
+                # immutable C3 whole-body gate remains fail-closed.  Avoid
+                # counting the generic obstacle margin a second time for the
+                # same two proved physical faces; keep the configured tracking
+                # margin, so a real body contact or tracking-risk contact still
+                # stops normally.
+                return min(requested,self.config.tracking_limit_m)
+            return requested
         def near_either(first,first_margin,second=None,second_margin=0.,
                         labels=('BODY_DISTANCE','REFERENCE_DISTANCE'),
                         phase='MEASURED_BODY'):
@@ -206,6 +221,7 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
                 max(row[3] for row in expanded))
             for solid in tree.query(_query_box(query_bounds)):
                 for shape,margin,label in pairs:
+                    margin=collision_margin(solid,margin)
                     distance=shape.distance(solid)
                     if distance<=margin:
                         self._collision_context=collision_context(solid,
@@ -217,13 +233,15 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         actual=Polygon(self.body.polygon(*pose));nearest=tree.nearest(actual)
         self._min_clearance=actual.distance(nearest)
         axle_probe=LineString((pose[:2],(pose[0]+1e-10,pose[1])))
-        measured_collision=self._min_clearance<=self.config.obstacle_margin_m
+        measured_margin=collision_margin(
+            nearest,self.config.obstacle_margin_m)
+        measured_collision=self._min_clearance<=measured_margin
         if measured_collision:
             self._collision_context=collision_context(nearest,
                 phase='MEASURED_BODY',
                 gate='BODY_NEAREST_DISTANCE',
                 distance_m=float(self._min_clearance),
-                required_m=float(self.config.obstacle_margin_m))
+                required_m=float(measured_margin))
         else:
             measured_collision=near_either(actual,
                 self.config.obstacle_margin_m,axle_probe,

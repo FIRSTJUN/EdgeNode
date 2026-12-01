@@ -67,6 +67,7 @@ class MappedPhysicalInfrastructureFilter:
         self.track_support_band_m = min(1., 2. * self.band_m)
         self.maximum_gap_m = float(gap)
         self.body_length_m = float(body.length_m)
+        self.compact_face_limit_m = .5 * self.body_length_m
         self.minimum_run_m = float(minimum_body_lengths * body.length_m)
         self.minimum_sparse_span_m = 3. * self.body_length_m
         # Match the existing obstacle-margin registration floor.  Current raw
@@ -236,6 +237,67 @@ class MappedPhysicalInfrastructureFilter:
             if self._line_support_prepared[index].covers(shape):
                 result.append((index, identifier, line))
         return tuple(result)
+
+    @staticmethod
+    def _local_line_tangent(line, station):
+        radius=min(.25,.25*line.length)
+        first=line.interpolate(max(0.,station-radius))
+        second=line.interpolate(min(line.length,station+radius))
+        dx=second.x-first.x;dy=second.y-first.y
+        length=math.hypot(dx,dy)
+        return None if length<=1e-9 else (dx/length,dy/length)
+
+    def _paired_physical_faces(self, shape):
+        """Bind one compact return crossing two separated pinned C3 faces.
+
+        A short curb/guardrail return need not form the four-body continuous
+        run used to retire a synthetic traffic track.  It can nevertheless
+        carry stronger map evidence: the exact polygon intersects two
+        independently pinned, locally parallel physical faces whose closest
+        stations are farther apart than both registration bands.  A corner,
+        one line, a vehicle-length side, or mere proximity cannot pass.
+
+        This proof never removes the raw polygon.  It only labels the duplicate
+        physical-boundary representation so NORMAL can use the unchanged
+        tracking margin while the original C3 whole-body gate remains active.
+        """
+        rectangle=shape.minimum_rotated_rectangle
+        if rectangle.geom_type!='Polygon':return None
+        coordinates=list(rectangle.exterior.coords)[:4]
+        edges=[math.dist(first,second) for first,second in
+            zip(coordinates,coordinates[1:]+coordinates[:1])]
+        if (len(edges)!=4 or max(edges,default=math.inf)>
+                self.compact_face_limit_m+1e-9):
+            return None
+        records=self._pinned_records()
+        if not records or self._tree is None:return None
+        candidates=[];centroid=shape.centroid
+        for candidate in self._tree.query(shape):
+            if hasattr(candidate,'geom_type'):
+                index=self._by_geometry.get(id(candidate))
+                if index is None:continue
+            else:index=int(candidate)
+            identifier,line=records[index]
+            if not line.intersects(shape):continue
+            station=line.project(centroid)
+            point=line.interpolate(station)
+            tangent=self._local_line_tangent(line,station)
+            if tangent is None:continue
+            candidates.append((index,identifier,point,tangent))
+        separation=2.*self.band_m
+        alignment=math.cos(math.radians(20.))
+        for position,first in enumerate(candidates):
+            for second in candidates[position+1:]:
+                if first[1]==second[1]:continue
+                distance=first[2].distance(second[2])
+                dot=abs(first[3][0]*second[3][0]+first[3][1]*second[3][1])
+                if distance>separation+1e-9 and dot>=alignment:
+                    return dict(source_ids=tuple(sorted((first[1],second[1]))),
+                        face_separation_m=float(distance),
+                        minimum_face_separation_m=float(separation),
+                        evidence_mode=
+                            'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW')
+        return None
 
     @staticmethod
     def _interval(line, shape):
@@ -713,6 +775,7 @@ class MappedPhysicalInfrastructureFilter:
         retained = []
         used_islands = {}
         mapped_current_raw = []
+        mapped_current_keys = set()
         raw_islands = self._raw_islands(current_pieces,current_bounds)
         for (_,piece,shape,_), island in zip(current_pieces, raw_islands):
             if island is None:
@@ -725,9 +788,22 @@ class MappedPhysicalInfrastructureFilter:
                     island['maximum_outside_area_m2'])
             used_islands[key] = island
             mapped_current_raw.append(piece)
+            mapped_current_keys.add(_piece_key(piece))
         timing['raw_islands']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         timing['raw_islands_detail']=dict(
             getattr(self,'_raw_islands_timing_ms',{}))
+        paired_faces=[];paired_by_shape_identity={}
+        for _,piece,shape,piece_key in current_pieces:
+            paired=self._paired_physical_faces(shape)
+            paired_by_shape_identity[id(shape)]=paired
+            if paired is None:continue
+            paired_faces.append(dict(paired,
+                source_ids=list(paired['source_ids']),footprint=[
+                    list(point[:2]) for point in piece]))
+            if piece_key not in mapped_current_keys:
+                mapped_current_raw.append(piece)
+                mapped_current_keys.add(piece_key)
+        timing['paired_physical_faces']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         # Island ownership is the first authoritative classifier in the
         # original decision order.  Resolve it before scanning every current
         # return against all pinned C3 lines.  If every eligible UNKNOWN is
@@ -735,11 +811,22 @@ class MappedPhysicalInfrastructureFilter:
         # change the excluded-track result and are not decoded by SceneMemory
         # (there is no active line source id).  Current raw collision geometry
         # and the exact island covers/distance predicates remain unchanged.
-        track_islands=[];unresolved_current_unknown=False
+        track_islands=[];track_paired_faces=[];unresolved_current_unknown=False
         for _,shapes in track_rows:
             island = self._track_island(shapes) if shapes is not None else None
             track_islands.append(island)
+            paired=None
             if shapes is not None and island is None:
+                # ``_current_track_shapes`` returns the exact objects decoded
+                # above. Reuse their paired-face result instead of repeating
+                # the same two-line GEOS queries for every track owner.
+                matches=[paired_by_shape_identity.get(id(shape))
+                    for shape in shapes]
+                if (matches and all(match is not None for match in matches) and
+                        len({match['source_ids'] for match in matches})==1):
+                    paired=matches[0]
+            track_paired_faces.append(paired)
+            if shapes is not None and island is None and paired is None:
                 unresolved_current_unknown=True
         runs_required=bool(unresolved_current_unknown or require_historical_runs)
         runs=(self._runs(points,current_pieces,current_bounds)
@@ -748,10 +835,11 @@ class MappedPhysicalInfrastructureFilter:
         timing['runs_detail']=(dict(getattr(self,'_runs_timing_ms',{}))
             if runs_required else {})
         timing['runs_required']=runs_required
-        if not runs and not islands:
+        if not runs and not islands and not paired_faces:
             timing['total']=(time.perf_counter()-started)*1000.;self.timing_ms=timing
             return value
-        for (track,shapes),island in zip(track_rows,track_islands):
+        for (track,shapes),island,paired in zip(
+                track_rows,track_islands,track_paired_faces):
             if shapes is None:
                 retained.append(track)
                 continue
@@ -761,6 +849,12 @@ class MappedPhysicalInfrastructureFilter:
                 excluded.append(dict(track_id=track.get('id'),
                     source_ids=list(key),
                     evidence_mode=island['evidence_mode']))
+                continue
+            if paired is not None:
+                excluded.append(dict(track_id=track.get('id'),
+                    source_ids=list(paired['source_ids']),
+                    face_separation_m=paired['face_separation_m'],
+                    evidence_mode=paired['evidence_mode']))
                 continue
             run = self._track_run(shapes, runs)
             if run is not None:
@@ -805,6 +899,7 @@ class MappedPhysicalInfrastructureFilter:
                 maximum_outside_area_m2=row['maximum_outside_area_m2'],
                 evidence_mode=row['evidence_mode'])
                 for source_ids, row in used_islands.items()],
+            accepted_paired_physical_faces=paired_faces,
             excluded_tracks=excluded,
             historical_unknown_runs_requested=bool(
                 require_historical_runs and runs),

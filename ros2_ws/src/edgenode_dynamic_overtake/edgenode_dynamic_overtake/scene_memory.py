@@ -586,6 +586,44 @@ def _mapped_current_raw(proof, source, scene_points, *, scene_keys=None):
     return tuple(result)
 
 
+def _paired_physical_face_keys(proof, source, scene_keys):
+    """Decode only exact current pieces carrying a pinned paired-C3 proof."""
+    if (not isinstance(proof,dict) or
+            proof.get('basis')!=MAPPED_INFRASTRUCTURE_BASIS or
+            proof.get('source_ns')!=source or
+            proof.get('raw_collision_points_preserved') is not True or
+            proof.get('mapped_current_raw_collision_preserved') is not True or
+            proof.get('c3_physical_hard_gate_preserved') is not True):
+        return set()
+    result=set()
+    for row in proof.get('accepted_paired_physical_faces',()):
+        if (not isinstance(row,dict) or row.get('evidence_mode')!=
+                'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW'):
+            return set()
+        footprint=row.get('footprint');source_ids=row.get('source_ids')
+        separation=row.get('face_separation_m')
+        minimum=row.get('minimum_face_separation_m')
+        try:
+            piece_key=tuple(sorted((float(point[0]),float(point[1]))
+                for point in footprint))
+        except (TypeError,ValueError,IndexError):
+            return set()
+        if (not isinstance(source_ids,list) or len(source_ids)!=2 or
+                any(not isinstance(value,str) or not value
+                    for value in source_ids) or source_ids[0]==source_ids[1] or
+                piece_key not in scene_keys or
+                isinstance(separation,bool) or
+                not isinstance(separation,(int,float)) or
+                isinstance(minimum,bool) or
+                not isinstance(minimum,(int,float)) or
+                not all(math.isfinite(value) for value in
+                    (separation,minimum)) or minimum<=0. or
+                separation<=minimum):
+            return set()
+        result.add(piece_key)
+    return result
+
+
 def historical_unknowns_resolved_by_current_islands(
         records, proof, source, scene_points, padding):
     """Prove that every retained UNKNOWN can use this frame's island proof.
@@ -1082,6 +1120,50 @@ def _exact_track_raw_shape(track, padding):
     return result if not result.is_empty and result.is_valid else None
 
 
+def _retained_unclassified_missed_raw_shape(track, previous, padding):
+    """Keep the last exact surface for a never-classified short miss.
+
+    An unusable UNKNOWN birth has neither a measured vehicle body nor a
+    measured velocity.  Promoting its two small LiDAR faces to the tracker's
+    passenger-car prior on the first missed frame can turn sub-metre roadside
+    clutter into a many-metre collision solid.  The normal guard already owns
+    the exact raw surface and its braking-distance check.  Retain that surface
+    for the same 0.6 s derived-track freshness window, while leaving every
+    classified/velocity-valid vehicle on the existing covariance projection.
+
+    A missed row cannot establish this state by itself: the same SceneMemory
+    identity must already contain the measured raw-only record and the carried
+    source footprint must remain inside it.
+    """
+    if (not isinstance(track, dict) or not isinstance(previous, dict) or
+            previous.get('unclassified_raw_collision_only') is not True or
+            previous.get('motion') != 'UNKNOWN' or
+            previous.get('ever_velocity_valid') is not False or
+            previous.get('ever_classified_actor') is not False or
+            track.get('motion') != 'UNKNOWN' or
+            track.get('missed') is not True or
+            track.get('usable') is not False or
+            track.get('velocity_valid') is not False):
+        return None
+    observed = track.get('observed_ns')
+    state_source = track.get('state_source_ns')
+    previous_observed = previous.get('observed_ns')
+    age = track.get('age_s')
+    if (type(observed) is not int or type(state_source) is not int or
+            type(previous_observed) is not int or
+            not 0 <= observed - previous_observed <= DERIVED_TRACK_FRESHNESS_NS or
+            not 0 <= state_source - observed <= DERIVED_TRACK_FRESHNESS_NS or
+            isinstance(age, bool) or not isinstance(age, (int, float)) or
+            not math.isfinite(age) or not 0. <= age <= .6):
+        return None
+    raw = _exact_track_raw_shape(track, padding)
+    shape = previous.get('shape')
+    if (raw is None or shape is None or shape.is_empty or not shape.is_valid or
+            not shape.buffer(1e-9).covers(raw)):
+        return None
+    return shape
+
+
 def _continues_mapped_unknown_raw(track, previous, shape, source,
                                   current_piece_keys):
     """Carry a pinned verdict across one exact, stationary re-observation.
@@ -1293,6 +1375,8 @@ class SceneMemory:
         mapped_current=_mapped_current_raw(
             infrastructure,source,scene_points,scene_keys=scene_keys)
         mapped_keys={key(piece) for piece in mapped_current}
+        paired_physical_face_keys=_paired_physical_face_keys(
+            infrastructure,source,scene_keys)
         timing['mapped_decode']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         static_started=mark
         retired_static_history=0
@@ -1492,6 +1576,7 @@ class SceneMemory:
             previous=self.vehicles.get(name,{})
             mapped_missed_shape=None
             anchored_missed_shape=None
+            retained_unclassified_shape=None
             fresh_mapped_proof=False
             continued_mapped_raw=False
             if track['missed']:
@@ -1505,8 +1590,14 @@ class SceneMemory:
                         infrastructure_islands,proved_pinned_islands,padding,
                         mapped_current,source)
                     fresh_mapped_proof=mapped_missed_shape is not None
+                if mapped_missed_shape is None:
+                    retained_unclassified_shape=\
+                        _retained_unclassified_missed_raw_shape(
+                            track,previous,padding)
                 shape=(mapped_missed_shape if mapped_missed_shape is not None
-                    else Polygon(projected_piece(track,0.,max(
+                    else retained_unclassified_shape
+                    if retained_unclassified_shape is not None else
+                    Polygon(projected_piece(track,0.,max(
                         0.,now-track['state_source_ns']/1e9),1.5)))
                 if (mapped_missed_shape is not None and
                         track['id'] not in retired_infrastructure):
@@ -1535,15 +1626,24 @@ class SceneMemory:
                     (not track.get('missed') or
                      mapped_missed_shape is not None)):
                 first=dict(track)
+            ever_velocity_valid=bool(
+                    previous.get('ever_velocity_valid') is True or
+                    track.get('velocity_valid') is True)
+            ever_classified_actor=bool(
+                    previous.get('ever_classified_actor') is True or
+                    track.get('motion') in ('MOVING','STATIC'))
+            raw_collision_only=bool(
+                track.get('motion')=='UNKNOWN' and
+                not ever_velocity_valid and not ever_classified_actor and
+                (track.get('missed') is False or
+                 mapped_missed_shape is not None or
+                 retained_unclassified_shape is not None))
             updated=dict(shape=shape,observed_ns=track['observed_ns'],
                 motion=track.get('motion','UNKNOWN'),last_observed_track=last,
                 first_observed_track=first,
-                ever_velocity_valid=bool(
-                    previous.get('ever_velocity_valid') is True or
-                    track.get('velocity_valid') is True),
-                ever_classified_actor=bool(
-                    previous.get('ever_classified_actor') is True or
-                    track.get('motion') in ('MOVING','STATIC')))
+                ever_velocity_valid=ever_velocity_valid,
+                ever_classified_actor=ever_classified_actor,
+                unclassified_raw_collision_only=raw_collision_only)
             if fresh_mapped_proof:
                 updated['mapped_physical_infrastructure_raw_only']=True
                 updated['mapped_physical_infrastructure_anchor_shape']=shape
@@ -1660,7 +1760,9 @@ class SceneMemory:
                 indexed_current.append(part)
                 indexed_current_metadata.append(dict(
                     solid_source=('MAPPED_CURRENT_RAW'
-                        if piece_key in mapped_keys else 'CURRENT_RAW')))
+                        if piece_key in mapped_keys else 'CURRENT_RAW'),
+                    paired_physical_face_proof=(
+                        piece_key in paired_physical_face_keys)))
         # Preserve the original exact parts in the query index.  Live opt40
         # measurement showed that rebuilding their exact unary union every
         # frame costs more than it saves even after 350 solids.  STRtree over

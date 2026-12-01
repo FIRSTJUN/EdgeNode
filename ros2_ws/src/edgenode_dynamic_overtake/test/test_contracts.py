@@ -284,6 +284,22 @@ def test_passed_vehicle_behind_does_not_limit_native_cruise_but_missing_or_ahead
     assert planner._forward_uncertainty(ahead,None,pose)
     assert planner._forward_uncertainty(dict(tracks=[dict(motion='MOVING',missed=True)]),None,pose)
     from shapely.geometry import Polygon
+    raw=[(20.,2.),(20.4,2.),(20.5,2.1),(20.5,2.4),
+        (20.4,2.5),(20.,2.5),(19.9,2.4),(19.9,2.1)]
+    current_raw_only=dict(tracker_session_id='session',tracks=[dict(
+        id=2,motion='UNKNOWN',center_xy=(20.,2.),missed=False,
+        usable=False,velocity_valid=False,age_s=.1,
+        source_footprints_raw=[raw])])
+    assert not planner._forward_uncertainty(current_raw_only,None,pose)
+    # A missed UNKNOWN can use normal speed only when SceneMemory already
+    # owns its exact retained raw surface.  Missing proof stays fail-closed.
+    missed_raw_only=dict(current_raw_only)
+    missed_raw_only['tracks']=[dict(current_raw_only['tracks'][0],missed=True)]
+    assert planner._forward_uncertainty(missed_raw_only,None,pose)
+    retained_raw=SimpleNamespace(vehicles={('session',2):dict(
+        motion='UNKNOWN',shape=Polygon(raw),
+        unclassified_raw_collision_only=True)})
+    assert not planner._forward_uncertainty(missed_raw_only,retained_raw,pose)
     raw_only=SimpleNamespace(vehicles={('session',1):dict(
         motion='UNKNOWN',shape=Polygon([(20.,-1.),(21.,-1.),
             (21.,1.),(20.,1.)]),

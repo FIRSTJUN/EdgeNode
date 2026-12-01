@@ -102,6 +102,68 @@ def island_fixture():
     return classifier, value, boundaries, pieces
 
 
+def paired_face_fixture():
+    boundaries=HDMapBoundaries.__new__(HDMapBoundaries)
+    boundaries.forbidden=[];boundaries.cells={}
+    boundaries.install_physical_segments({
+        'C3_FACE_A': [((0.,0.,0.),(30.,0.,0.))],
+        'C3_FACE_B': [((0.,.9,0.),(30.,.9,0.))]})
+    road=SimpleNamespace(
+        source=('MORAI_HDMap_SURFACES:sha256:base;'
+                'SURVEYED_C3_ARTIFACT:sha256:'+DIGEST),
+        provenance=('SURVEYED_C3_ARTIFACT:'+DIGEST,))
+    classifier=MappedPhysicalInfrastructureFilter(
+        SimpleNamespace(boundaries=boundaries,road_corridor=road),
+        morai_sonata_collision_envelope(),band_m=.35)
+    piece=footprint(8.,9.8,-.1,1.)
+    track=dict(id=12,motion='UNKNOWN',velocity_valid=False,missed=False,
+        usable=False,observed_ns=SOURCE,state_source_ns=SOURCE,
+        source_footprints_raw=[piece])
+    value=dict(ready=True,source_stamp_ns=SOURCE,
+        tracker_session_id='session',tracks=[track],
+        observation_scene=dict(source_ns=SOURCE,points=list(piece)))
+    return classifier,value,piece
+
+
+def test_compact_raw_crossing_two_separated_pinned_faces_is_tagged_not_removed():
+    classifier,value,piece=paired_face_fixture()
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    assert filtered['tracks']==[]
+    assert filtered['observation_scene'] is value['observation_scene']
+    assert proof['mapped_current_raw_footprints']==[
+        [list(point) for point in piece]]
+    paired=proof['accepted_paired_physical_faces']
+    assert len(paired)==1
+    assert paired[0]['source_ids']==['C3_FACE_A','C3_FACE_B']
+    assert paired[0]['face_separation_m']==pytest.approx(.9)
+    assert paired[0]['minimum_face_separation_m']==pytest.approx(.7)
+    assert proof['raw_collision_points_preserved']
+    assert proof['c3_physical_hard_gate_preserved']
+    memory=SceneMemory(lambda:filtered,cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(30.,0.,0.)])
+    geometry=memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=SOURCE,now=1.)
+    assert geometry.intersects(Polygon(piece))
+    assert any(metadata==dict(solid_source='MAPPED_CURRENT_RAW',
+        paired_physical_face_proof=True) for metadata in
+        memory.collision_metadata_by_identity.values())
+
+
+def test_single_face_corner_and_vehicle_length_raw_cannot_use_paired_face_proof():
+    classifier,value,piece=paired_face_fixture()
+    value['observation_scene']['points']=list(footprint(8.,9.8,-.1,.2))
+    value['tracks'][0]['source_footprints_raw']=[
+        value['observation_scene']['points']]
+    assert classifier.filter_snapshot(value) is value
+
+    classifier,value,_=paired_face_fixture()
+    long_piece=footprint(8.,11.,-.1,1.)
+    value['observation_scene']['points']=list(long_piece)
+    value['tracks'][0]['source_footprints_raw']=[long_piece]
+    assert classifier.filter_snapshot(value) is value
+
+
 def test_long_pinned_c3_run_partitions_only_unknown_track_and_keeps_all_raw():
     classifier, value, _, _ = fixture()
     filtered = classifier.filter_snapshot(value)

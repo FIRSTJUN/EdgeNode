@@ -142,6 +142,42 @@ def test_same_source_missed_track_recomputes_time_dependent_collision_shape():
     assert not memory.timing_ms.get('same_source_collision_reused',False)
 
 
+def test_never_classified_short_miss_retains_exact_raw_not_passenger_prior():
+    source={'value':None}
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    piece=[(20.,2.),(20.4,2.),(20.55,2.15),(20.55,2.4),
+        (20.4,2.55),(20.,2.55),(19.85,2.4),(19.85,2.15)]
+    first=1_000_000_000
+    base=dict(id=7,observed_ns=first,state_source_ns=first,
+        source_footprints_raw=[piece],missed=False,motion='UNKNOWN',
+        center_xy=(20.2,2.2),velocity_xy_mps=(0.,0.),heading_rad=0.,
+        covariance=np.diag((.04,.04,9.,9.)).tolist(),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        road_motion_conditioned=False,velocity_valid=False,usable=False,
+        age_s=0.,frames=1)
+    source['value']=dict(source_stamp_ns=first,tracker_session_id='session',
+        tracks=[base],observation_scene=dict(source_ns=first,
+            points=list(piece)))
+    memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=first,now=1.)
+    measured=memory.vehicles[('session',7)]['shape']
+    assert memory.vehicles[('session',7)][
+        'unclassified_raw_collision_only'] is True
+
+    second=first+100_000_000
+    missed=dict(base,missed=True,state_source_ns=second,age_s=.1)
+    source['value']=dict(source_stamp_ns=second,tracker_session_id='session',
+        tracks=[missed],observation_scene=dict(source_ns=second,points=[]))
+    memory.update((),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=second,now=1.1)
+    retained=memory.vehicles[('session',7)]
+    assert retained['unclassified_raw_collision_only'] is True
+    assert retained['shape'] is measured
+    assert np.allclose(retained['shape'].bounds,(19.75,1.9,20.65,2.65))
+
+
 def test_stale_derived_vehicle_cannot_reenter_collision_memory_but_current_raw_remains():
     source={'value':None}
     memory=SceneMemory(lambda:source['value'],

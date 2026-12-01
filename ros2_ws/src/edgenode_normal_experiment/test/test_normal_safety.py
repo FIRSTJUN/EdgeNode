@@ -103,6 +103,31 @@ def test_imminent_real_blocker_stops_and_never_searches():
     assert conflict['segment_index']>=0
     assert len(conflict['solid_bounds'])==4
 
+
+def test_paired_pinned_c3_raw_keeps_tracking_margin_and_real_raw_geometry():
+    from dataclasses import replace
+    from edgenode_normal_experiment.observation_memory import \
+        NormalObservationMemory
+    class PairedPhysicalMemory(NormalObservationMemory):
+        def update(self,*args,**kwargs):
+            result=super().update(*args,**kwargs)
+            self.collision_metadata_by_identity={id(track['shape']):dict(
+                solid_source='MAPPED_CURRENT_RAW',
+                paired_physical_face_proof=True)
+                for track in self.tracks}
+            return result
+    obstacle=box(8.,1.35,.1,2.)
+    ordinary=planner().plan(PATH,[obstacle],(0.,0.,0.),
+        speed_kmh=60.,now_sec=0.,observation_stamp_ns=1)
+    assert ordinary['blocked'] and ordinary['reason']=='NORMAL_BRAKING_DISTANCE'
+
+    p=planner();p.config=replace(p.config,tracking_limit_m=.15)
+    p.occupancy=PairedPhysicalMemory()
+    mapped=p.plan(PATH,[obstacle],(0.,0.,0.),
+        speed_kmh=60.,now_sec=0.,observation_stamp_ns=1)
+    assert not mapped['blocked'] and mapped['points']==PATH
+    assert p._min_clearance>p.config.tracking_limit_m
+
 def test_invalid_source_stops_instead_of_being_treated_as_free_space():
     result=planner().plan(PATH,[],(0.,0.,0.),speed_kmh=20.,observation_valid=False)
     assert result['blocked']
