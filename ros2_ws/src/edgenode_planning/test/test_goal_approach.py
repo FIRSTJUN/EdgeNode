@@ -45,6 +45,14 @@ def test_clock_regression_is_rejected():
     with pytest.raises(ValueError):goal.update(ROUTE,10.,(90.,0.,0.),2.,1.,armed=True)
 
 
+def test_reverse_settling_uses_speed_magnitude_without_claiming_arrival():
+    goal=GoalApproach()
+    state=goal.update(ROUTE,.3,(99.7,0.,0.),-2.,1.,armed=True)
+    assert state['measured_speed_kmh']==2.
+    assert state['stopping_required_m']>0.
+    assert state['phase']=='APPROACH' and not state['reached']
+
+
 def test_missing_terminal_tangent_remains_invalid_input():
     with pytest.raises(ValueError,match='terminal tangent'):
         GoalApproach().update(((0.,0.,0.),(0.,0.,0.)),0.,(0.,0.,0.),0.,1.,armed=True)

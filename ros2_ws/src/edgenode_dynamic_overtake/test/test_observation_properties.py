@@ -7,6 +7,7 @@ from edgenode_dynamic_overtake.static_memory import DStaticObservationMemory
 from edgenode_dynamic_overtake.observation_properties import CachedObservationProperties
 from edgenode_dynamic_overtake.geometry_bounds import bounds
 from shapely.geometry import Polygon,LineString,Point,GeometryCollection,MultiPolygon
+from shapely.ops import unary_union
 from edgenode_planning.lane_geometry import PolylineIndex
 
 
@@ -54,6 +55,10 @@ def test_union_replacement_gets_new_properties_and_cache_does_not_grow_with_old_
         for m in [old,new]:m.update([piece],index,0.,1.12,.1,pose=(0.,0.,0.),stamp=10**9+frame*10**8,now=frame*.1)
         compare(old,new)
     assert old.tracks[0]['confirmed'] and new.tracks[0]['confirmed']
+    assert len(old.tracks[0]['recent_shapes'])==3
+    assert old.tracks[0]['shape'].equals(
+        unary_union(old.tracks[0]['recent_shapes']))
+    assert new.tracks[0]['shape'].wkb==old.tracks[0]['shape'].wkb
 
 
 @pytest.mark.parametrize('shape',[

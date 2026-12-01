@@ -38,6 +38,25 @@ class Static20Planner(LaneCandidatePlanner):
         elif route.count(current)==1:native_route=route[route.index(current):]
         else:native_route=(current,)
         if self._lane_bank is not None and current is not None:self._lane_snapshot=self._lane_bank.refresh(current,native_route)
+    @staticmethod
+    def _confirmed_static_rows(guard):
+        """Return Phase A's already-padded confirmed history as polygons."""
+        rows=[]
+        def append(shape):
+            if shape.is_empty:return
+            if shape.geom_type=='Polygon':
+                row=tuple((float(x),float(y))
+                    for x,y,*_ in tuple(shape.exterior.coords)[:-1])
+                if len(row)>=3:rows.append(row)
+                return
+            if hasattr(shape,'geoms'):
+                for child in shape.geoms:append(child)
+        history=getattr(guard.occupancy,'static',guard.occupancy)
+        for record in getattr(history,'tracks',()):
+            if isinstance(record,dict) and record.get('confirmed'):
+                shape=record.get('shape')
+                if hasattr(shape,'geom_type'):append(shape)
+        return tuple(rows)
     def _preparation_conflict(self,reference,groups):
         # Start the original two-source-frame confirmation as soon as a
         # CURRENT return conflicts. Requiring the normal guard's stricter
@@ -92,6 +111,8 @@ class Static20Planner(LaneCandidatePlanner):
             index=PolylineIndex(reference);ego=max(0.,min(index.lengths[-1],index.project(pose[:2])))
             guard.occupancy.update(obstacle_polygons(groups),index,ego,self.body.rear_overhang_m,self.config.observation_padding_m,
                 pose=pose,stamp=kwargs.get('observation_stamp_ns'),now=kwargs.get('now_sec',0.))
+        if guard is not None and self.config.integrated_strategy:
+            self._integrated_retained_static=self._confirmed_static_rows(guard)
         result=super().plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
         if guard is not None:guard.previous_pose=pose
         if self.state=='NORMAL':

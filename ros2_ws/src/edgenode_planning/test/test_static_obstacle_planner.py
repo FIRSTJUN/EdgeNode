@@ -4,6 +4,7 @@ import math
 from unittest.mock import patch
 
 import pytest
+from shapely.geometry import Polygon
 
 from edgenode_planning.static_obstacle_planner import AvoidanceConfig,StaticObstaclePlanner
 from edgenode_planning.lattice_path import transition,curvatures,control_local_path
@@ -41,6 +42,21 @@ def test_no_obstacle_preserves_normal_path_identity():
     p,point,_=setup();reference=[point(i,0.) for i in range(21)]
     result=p.plan(reference,[],(0.,0.,0.))
     assert result['points'] is reference and result['state']=='NORMAL' and not result['active']
+
+
+def test_integrated_detect_returns_normal_when_phase_a_retires_uncommitted_hazard():
+    p,point,obstacle=setup()
+    p.config=replace(p.config,integrated_strategy=True,
+        continuous_lane_follow=True)
+    assert plan(p,point,[obstacle()])['state']=='DETECT'
+    class Search:
+        cancelled=0
+        def cancel(self):self.cancelled+=1
+    search=Search()
+    result=plan(p,point,[],now=.1,entry_search=search)
+    assert result['state']=='NORMAL' and not result['blocked']
+    assert result['points'] and not result['active']
+    assert search.cancelled==1 and not p._hazards
 
 
 def test_normal_prediction_reserves_tracking_before_measured_clearance_is_lost():
@@ -209,6 +225,27 @@ def test_contained_lidar_jitter_keeps_validated_conservative_solid():
     p._remember([shifted])
     assert p.remembered==remembered
     assert p.needs_validation_stop([point(i,0.) for i in range(51)],[obstacle(18.,22.,3.,4.)])
+
+
+def test_integrated_memory_replaces_old_raw_and_keeps_phase_a_confirmed():
+    p,_,obstacle=setup();p.config=replace(
+        p.config,integrated_strategy=True)
+    first=obstacle(18.,22.,3.,4.)
+    second=obstacle(38.,42.,3.,4.)
+    retained=tuple(obstacle(58.,62.,3.,4.))
+    p._integrated_retained_static=(retained,)
+
+    p._remember([first])
+    assert len(p.remembered)==2
+    p._remember([second])
+
+    assert len(p.remembered)==2
+    assert any(Polygon(row).covers(Polygon(retained))
+               for row in p.remembered)
+    assert any(Polygon(row).covers(Polygon(second))
+               for row in p.remembered)
+    assert not any(Polygon(row).intersects(Polygon(first))
+                   for row in p.remembered)
 
 
 def test_progress_clipping_does_not_invent_new_path_curvature():

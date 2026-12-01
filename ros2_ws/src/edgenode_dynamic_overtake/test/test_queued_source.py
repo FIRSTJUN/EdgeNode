@@ -37,15 +37,24 @@ def test_original_ready_empty_is_supported_without_inventing_a_new_ready_state()
     assert not eligible(value)
 
 
-@pytest.mark.parametrize('case',['gap','duplicate','old','future','producer','status','session','fault','tracking_fault','fingerprint','missing'])
-def test_real_gaps_faults_and_changed_identity_never_qualify(case):
+def test_latest_fresh_source_can_skip_expired_history_for_cancellation_only():
+    value=frame();new=9_991_000_000
+    value['status']['source_stamp_ns']=new
+    value['status']['frame_received_ns']=new
+    value['status']['published_ns']=new
+    value['d_tracking_snapshot']['source_stamp_ns']=new
+    assert eligible(value)
+
+
+@pytest.mark.parametrize('case',['duplicate','out_of_order','old','future','producer','status','session','fault','tracking_fault','fingerprint','missing'])
+def test_faults_stale_and_changed_identity_never_qualify(case):
     value=frame();status=value['status'];tracks=value['d_tracking_snapshot']
-    if case=='gap':status['source_stamp_ns']=9_900_000_000;tracks['source_stamp_ns']=status['source_stamp_ns']
     if case=='duplicate':status['source_stamp_ns']=OLD;tracks['source_stamp_ns']=OLD
-    if case=='old':status['source_stamp_ns']=9_490_000_000;tracks['source_stamp_ns']=status['source_stamp_ns']
+    if case=='out_of_order':status['source_stamp_ns']=OLD-1;tracks['source_stamp_ns']=OLD-1
+    if case=='old':status['source_stamp_ns']=9_399_000_000;tracks['source_stamp_ns']=status['source_stamp_ns']
     if case=='future':status['source_stamp_ns']=NOW+1;tracks['source_stamp_ns']=status['source_stamp_ns']
-    if case=='producer':status['frame_received_ns']=9_400_000_000
-    if case=='status':status['published_ns']=9_400_000_000
+    if case=='producer':status['frame_received_ns']=9_399_000_000
+    if case=='status':status['published_ns']=9_399_000_000
     if case=='session':status['session_id']='different'
     if case=='fault':status['state']='PROCESSING_ERROR'
     if case=='tracking_fault':tracks['ready']=False
@@ -158,12 +167,11 @@ def test_input_timeout_without_queued_original_and_other_faults_keep_stop(monkey
     assert value._d_pending_original is None and received==[]
 
 
-@pytest.mark.parametrize('case',['fault','gap','old','active','published'])
-def test_input_timeout_never_cancels_for_fault_gap_stale_or_committed_work(monkeypatch,case):
+@pytest.mark.parametrize('case',['fault','old','active','published'])
+def test_input_timeout_never_cancels_for_fault_stale_or_committed_work(monkeypatch,case):
     content=frame()
     if case=='fault':content['status']['state']='INPUT_TIMEOUT'
-    if case=='gap':content['status']['source_stamp_ns']=9_900_000_000
-    if case=='old':content['status']['source_stamp_ns']=9_490_000_000
+    if case=='old':content['status']['source_stamp_ns']=9_399_000_000
     value,handle,received=owner(monkeypatch,String(data=json.dumps(content)))
     monkeypatch.setattr(PlanningNode,'sensor_reason',lambda self,now:'SENSOR_INPUT_TIMEOUT')
     if case=='active':value.avoidance_planner.dynamic=object()
@@ -183,11 +191,13 @@ def test_committed_published_or_default_work_keeps_original_stop_without_taking_
     assert handle.takes==0 and received==[] and value._d_pending_original is None
 
 
-@pytest.mark.parametrize('case',['fault','gap','missing'])
-def test_taken_fault_or_gap_is_delivered_and_original_stop_is_retained(monkeypatch,case):
+@pytest.mark.parametrize('case',['fault','out_of_order','missing'])
+def test_taken_fault_or_out_of_order_is_delivered_and_original_stop_is_retained(monkeypatch,case):
     content=frame()
     if case=='fault':content['status']['state']='PROCESSING_ERROR'
-    if case=='gap':content['status']['source_stamp_ns']=9_900_000_000
+    if case=='out_of_order':
+        content['status']['source_stamp_ns']=OLD-1
+        content['d_tracking_snapshot']['source_stamp_ns']=OLD-1
     if case=='missing':del content['d_tracking_snapshot']
     message=String(data=json.dumps(content));value,handle,received=owner(monkeypatch,message)
     assert DynamicPlanningNode.sensor_reason(value,NOW)=='SENSOR_SOURCE_STALE'

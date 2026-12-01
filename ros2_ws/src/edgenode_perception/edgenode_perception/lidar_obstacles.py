@@ -234,14 +234,16 @@ def _seeded_ground(selected,ground,tree,config):
 
 def detect_clusters(points, config, *, diagnostics=None, cluster_points=None, footprint_tile_pose=None):
     """Return bounds and centroids of complete 3D radius-connected components."""
-    ground_tree=None;ground=np.empty((0,3));rejected=0
+    ground_tree=None;ground=np.empty((0,3));rejected=0;patch_rejected=0
     if config.ground_plane_filter_enabled:
         base=filter_points(points,config,keep_ground=True)
         ground=base[base[:,2]<=config.ground_z_threshold]
         xyz=base[base[:,2]>config.ground_z_threshold]
         if len(ground)>=config.ground_plane_min_seed_points:ground_tree=cKDTree(ground[:,:2])
     else:xyz = filter_points(points, config)
-    if diagnostics is not None:diagnostics.update(ground_seed_points=len(ground),ground_clusters_rejected=0)
+    if diagnostics is not None:diagnostics.update(
+        ground_seed_points=len(ground),ground_clusters_rejected=0,
+        ground_patches_rejected=0)
     if len(xyz) < config.min_cluster_points:
         return []
     tree = cKDTree(xyz)
@@ -287,6 +289,19 @@ def detect_clusters(points, config, *, diagnostics=None, cluster_points=None, fo
             # Confirmation/noise filtering belongs to the entire connected
             # component. Never drop a thin or sparse patch after subdivision.
             for patch in patches:
+                # Radius connectivity can attach a genuine raised structure
+                # to a separate strip of road and make the whole component
+                # fail the ground-plane test.  World tiling has already made
+                # those measured supports independent.  Re-test only the
+                # resulting patches (without a per-patch point-count gate),
+                # so the road strip cannot become a persistent obstacle while
+                # every sparse or elevated part of the structure is retained.
+                if (len(patches)>1 and ground_tree is not None and
+                        _seeded_ground(patch,ground,ground_tree,config)):
+                    patch_rejected+=1
+                    if diagnostics is not None:
+                        diagnostics['ground_patches_rejected']=patch_rejected
+                    continue
                 oriented=config.oriented_footprints or config.clipped_footprints
                 fit_sensor=oriented and (not config.footprint_tile_size_m or
                     (config.tiled_minimum_area_bounds and footprint_tile_pose is None))

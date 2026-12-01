@@ -21,10 +21,17 @@ class GoalApproach:
 
     def update(self, points, remaining_m, pose, speed_kmh, now_s, *, armed):
         if (len(points) < 2 or not all(math.isfinite(v) for v in
-                (remaining_m, *pose, speed_kmh, now_s)) or remaining_m < 0 or speed_kmh < 0
+                (remaining_m, *pose, speed_kmh, now_s)) or remaining_m < 0
                 or self._last_time is not None and now_s < self._last_time):
             raise ValueError('invalid terminal approach input')
         self._last_time = now_s
+        # MORAI can briefly report a finite reverse velocity while the vehicle
+        # settles after braking.  Arrival and braking depend on speed magnitude;
+        # rejecting the sign used to turn that physical settling into a
+        # permanent INVALID_GOAL_APPROACH_INPUT latch far before the endpoint.
+        # Using the magnitude is also conservative: meaningful reverse motion
+        # is not mistaken for a stopped vehicle.
+        speed_kmh = abs(speed_kmh)
         end = points[-1]
         previous = next((p for p in reversed(points[:-1]) if math.dist(p[:2], end[:2]) > 1e-6),None)
         if previous is None:raise ValueError('nonzero terminal tangent required')

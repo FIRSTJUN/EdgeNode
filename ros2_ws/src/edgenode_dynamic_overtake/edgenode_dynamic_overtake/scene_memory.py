@@ -1462,7 +1462,7 @@ class SceneMemory:
                     # occupancy, but require it to earn confirmation again.
                     updated=dict(record,shape=residual,confirmed=False,
                         count=1,seen_sequence=self.static.sequence,
-                        clear_frames=0)
+                        clear_frames=0,recent_shapes=(residual,))
                     retained.append(updated)
                     pruned_static_history+=1
                     continue
@@ -1505,7 +1505,7 @@ class SceneMemory:
                     retained.append(dict(record,shape=residual,
                         confirmed=False,count=1,
                         seen_sequence=self.static.sequence,
-                        clear_frames=0))
+                        clear_frames=0,recent_shapes=(residual,)))
                     pruned_static_history+=1
                 self.static.tracks=retained
         timing['static_retirement']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()

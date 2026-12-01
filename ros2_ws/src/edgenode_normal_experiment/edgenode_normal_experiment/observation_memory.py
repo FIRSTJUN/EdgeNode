@@ -20,6 +20,12 @@ class NormalObservationMemory:
     PROVISIONAL_RETIRE_CLEAR_FRAMES=3
     CONFIRMED_RETIRE_AGE_SEC=1.2
     CONFIRMED_RETIRE_CLEAR_FRAMES=12
+    # Current raw geometry remains an immediate collision input outside this
+    # history.  Retaining an unbounded union here lets centimetre-scale LiDAR
+    # registration noise grow one roadside fragment toward the driven path
+    # forever.  Three coherent matched sources preserve a short occlusion
+    # silhouette without carrying extrema from minutes-old observations.
+    RECENT_MATCHED_SOURCES=3
 
     def __init__(self):
         self.tracks=[];self.stamp=None;self.geometry=None;self.sequence=0;self.debug={}
@@ -34,6 +40,13 @@ class NormalObservationMemory:
             age=self.PROVISIONAL_RETIRE_AGE_SEC
             frames=self.PROVISIONAL_RETIRE_CLEAR_FRAMES
         return now-track['last_seen']>=age and track['clear_frames']>=frames
+    def _merge_recent(self,track,current):
+        recent=list(track.get('recent_shapes',()))
+        if not recent:recent=[track['shape']]
+        recent.append(current)
+        recent=recent[-self.RECENT_MATCHED_SOURCES:]
+        track['recent_shapes']=tuple(recent)
+        return unary_union(recent)
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
         if stamp is None or stamp==self.stamp:
             return self.geometry if self.geometry is not None else unary_union([])
@@ -62,7 +75,7 @@ class NormalObservationMemory:
                 i=min(found,key=lambda v:shape.centroid.distance(centers[v]));matches.add(i)
                 track['count']=track['count']+1 if track['seen_sequence']==self.sequence-1 else 1
                 track['seen_sequence']=self.sequence;track['confirmed']=track['confirmed'] or track['count']>=2
-                track['shape']=shape.union(current[i]);track['last_seen']=now;track['clear_frames']=0
+                track['shape']=self._merge_recent(track,current[i]);track['last_seen']=now;track['clear_frames']=0
             else:
                 center=shape.centroid;dx=center.x-pose[0];dy=center.y-pose[1]
                 forward=math.cos(pose[2])*dx+math.sin(pose[2])*dy
@@ -77,7 +90,9 @@ class NormalObservationMemory:
                 if self._retire_after_clear(track,now):continue
             retained.append(track)
         for i,solid in enumerate(current):
-            if i not in matches:retained.append(dict(shape=solid,count=1,seen_sequence=self.sequence,confirmed=False,last_seen=now,clear_frames=0))
+            if i not in matches:retained.append(dict(shape=solid,
+                recent_shapes=(solid,),count=1,seen_sequence=self.sequence,
+                confirmed=False,last_seen=now,clear_frames=0))
         self.tracks=retained;shapes=[t['shape'] for t in retained]
         self.tree=STRtree(shapes);self.geometry=GeometryCollection(shapes)
         self.debug=dict(confirmed=sum(t['confirmed'] for t in retained),provisional=sum(not t['confirmed'] for t in retained),source_sequence=self.sequence)

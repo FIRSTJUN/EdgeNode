@@ -81,6 +81,8 @@ class MappedPhysicalInfrastructureFilter:
         self._line_support = ()
         self._line_support_bounds = ()
         self._line_support_prepared = ()
+        self._paired_anchor_support_prepared = ()
+        self._paired_full_support_prepared = ()
         self._track_line_support = ()
         self._track_line_support_prepared = ()
         self._line_numeric = ()
@@ -92,6 +94,8 @@ class MappedPhysicalInfrastructureFilter:
         self._island_tree = None
         self._island_by_geometry = {}
         self._proved_island_source_ids = set()
+        self._closed_island_source_sets = ()
+        self._closed_island_source_ids = frozenset()
 
     def _pinned_records(self):
         road = getattr(self.network, 'road_corridor', None)
@@ -130,6 +134,16 @@ class MappedPhysicalInfrastructureFilter:
                 shape.bounds for shape in self._line_support)
             self._line_support_prepared = tuple(
                 prep(shape) for shape in self._line_support)
+            # These immutable prepared buffers are broad-phase supersets only;
+            # the original exact ``line.distance`` threshold remains the
+            # authority.  A small allowance covers GEOS' polygonal round-cap
+            # approximation, so the broad phase cannot reject an admissible
+            # exact-distance candidate near a line end.
+            broad_slack=max(1e-3,.002*self.band_m)
+            self._paired_anchor_support_prepared=tuple(prep(line.buffer(
+                .5*self.band_m+broad_slack)) for line in geometries)
+            self._paired_full_support_prepared=tuple(prep(line.buffer(
+                self.band_m+broad_slack)) for line in geometries)
             self._track_line_support = tuple(
                 line.buffer(self.track_support_band_m + 1e-9)
                 for line in geometries)
@@ -155,6 +169,8 @@ class MappedPhysicalInfrastructureFilter:
                     lengths*lengths,cumulative))
             self._line_numeric=tuple(numeric)
             self._island_signature = None
+            self._closed_island_source_sets=()
+            self._closed_island_source_ids=frozenset()
         return self._records
 
     def _pinned_islands(self):
@@ -168,6 +184,10 @@ class MappedPhysicalInfrastructureFilter:
         signature = (id(road), id(raw_records), len(records), self._signature)
         if signature == self._island_signature:
             return self._island_records
+        # Fail closed on a malformed replacement instead of retaining source
+        # membership cached from the previous immutable artifact.
+        self._closed_island_source_sets=()
+        self._closed_island_source_ids=frozenset()
         physical_ids = {identifier for identifier, _ in physical}
         result = []
         for row in records:
@@ -196,6 +216,11 @@ class MappedPhysicalInfrastructureFilter:
             if self._island_support else None)
         self._island_by_geometry = {
             id(shape): index for index, shape in enumerate(self._island_support)}
+        self._closed_island_source_sets=tuple(
+            frozenset(source_ids) for source_ids,_ in self._island_records)
+        self._closed_island_source_ids=frozenset(
+            identifier for source_ids in self._closed_island_source_sets
+            for identifier in source_ids)
         return self._island_records
 
     def _island_candidates(self, shape):
@@ -247,7 +272,8 @@ class MappedPhysicalInfrastructureFilter:
         length=math.hypot(dx,dy)
         return None if length<=1e-9 else (dx/length,dy/length)
 
-    def _paired_physical_faces(self, shape, line_indices=None):
+    def _paired_physical_faces(self, shape, line_indices=None,
+            line_residuals=None):
         """Bind one compact return to two separated pinned C3 faces.
 
         A short curb/guardrail return need not form the four-body continuous
@@ -281,17 +307,20 @@ class MappedPhysicalInfrastructureFilter:
                 indices.append(index)
         else:
             indices=line_indices
+        supplied_residuals=(dict(line_residuals)
+            if line_residuals is not None else {})
         nearby=[]
         for index in indices:
             if not 0<=index<len(records):continue
             identifier,line=records[index]
-            residual=line.distance(shape)
+            residual=(supplied_residuals[index]
+                if index in supplied_residuals else line.distance(shape))
             if residual<=self.band_m+1e-9:nearby.append(
                 (index,identifier,line,float(residual),
                  line.intersects(shape)))
         anchor_band=.5*self.band_m
-        closed_island_sources=tuple(
-            frozenset(source_ids) for source_ids,_ in self._pinned_islands())
+        self._pinned_islands()
+        closed_island_sources=self._closed_island_source_sets
         closed_island_anchor=any(len({identifier for _,identifier,_,_,_
             in nearby if identifier in source_ids})>=2
             for source_ids in closed_island_sources)
@@ -383,19 +412,24 @@ class MappedPhysicalInfrastructureFilter:
                 if index is None:continue
             else:index=int(candidate)
             if 0<=index<len(records):local_indices.add(index)
-        joined=[set() for _ in shapes]
+        # Each current-piece entry stores the exact residual already computed
+        # by this scene join.  The paired-face proof consumes it directly
+        # instead of crossing the Python/GEOS boundary for the same pair a
+        # second time later in this source transaction.
+        joined=[{} for _ in shapes]
         # First find only the narrow anchor-band join.  This admits the small
         # registration offset seen in MORAI without running the full C3 band
         # against every dense raw return.
         narrow_anchor_margin=.5*self.band_m+1e-9
-        closed_island_source_ids=frozenset(
-            identifier for source_ids,_ in self._pinned_islands()
-            for identifier in source_ids)
+        self._pinned_islands()
+        closed_island_source_ids=self._closed_island_source_ids
         for index in sorted(local_indices):
             identifier,line=records[index]
-            anchor_margin=(self.band_m+1e-9
-                if identifier in closed_island_source_ids
+            full_anchor=identifier in closed_island_source_ids
+            anchor_margin=(self.band_m+1e-9 if full_anchor
                 else narrow_anchor_margin)
+            broad=(self._paired_full_support_prepared[index] if full_anchor
+                else self._paired_anchor_support_prepared[index])
             a,b,c,d=line.bounds
             positions=np.flatnonzero(
                 (current_bounds[:,2]>=a-anchor_margin)&
@@ -404,8 +438,11 @@ class MappedPhysicalInfrastructureFilter:
                 (current_bounds[:,1]<=d+anchor_margin))
             for position in positions:
                 position=int(position)
-                if line.distance(shapes[position])<=anchor_margin:
-                    joined[position].add(index)
+                shape=shapes[position]
+                if not broad.intersects(shape):continue
+                residual=line.distance(shape)
+                if residual<=anchor_margin:
+                    joined[position][index]=float(residual)
         anchor_contact=np.fromiter((bool(indices) for indices in joined),
             dtype=bool,count=len(joined))
         if np.any(anchor_contact):
@@ -423,13 +460,19 @@ class MappedPhysicalInfrastructureFilter:
                     (current_bounds[:,1]<=d+margin))
                 for position in positions:
                     position=int(position)
-                    if (index not in joined[position] and
-                            line.distance(shapes[position])<=margin):
-                        joined[position].add(index)
+                    if index in joined[position]:continue
+                    shape=shapes[position]
+                    if not self._paired_full_support_prepared[index].intersects(
+                            shape):continue
+                    residual=line.distance(shape)
+                    if residual<=margin:
+                        joined[position][index]=float(residual)
         result={}
         for shape,indices in zip(shapes,joined):
             if len(indices)<2:continue
-            paired=self._paired_physical_faces(shape,tuple(sorted(indices)))
+            ordered=tuple(sorted(indices))
+            paired=self._paired_physical_faces(shape,ordered,
+                tuple((index,indices[index]) for index in ordered))
             if paired is not None:result[id(shape)]=paired
         return result
 

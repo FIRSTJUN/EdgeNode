@@ -598,9 +598,9 @@ class DynamicPlanningNode(Static20PlanningNode):
                 now_ns=now_ns,fingerprint=implementation_sha256()):
             self._d_pending_original=taken[0]
             raise PlanningTransactionDeferred('D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL')
-        # Never swallow a taken fault or a discontinuous source. The original
-        # callback checks the real message and the expired transaction still
-        # returns its original STOP reason, even if the new guard is healthy.
+        # Never swallow a taken fault, stale current frame, or out-of-order
+        # source. The original callback checks the real message and the
+        # expired transaction still returns its original STOP reason.
         self._d_normal_transaction=False
         self.sensor_frame_callback(taken[0])
         return reason
@@ -865,7 +865,10 @@ def main(args=None):
     import faulthandler,signal
     faulthandler.enable(all_threads=True)
     faulthandler.register(signal.SIGUSR2,all_threads=True)
-    rclpy.init(args=args);node=DynamicPlanningNode();executor=MultiThreadedExecutor(num_threads=2);executor.add_node(node)
+    # Keep one worker available for serialized control services while a heavy
+    # plan and the latest sensor callback occupy their separate groups.  State
+    # mutation remains protected by the existing priority RPC serialization.
+    rclpy.init(args=args);node=DynamicPlanningNode();executor=MultiThreadedExecutor(num_threads=3);executor.add_node(node)
     try:executor.spin()
     except KeyboardInterrupt:pass
     finally:executor.shutdown();node.destroy_node();rclpy.shutdown()

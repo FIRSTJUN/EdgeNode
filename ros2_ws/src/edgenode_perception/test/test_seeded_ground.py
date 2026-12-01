@@ -33,6 +33,28 @@ def test_raised_roof_and_low_obstacle_above_same_ground_are_retained():
         assert clusters and any(c.point_count>=len(solid) for c in clusters)
 
 
+def test_world_tile_removes_ground_strip_joined_to_raised_structure_only():
+    # One 3-D radius component crosses several world tiles: a threshold-
+    # crossing road strip is chained to a raised structure.  Component-level
+    # fitting must retain the structure, while the independently tiled road
+    # support is allowed to prove itself continuous with excluded ground.
+    low=np.array([(x,0.,-.98) for x in np.arange(3.2,6.,.35)])
+    ramp=np.array([(x,0.,-.98+(x-6.)*.16)
+                   for x in np.arange(6.,9.2,.35)])
+    seeds=np.array([(x,y,-1.02) for x in np.arange(3.,9.5,.25)
+                    for y in (-.3,.3)])
+    stats={};patches=[]
+    clusters=detect_clusters(np.r_[seeds,low,ramp],config(
+        footprint_tile_size_m=3.,tiled_minimum_area_bounds=True),
+        diagnostics=stats,cluster_points=patches,
+        footprint_tile_pose=(0.,0.,0.))
+    assert clusters and stats['ground_clusters_rejected']==0
+    assert stats['ground_patches_rejected']>=1
+    assert any(np.max(points[:,2])>-.7 for points in patches)
+    assert not any(np.max(points[:,2])<-.9 and np.max(points[:,0])<6.
+                   for points in patches)
+
+
 def test_no_ground_seeds_never_turn_a_flat_object_into_empty_space():
     solid=np.array([(10.+i*.1,1.+j*.1,-.5) for i in range(3) for j in range(3)])
     assert len(detect_clusters(solid,config()))==1

@@ -129,6 +129,7 @@ class StaticObstaclePlanner:
         self.state='NORMAL';self.reason='';self.selected=None;self.pair=None
         self.candidates=();self.remembered=();self.confirmations=0
         self._observed_union_memory=None
+        self._integrated_retained_static=()
         self._work_timing_ms={}
         self.entry_commits=self.return_commits=0
         self._hold_path=();self._return_path=();self._last_progress=None;self._last_pose=None;self._min_clearance=math.inf
@@ -500,6 +501,20 @@ class StaticObstaclePlanner:
         return tuple(hazards)
 
     def _remember(self, detected):
+        if self.config.integrated_strategy:
+            # Phase A SceneMemory already owns temporal confirmation and
+            # occlusion.  Keeping a second unbounded history here made every
+            # DETECT frame add the same roadside fragments again until entry
+            # search starved sensor callbacks.  Consume only the latest raw
+            # scene (with the unchanged observation padding) plus Phase A's
+            # already-padded confirmed static records supplied by Static20.
+            current=tuple(tuple(map(tuple,self._inflate(
+                obstacle,self.config.observation_padding_m)))
+                for obstacle in detected)
+            retained=tuple(getattr(
+                self,'_integrated_retained_static',()))
+            self.remembered=tuple(sorted(retained+current))
+            return
         if self.config.observed_union_memory:
             from .observed_union_memory import ObservedUnionMemory
             if self.state=='NORMAL' and not self._motion_authorized:
@@ -1765,6 +1780,23 @@ class StaticObstaclePlanner:
             self._validated_paths.clear()
             if self._hazards and not self.config.observed_union_memory:
                 self._hazards=tuple(o for o in self.remembered if any(intersects(o,h) for h in self._hazards))
+        if self.state=='DETECT' and not self._hazards:
+            # Integrated SceneMemory supplies the current raw scene plus its
+            # own confirmed static history.  If neither still supports the
+            # uncommitted hazard, the old DETECT episode has no geometry from
+            # which to compute a front station.  Cancel its worker and return
+            # through NORMAL's fresh hazard classification below; a real
+            # occluded obstacle remains in confirmed Phase-A history and does
+            # not take this branch.
+            if entry_search is not None and hasattr(entry_search,'cancel'):
+                entry_search.cancel()
+            self.state='NORMAL';self.reason=''
+            self.candidates=();self.selected=None;self.pair=None
+            self._entry_wait_path=();self._entry_wait_origin=None
+            self._entry_wait_retry=None;self._entry_pending_path=()
+            self._entry_replan_guide=();self._detected_obstacles=()
+            self._detection_trigger_m=None;self._entry_distance_basis={}
+            self._distance_context={}
         geometry=self._body_geometry(pose,pose)
         self._check_phase='MEASURED_BODY'
         boundaries=getattr(self.network,'boundaries',None)

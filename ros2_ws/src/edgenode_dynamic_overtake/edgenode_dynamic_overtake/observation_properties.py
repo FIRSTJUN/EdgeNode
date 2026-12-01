@@ -89,7 +89,7 @@ class CachedObservationProperties(NormalObservationMemory):
                 _,i=min(found,key=lambda row:row[0]);matches.add(i)
                 track['count']=track['count']+1 if track['seen_sequence']==self.sequence-1 else 1
                 track['seen_sequence']=self.sequence;track['confirmed']=track['confirmed'] or track['count']>=2
-                track['shape']=shape.union(current[i]);track['last_seen']=now;track['clear_frames']=0
+                track['shape']=self._merge_recent(track,current[i]);track['last_seen']=now;track['clear_frames']=0
             else:
                 dx=center_x-pose[0];dy=center_y-pose[1]
                 forward=c*dx+s*dy;lateral=-s*dx+c*dy
@@ -111,7 +111,9 @@ class CachedObservationProperties(NormalObservationMemory):
             retained.append(track)
         timing['match_retire']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         for i,solid in enumerate(current):
-            if i not in matches:retained.append(dict(shape=solid,count=1,seen_sequence=self.sequence,confirmed=False,last_seen=now,clear_frames=0))
+            if i not in matches:retained.append(dict(shape=solid,
+                recent_shapes=(solid,),count=1,seen_sequence=self.sequence,
+                confirmed=False,last_seen=now,clear_frames=0))
         self.tracks=retained;shapes=[t['shape'] for t in retained]
         retained_ids={id(shape)for shape in shapes}
         self._shape_properties={key:value for key,value in properties.items()if key in retained_ids}
