@@ -252,12 +252,12 @@ class MappedPhysicalInfrastructureFilter:
 
         A short curb/guardrail return need not form the four-body continuous
         run used to retire a synthetic traffic track.  It can nevertheless
-        carry stronger map evidence: the exact polygon intersects at least
-        one independently pinned physical face and reaches the registration
-        band of a second, locally parallel face.  Their closest stations must
-        be farther apart than both registration bands.  This covers normal
-        LiDAR under-sampling of the far face without accepting a corner, one
-        line, a vehicle-length side, or mere proximity to two lines.
+        carry stronger map evidence: the exact polygon reaches the narrow
+        anchor band of one independently pinned physical face and the full
+        registration band of a second, locally parallel face.  Their closest
+        stations must be farther apart than both registration bands.  This
+        covers normal LiDAR/map registration offset without accepting a
+        corner, one line, a vehicle-length side, or wider mere proximity.
 
         This proof never removes the raw polygon.  It only labels the duplicate
         physical-boundary representation so NORMAL can use the unchanged
@@ -285,8 +285,10 @@ class MappedPhysicalInfrastructureFilter:
             if residual<=self.band_m+1e-9:nearby.append(
                 (index,identifier,line,float(residual),
                  line.intersects(shape)))
+        anchor_band=.5*self.band_m
         if (len({identifier for _,identifier,_,_,_ in nearby})<2 or
-                not any(exact for *_,exact in nearby)):
+                min((residual for *_,residual,_ in nearby),
+                    default=math.inf)>anchor_band+1e-9):
             return None
         # Minimum rotated rectangles are materially more expensive than the
         # STRtree/intersects broad phase.  Build one only after two distinct
@@ -314,12 +316,15 @@ class MappedPhysicalInfrastructureFilter:
                 distance=first[2].distance(second[2])
                 dot=abs(first[3][0]*second[3][0]+first[3][1]*second[3][1])
                 exact_count=int(first[5])+int(second[5])
-                if (exact_count>=1 and distance>separation+1e-9 and
-                        dot>=alignment):
+                minimum_residual=min(first[4],second[4])
+                if (minimum_residual<=anchor_band+1e-9 and
+                        distance>separation+1e-9 and dot>=alignment):
                     return dict(source_ids=tuple(sorted((first[1],second[1]))),
                         face_separation_m=float(distance),
                         minimum_face_separation_m=float(separation),
+                        minimum_face_residual_m=minimum_residual,
                         maximum_face_residual_m=max(first[4],second[4]),
+                        anchor_band_m=float(anchor_band),
                         exact_face_count=exact_count,
                         evidence_mode=(
                             'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW'
@@ -355,28 +360,33 @@ class MappedPhysicalInfrastructureFilter:
             else:index=int(candidate)
             if 0<=index<len(records):local_indices.add(index)
         joined=[set() for _ in shapes]
-        # First preserve the cheap exact join.  Only a small subset of raw
-        # returns actually touches a C3 face; that exact contact is also a
-        # mandatory part of the bounded proof below.
+        # First find only the narrow anchor-band join.  This admits the small
+        # registration offset seen in MORAI without running the full C3 band
+        # against every dense raw return.
+        anchor_margin=.5*self.band_m+1e-9
         for index in sorted(local_indices):
             line=records[index][1]
             a,b,c,d=line.bounds
             positions=np.flatnonzero(
-                (current_bounds[:,2]>=a)&(current_bounds[:,0]<=c)&
-                (current_bounds[:,3]>=b)&(current_bounds[:,1]<=d))
+                (current_bounds[:,2]>=a-anchor_margin)&
+                (current_bounds[:,0]<=c+anchor_margin)&
+                (current_bounds[:,3]>=b-anchor_margin)&
+                (current_bounds[:,1]<=d+anchor_margin))
             for position in positions:
                 position=int(position)
-                if line.intersects(shapes[position]):joined[position].add(index)
-        exact_contact=np.fromiter((bool(indices) for indices in joined),
+                if line.distance(shapes[position])<=anchor_margin:
+                    joined[position].add(index)
+        anchor_contact=np.fromiter((bool(indices) for indices in joined),
             dtype=bool,count=len(joined))
-        if np.any(exact_contact):
+        if np.any(anchor_contact):
             # A far face may be under-sampled by less than the immutable map
-            # registration band.  Run exact distance only for pieces already
-            # proved to touch one face, never for the dense complete scene.
+            # registration band.  Run full-band distance only for pieces
+            # already proved to reach one narrow anchor, never for the dense
+            # complete scene.
             for index in sorted(local_indices):
                 line=records[index][1]
                 a,b,c,d=line.bounds
-                positions=np.flatnonzero(exact_contact&
+                positions=np.flatnonzero(anchor_contact&
                     (current_bounds[:,2]>=a-margin)&
                     (current_bounds[:,0]<=c+margin)&
                     (current_bounds[:,3]>=b-margin)&

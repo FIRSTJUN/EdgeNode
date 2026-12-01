@@ -604,7 +604,9 @@ def _paired_physical_face_keys(proof, source, scene_keys):
         footprint=row.get('footprint');source_ids=row.get('source_ids')
         separation=row.get('face_separation_m')
         minimum=row.get('minimum_face_separation_m')
+        minimum_residual=row.get('minimum_face_residual_m')
         residual=row.get('maximum_face_residual_m')
+        anchor=row.get('anchor_band_m')
         exact_count=row.get('exact_face_count')
         try:
             piece_key=tuple(sorted((float(point[0]),float(point[1]))
@@ -621,16 +623,23 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 not isinstance(minimum,(int,float)) or
                 isinstance(residual,bool) or
                 not isinstance(residual,(int,float)) or
+                isinstance(minimum_residual,bool) or
+                not isinstance(minimum_residual,(int,float)) or
+                isinstance(anchor,bool) or
+                not isinstance(anchor,(int,float)) or
                 isinstance(exact_count,bool) or
                 not isinstance(exact_count,int) or
                 not all(math.isfinite(value) for value in
-                    (separation,minimum,residual)) or minimum<=0. or
-                separation<=minimum or not 1<=exact_count<=2 or
+                    (separation,minimum,minimum_residual,residual,anchor)) or
+                minimum<=0. or separation<=minimum or
+                not 0<=exact_count<=2 or anchor<=0. or
+                anchor>minimum/2.+1e-9 or
+                minimum_residual<0. or minimum_residual>anchor+1e-9 or
                 residual<0. or residual>minimum/2.+1e-9 or
                 (row['evidence_mode'].endswith('FACES_CURRENT_RAW') and
                     (exact_count!=2 or residual>1e-9)) or
                 (row['evidence_mode'].endswith('BAND_CURRENT_RAW') and
-                    exact_count!=1)):
+                    exact_count not in (0,1))):
             return set()
         result.add(piece_key)
     return result

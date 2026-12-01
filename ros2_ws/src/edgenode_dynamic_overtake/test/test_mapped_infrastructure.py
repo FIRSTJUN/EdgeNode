@@ -139,7 +139,9 @@ def test_compact_raw_crossing_two_separated_pinned_faces_is_tagged_not_removed()
     assert paired[0]['source_ids']==['C3_FACE_A','C3_FACE_B']
     assert paired[0]['face_separation_m']==pytest.approx(.9)
     assert paired[0]['minimum_face_separation_m']==pytest.approx(.7)
+    assert paired[0]['minimum_face_residual_m']==pytest.approx(0.)
     assert paired[0]['maximum_face_residual_m']==pytest.approx(0.)
+    assert paired[0]['anchor_band_m']==pytest.approx(.175)
     assert paired[0]['exact_face_count']==2
     assert proof['raw_collision_points_preserved']
     assert proof['c3_physical_hard_gate_preserved']
@@ -175,6 +177,23 @@ def test_compact_raw_may_end_inside_registration_band_of_far_pinned_face():
     assert dict(solid_source='MAPPED_CURRENT_RAW',
         paired_physical_face_proof=True) in tuple(
             memory.collision_metadata_by_identity.values())
+
+
+def test_compact_raw_narrow_anchor_offset_can_bind_two_pinned_faces():
+    classifier,value,_=paired_face_fixture()
+    piece=footprint(8.,9.8,.1,.7)
+    value['observation_scene']['points']=list(piece)
+    value['tracks'][0]['source_footprints_raw']=[piece]
+    filtered=classifier.filter_snapshot(value)
+    paired=filtered['mapped_physical_infrastructure_nontraffic'][
+        'accepted_paired_physical_faces']
+    assert filtered['tracks']==[] and len(paired)==1
+    assert paired[0]['evidence_mode']==\
+        'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW'
+    assert paired[0]['minimum_face_residual_m']==pytest.approx(.1)
+    assert paired[0]['maximum_face_residual_m']==pytest.approx(.2)
+    assert paired[0]['anchor_band_m']==pytest.approx(.175)
+    assert paired[0]['exact_face_count']==0
 
 
 def test_proximity_to_two_faces_without_one_exact_crossing_is_not_proof():
