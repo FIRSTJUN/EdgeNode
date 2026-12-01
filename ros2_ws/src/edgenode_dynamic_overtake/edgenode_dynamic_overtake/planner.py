@@ -21,7 +21,8 @@ from .trajectory import (maneuver,APPROACH_M,PREPARED_APPROACH_M,
 from .traffic import assess,rectangle
 from .scene_memory import (SceneMemory,DrivableStaticHistoryFilter,collision_parts,
     historical_unknowns_resolved_by_current_islands,
-    moving_same_body_split_ids,moving_same_body_split_owners)
+    moving_same_body_split_ids,moving_same_body_split_owners,
+    _exact_track_raw_shape)
 from .lane_clearance import clearance_pair,parallel_clearance
 from .provenance import implementation_sha256
 from .motion_occupancy import future_fixed_pieces
@@ -1378,10 +1379,43 @@ class DynamicPlanner(Static20Planner):
         self.state='NORMAL';self._last_pose=pose
         result=self._result(reference,speed_cap=cap);result['active']=False
         return result
-    def _forward_uncertainty(self,value,memory,pose):
+    def _forward_uncertainty(self,value,memory,pose,reference=None):
         forward=np.array((math.cos(pose[2]),math.sin(pose[2])))
         session=value.get('tracker_session_id') if isinstance(value,dict) else None
         vehicles=getattr(memory,'vehicles',{})
+        route=None;required_route_clearance=None;route_clear=[]
+        if reference is not None:
+            try:
+                route=LineString([(float(point[0]),float(point[1]))
+                    for point in reference])
+                required_route_clearance=(self.body.width_m/2.+
+                    self.config.obstacle_margin_m+
+                    self.config.tracking_limit_m)
+                if (route.is_empty or not route.is_valid or route.length<=0. or
+                        not math.isfinite(required_route_clearance) or
+                        required_route_clearance<=0.):
+                    route=None
+            except (TypeError,ValueError,ShapelyError):route=None
+        def route_clear_unknown(owner,shape=None,source='CURRENT_RAW'):
+            if route is None or owner.get('motion')!='UNKNOWN':return False
+            if shape is None:
+                shape=_exact_track_raw_shape(owner,
+                    self.config.observation_padding_m)
+            try:
+                if shape is None or shape.is_empty or not shape.is_valid:
+                    return False
+                distance=float(shape.distance(route))
+            except (AttributeError,TypeError,ValueError,ShapelyError):
+                return False
+            if (not math.isfinite(distance) or
+                    distance<required_route_clearance):return False
+            route_clear.append(dict(track_id=owner.get('id'),source=source,
+                route_distance_m=distance,
+                required_clearance_m=required_route_clearance,
+                bounds=tuple(float(value) for value in shape.bounds),
+                current_raw_collision_safety_preserved=True,
+                lateral_admission_allowed=False))
+            return True
         for track in value.get('tracks',[]):
             if track.get('motion') not in ('UNKNOWN','MOVING'):continue
             # A never-classified UNKNOWN is raw collision evidence, not yet a
@@ -1410,7 +1444,11 @@ class DynamicPlanner(Static20Planner):
                          0.<=age<=.6)):
                     continue
             center=track.get('center_xy')
-            if center is None or float((np.asarray(center)-np.asarray(pose[:2]))@forward)>=0.:return True
+            if center is None:return True
+            if float((np.asarray(center)-np.asarray(pose[:2]))@forward)<0.:
+                continue
+            if route_clear_unknown(track):continue
+            return True
         for record in vehicles.values():
             if record.get('mapped_physical_infrastructure_raw_only') is True:
                 continue
@@ -1420,7 +1458,19 @@ class DynamicPlanner(Static20Planner):
             shape=record.get('shape')
             if shape is None or shape.is_empty:return True
             center=shape.centroid
-            if float((np.array((center.x,center.y))-np.asarray(pose[:2]))@forward)>=0.:return True
+            if float((np.array((center.x,center.y))-np.asarray(pose[:2]))@forward)<0.:
+                continue
+            owner=dict(record,id=(record.get('last_observed_track') or {}).get(
+                'id'))
+            if route_clear_unknown(owner,shape,'RETAINED_EXACT_SHAPE'):
+                continue
+            return True
+        if route_clear:
+            self.dynamic_debug['forward_unknown_route_clear']=dict(
+                basis='EXACT_UNKNOWN_SHAPE_OUTSIDE_ORIGINAL_ROUTE_CORRIDOR',
+                rows=route_clear,normal_guard_unchanged=True,
+                moving_traffic_not_relaxed=True,
+                missing_geometry_not_relaxed=True)
         return False
     def _phase_f_adjacent_moving_traffic(self,value,reference,pose,
             fragment_partition,memory=None):
@@ -2425,7 +2475,8 @@ class DynamicPlanner(Static20Planner):
                 normal_clear=(lead is None and
                     getattr(self,'mixed_traffic_normal_enabled',False) and
                     kwargs.get('motion_authorized',False) and
-                    not self._forward_uncertainty(value,memory,pose))
+                    not self._forward_uncertainty(
+                        value,memory,pose,reference))
                 return self._follow(reference,groups,pose,kwargs,lead,
                     reason='D_KINEMATIC_TIME_WARMUP',
                     normal_clear=normal_clear)
@@ -2450,7 +2501,8 @@ class DynamicPlanner(Static20Planner):
                     if adjacent['proven']:
                         return super().plan(reference,groups,pose,
                             route_waypoints=route_waypoints,**static_kwargs)
-                    ahead=self._forward_uncertainty(value,memory,pose)
+                    ahead=self._forward_uncertainty(
+                        value,memory,pose,reference)
                     normal_clear=(not ahead and getattr(
                         self,'mixed_traffic_normal_enabled',False))
                     return self._follow(reference,groups,pose,kwargs,

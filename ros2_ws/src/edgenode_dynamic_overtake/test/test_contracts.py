@@ -306,6 +306,37 @@ def test_passed_vehicle_behind_does_not_limit_native_cruise_but_missing_or_ahead
         mapped_physical_infrastructure_raw_only=True)})
     assert not planner._forward_uncertainty({'tracks':[]},raw_only,pose)
 
+
+def test_exact_unknown_shape_outside_route_does_not_apply_legacy_five_kmh_cap():
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.body=sonata_geometry()
+    planner.config=SimpleNamespace(observation_padding_m=.1,
+        obstacle_margin_m=.25,tracking_limit_m=.15)
+    planner.dynamic_debug={};pose=(10.,0.,0.)
+    route=[(float(x),0.,0.) for x in range(81)]
+    outside=[(20.,2.),(20.4,2.),(20.5,2.1),(20.5,2.4),
+        (20.4,2.5),(20.,2.5),(19.9,2.4),(19.9,2.1)]
+    owner=dict(id=8,motion='UNKNOWN',center_xy=(20.2,2.25),
+        missed=False,usable=True,velocity_valid=False,age_s=.1,
+        source_footprints_raw=[outside])
+    value=dict(tracker_session_id='session',tracks=[owner])
+    assert not planner._forward_uncertainty(value,None,pose,route)
+    proof=planner.dynamic_debug['forward_unknown_route_clear']
+    assert proof['moving_traffic_not_relaxed']
+    assert proof['rows'][0]['route_distance_m']>=\
+        proof['rows'][0]['required_clearance_m']
+    # The same exact UNKNOWN close to the route remains fail-closed.
+    near=[(x,y-1.3) for x,y in outside]
+    owner=dict(owner,center_xy=(20.2,.95),source_footprints_raw=[near])
+    assert planner._forward_uncertainty(
+        dict(value,tracks=[owner]),None,pose,route)
+    # A MOVING actor never consumes the UNKNOWN-only relaxation.
+    owner=dict(owner,motion='MOVING',center_xy=(20.2,2.25),
+        source_footprints_raw=[outside])
+    assert planner._forward_uncertainty(
+        dict(value,tracks=[owner]),None,pose,route)
+
 def test_prepared_geometry_is_not_permission_and_current_rear_or_new_raw_hazard_rejects_it():
     import time
     from collections import OrderedDict
