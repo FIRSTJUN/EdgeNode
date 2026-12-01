@@ -167,6 +167,7 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         return self._result(reference)
     def plan(self,reference,groups,pose,**kwargs):
         began=time.perf_counter();mark=began;timing={};self.timing_ms=timing
+        self._path_conflict_solid=None
         # Keep diagnostic timings frame-local even when input/map validation
         # returns before observation memory is updated.
         if hasattr(self.occupancy,'timing_ms'):self.occupancy.timing_ms={}
@@ -237,6 +238,8 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
                     margin=collision_margin(solid,margin)
                     distance=shape.distance(solid)
                     if distance<=margin:
+                        if phase=='PATH_SWEEP':
+                            self._path_conflict_solid=solid
                         self._collision_context=collision_context(solid,
                             phase=phase,
                             gate=label,distance_m=float(distance),
@@ -297,6 +300,7 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
                 exact_result.get('verified') is True and
                 exact_result.get('clear') is False):
             i=exact_result['segment_index'];solid=exact_result['solid']
+            self._path_conflict_solid=solid
             self._collision_context=collision_context(solid,
                 phase='PATH_SWEEP',gate=exact_result['gate'],
                 distance_m=exact_result['distance_m'],

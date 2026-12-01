@@ -80,6 +80,60 @@ class Static20Planner(LaneCandidatePlanner):
             for solid in tree.query(axis.buffer(self.config.reference_clearance_m)):
                 if axis.distance(solid)<self.config.reference_clearance_m:return True
         return False
+    def _normal_guard_result(self,reference,pose,normal):
+        self._last_pose=pose
+        self._detected_count=normal['detected_object_count']
+        self._path_obstacle_count=normal['path_obstacle_count']
+        result=self._result(reference)
+        result.update(active=False,speed_cap_kmh=normal['speed_cap_kmh'],
+            phase_a_normal_guard_implementation_sha256=
+                normal['phase_a_implementation_sha256'],
+            phase_a_normal_safety=normal['phase_a_normal_safety'],
+            clearance_m=normal['clearance_m'],
+            boundary_contact_reason=normal['boundary_contact_reason'],
+            boundary_check_mode=normal['boundary_check_mode'])
+        return result
+    def _preparation_source_confirmed(self,guard,groups,kwargs):
+        """Confirm a NORMAL path candidate before entering the B/E planner.
+
+        Phase A has already run the full current+retained body, path, braking
+        and visibility safety pass and continues to impose its speed cap (or
+        immediate stop).  B's configured multi-source confirmation therefore
+        belongs before, not inside, its second full-scene planning pass.  This
+        keeps one-frame road returns from running duplicate obstacle geometry
+        for hundreds of solids while preserving the original distinct-source
+        threshold for a real static obstacle.
+        """
+        context=getattr(guard,'_distance_context',{}).get(
+            'path_conflict',{})
+        metadata=context.get('solid_metadata',{}) \
+            if isinstance(context,dict) else {}
+        if (isinstance(metadata,dict) and
+                metadata.get('solid_source')=='MAPPED_CURRENT_RAW' and
+                metadata.get('paired_physical_face_proof') is True):
+            # SceneMemory still keeps the exact current raw solid in Phase A's
+            # body/path tree and applies the unchanged tracking/physical C3
+            # floors.  The independent paired-face proof says only that this
+            # same return is fixed road infrastructure, so dispatching B's
+            # lateral obstacle planner for it would duplicate the geometry as
+            # a fictitious movable obstacle.  Any unproved/current obstacle
+            # remains on the ordinary distinct-source confirmation path.
+            return False
+        if (isinstance(metadata,dict) and
+                metadata.get('solid_source')=='STATIC_HISTORY' and
+                metadata.get('confirmed') is True):
+            return True
+        solid=getattr(guard,'_path_conflict_solid',None)
+        if solid is None or getattr(solid,'geom_type',None)!='Polygon':
+            return True
+        points=tuple((float(x),float(y))
+            for x,y,*_ in tuple(solid.exterior.coords)[:-1])
+        if len(points)<3:return True
+        stamp=kwargs.get('observation_stamp_ns')
+        if stamp is None:stamp=kwargs.get('now_sec')
+        detected=obstacle_polygons(groups)
+        return bool(self._confirm_normal_hazards(
+            (points,),detected,stamp))
     def plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
         self._route_waypoints=tuple((identifier,tuple(point)) for identifier,point in route_waypoints)
         guard=self.normal_guard;normal=None;was_normal=self.state=='NORMAL'
@@ -99,14 +153,14 @@ class Static20Planner(LaneCandidatePlanner):
                 self.remembered=();self._normal_tracks=[]
                 self._normal_detection_frames=self._confirmed_path_obstacles=0
                 self._hazards=();self._detection_trigger_m=None
-            if conflict is None or not self._preparation_conflict(reference,groups):
-                self._last_pose=pose;self._detected_count=normal['detected_object_count'];self._path_obstacle_count=normal['path_obstacle_count']
-                result=self._result(reference);result.update(active=False,speed_cap_kmh=normal['speed_cap_kmh'],
-                    phase_a_normal_guard_implementation_sha256=normal['phase_a_implementation_sha256'],
-                    phase_a_normal_safety=normal['phase_a_normal_safety'],clearance_m=normal['clearance_m'],
-                    boundary_contact_reason=normal['boundary_contact_reason'],
-                    boundary_check_mode=normal['boundary_check_mode'])
-                return result
+            preparation=conflict is not None and \
+                self._preparation_conflict(reference,groups)
+            if (not preparation or
+                    self.config.normal_obstacle_confirmations>1 and
+                    not self._preparation_source_confirmed(
+                        guard,groups,kwargs)):
+                return self._normal_guard_result(
+                    reference,pose,normal)
         elif guard is not None and len(reference)>=2 and kwargs.get('observation_valid',True):
             index=PolylineIndex(reference);ego=max(0.,min(index.lengths[-1],index.project(pose[:2])))
             guard.occupancy.update(obstacle_polygons(groups),index,ego,self.body.rear_overhang_m,self.config.observation_padding_m,

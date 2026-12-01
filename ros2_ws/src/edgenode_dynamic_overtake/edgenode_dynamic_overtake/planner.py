@@ -890,34 +890,20 @@ class DynamicPlanner(Static20Planner):
             if type(source) is int else math.inf)
         # Current raw geometry already owns immediate collision safety.  With
         # no traffic hypothesis or retained UNKNOWN passenger, the map-wide C3
-        # classifier cannot grant motion; it can only deduplicate permanent
-        # infrastructure history.  Refresh that maintenance proof at 2 Hz,
-        # still inside the unchanged 0.6 s freshness envelope, and
-        # run it immediately on any conservative raw conflict.  Traffic,
-        # active/history uncertainty, session changes and source regressions
-        # always keep the original every-source classifier.
-        no_traffic=(isinstance(value,dict) and value.get('ready') is True and
-            type(source) is int and not value.get('tracks') and
-            not historical_records)
-        recent_full=(isinstance(last,tuple) and len(last)==2 and
-            last[0]==session and type(last[1]) is int and
-            0<=source-last[1]<500_000_000)
-        # A maintenance-only C3 refresh must not begin after the current
-        # source has already spent most of its 0.6 s safety lifetime waiting
-        # for CPU.  The raw collision pass remains mandatory and a conflict
-        # still forces this exact source through the full classifier.  The
-        # 180 ms admission point mirrors NORMAL's measured planning reserve,
-        # leaving over 400 ms for the unchanged final freshness gate.
-        maintenance_has_slack=0.<=source_age_s<=.18
-        if (no_traffic and not force and
-                (recent_full or not maintenance_has_slack)):
-            timing=dict(early='NO_TRAFFIC_RAW_SAFETY_FAST_PATH',
-                full_refresh_age_s=((source-last[1])/1e9
-                    if isinstance(last,tuple) and len(last)==2 and
-                    last[0]==session and type(last[1]) is int else None),
+        # classifier cannot grant motion; it only maintains infrastructure
+        # annotations.  Running that maintenance pass at 2 Hz inside the
+        # serialized Planning callback repeatedly consumed roughly 200 ms and
+        # could starve otherwise fresh NORMAL output.  Keep raw collision
+        # geometry on every source and classify this exact source on demand
+        # when the cheap conservative corridor gate below finds a possible
+        # conflict.  A tracking outage also belongs on this raw-only path:
+        # missing derived tracks close lateral permission, while current raw
+        # solids and retained SceneMemory remain fail-closed.
+        raw_only_normal=(isinstance(value,dict) and
+            not value.get('tracks') and not historical_records)
+        if raw_only_normal and not force:
+            timing=dict(early='RAW_ONLY_NORMAL_ON_DEMAND',
                 source_age_s=source_age_s,
-                maintenance_deferred_for_source_slack=(
-                    not recent_full and not maintenance_has_slack),
                 historical_record_count=0,
                 raw_collision_geometry_preserved=True,
                 conflict_forces_same_source_full_refresh=True,
@@ -977,7 +963,7 @@ class DynamicPlanner(Static20Planner):
         timing['historical_runs_reused']=historical_runs_reused
         timing['total']=(time.perf_counter()-began)*1000.
         self._last_mapped_filter_timing_ms=timing
-        if no_traffic:self._mapped_full_refresh=key
+        if raw_only_normal:self._mapped_full_refresh=key
         self._mapped_fast_path_key=None
         if force:self._mapped_force_key=None
         self._mapped_traffic_cache=(session,source,filtered)
@@ -1007,6 +993,53 @@ class DynamicPlanner(Static20Planner):
         if getattr(self,'_mapped_fast_path_key',None)!=key:return False
         self._mapped_force_key=key;self._mapped_traffic_cache=None
         return True
+    def _raw_normal_corridor_candidate(self,reference,groups):
+        """Conservative, allocation-light demand gate for C3 classification.
+
+        The gate grants no free space and changes no collision threshold.  It
+        only decides whether the current raw-only source should receive its
+        expensive mapped-infrastructure annotations *before* the full NORMAL
+        safety pass.  Axis-aligned segment envelopes use a circle containing
+        the whole body plus every unchanged raw-padding/clearance margin, so a
+        false result cannot exclude a body or reference-distance candidate.
+        False positives merely run the existing classifier early.
+        """
+        if len(reference)<2 or not groups:return False
+        try:
+            body_radius=max(math.hypot(float(point[0]),float(point[1]))
+                for point in self.body.polygon(0.,0.,0.))
+            radius=(body_radius+self.config.observation_padding_m+
+                max(self.config.obstacle_margin_m,
+                    self.config.reference_clearance_m)+1e-6)
+            segments=tuple((min(float(a[0]),float(b[0]))-radius,
+                min(float(a[1]),float(b[1]))-radius,
+                max(float(a[0]),float(b[0]))+radius,
+                max(float(a[1]),float(b[1]))+radius)
+                for a,b in zip(reference,reference[1:]))
+            for group in groups:
+                xs=[float(point[0]) for point in group]
+                ys=[float(point[1]) for point in group]
+                if not xs or not ys:return True
+                x0,x1=min(xs),max(xs);y0,y1=min(ys),max(ys)
+                if any(x1>=sx0 and x0<=sx1 and y1>=sy0 and y0<=sy1
+                        for sx0,sy0,sx1,sy1 in segments):
+                    return True
+            return False
+        except (TypeError,ValueError,IndexError,OverflowError):
+            # Malformed geometry is rejected by the unchanged planner input
+            # gates.  It must not suppress a classifier that might otherwise
+            # provide conservative physical-infrastructure provenance.
+            return True
+    def _prepare_mapped_normal_view(self,reference,groups,value):
+        """Run mapped classification only for a current raw corridor hit."""
+        if self.dynamic is not None or self.state!='NORMAL':return value
+        key=(value.get('tracker_session_id'),value.get('source_stamp_ns')) \
+            if isinstance(value,dict) else (None,None)
+        if (getattr(self,'_mapped_fast_path_key',None)!=key or
+                not self._raw_normal_corridor_candidate(reference,groups)):
+            return value
+        if not self._retry_mapped_normal_conflict():return value
+        return self.traffic_provider()
     def reset(self):
         self._proposal_generation=getattr(self,'_proposal_generation',0)+1
         pending=getattr(self,'_proposal_future',None)
@@ -2407,7 +2440,9 @@ class DynamicPlanner(Static20Planner):
             return self.stop('D_AUXILIARY_REAR_SENSOR_STALE')
         groups=tuple(groups)+tuple(coverage.get('auxiliary_groups',[]))
         rear_sources=[dict(name=row['name'],source_ns=row['ray'].source_ns,sha256=row.get('ray_content_sha256')) for row in coverage.get('rear_sensors',[])]
-        value=self.traffic_provider();now=time.time_ns();source=value.get('source_stamp_ns');age=(now-source)/1e9 if type(source)is int else math.inf
+        value=self.traffic_provider()
+        value=self._prepare_mapped_normal_view(reference,groups,value)
+        now=time.time_ns();source=value.get('source_stamp_ns');age=(now-source)/1e9 if type(source)is int else math.inf
         valid=bool(value.get('ready') and -.05<=age<=.6 and kwargs.get('observation_valid',False))
         if not valid:
             self.dynamic_debug=dict(decision=(

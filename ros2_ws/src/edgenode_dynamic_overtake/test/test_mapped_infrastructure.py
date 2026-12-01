@@ -632,7 +632,7 @@ def bare_planner(value, classifier, record):
     return planner
 
 
-def test_traffic_free_sources_use_raw_safety_between_full_map_refreshes():
+def test_traffic_free_sources_classify_only_on_current_corridor_demand():
     classifier,value,_,_=island_fixture()
     source=time.time_ns()
     value=dict(value,tracks=[],source_stamp_ns=source,
@@ -647,19 +647,51 @@ def test_traffic_free_sources_use_raw_safety_between_full_map_refreshes():
     planner=bare_planner(value,classifier,None)
     planner._raw_traffic_provider=lambda:current[0]
 
-    planner._mapped_traffic_value()
+    first=planner._mapped_traffic_value()
+    assert first is value
     current[0]=dict(value,source_stamp_ns=source+100_000_000,
         observation_scene=dict(value['observation_scene'],
             source_ns=source+100_000_000))
     fast=planner._mapped_traffic_value()
     assert fast is current[0]
-    assert calls==[source]
+    assert calls==[]
     assert planner._last_mapped_filter_timing_ms['early']==\
-        'NO_TRAFFIC_RAW_SAFETY_FAST_PATH'
+        'RAW_ONLY_NORMAL_ON_DEMAND'
     assert planner._retry_mapped_normal_conflict()
     planner._mapped_traffic_value()
-    assert calls==[source,source+100_000_000]
+    assert calls==[source+100_000_000]
     assert planner._mapped_fast_path_key is None
+
+
+def test_raw_normal_corridor_gate_forces_same_source_mapping_without_granting_space():
+    classifier,value,_,_=island_fixture()
+    source=time.time_ns()
+    value=dict(value,tracks=[],source_stamp_ns=source,
+        observation_scene=dict(value['observation_scene'],source_ns=source))
+    calls=[];original=classifier.filter_snapshot
+    def counted(snapshot,*,require_historical_runs=False):
+        calls.append(snapshot['source_stamp_ns'])
+        return original(snapshot,
+            require_historical_runs=require_historical_runs)
+    classifier.filter_snapshot=counted
+    planner=bare_planner(value,classifier,None)
+    planner.body=SimpleNamespace(polygon=lambda *_: (
+        (-1.,-1.),(3.,-1.),(3.,1.),(-1.,1.)))
+    planner.config=SimpleNamespace(observation_padding_m=.1,
+        obstacle_margin_m=.25,reference_clearance_m=.2)
+    planner.dynamic=None;planner.state='NORMAL'
+    planner.traffic_provider=planner._mapped_traffic_value
+    raw=planner._mapped_traffic_value()
+    path=((0.,0.,0.),(20.,0.,0.))
+    far=(((8.,20.),(9.,20.),(9.,21.),(8.,21.)),)
+    near=(((8.,2.),(9.,2.),(9.,3.),(8.,3.)),)
+
+    assert planner._prepare_mapped_normal_view(path,far,raw) is raw
+    assert calls==[]
+    mapped=planner._prepare_mapped_normal_view(path,near,raw)
+    assert calls==[source]
+    assert mapped is not raw
+    assert mapped['observation_scene']['points']==raw['observation_scene']['points']
 
 
 def test_historical_island_proof_skips_only_the_redundant_line_scan():

@@ -1,5 +1,6 @@
 import pathlib,runpy
 from dataclasses import replace
+from shapely.geometry import Polygon
 from edgenode_static20_experiment.static20_planner import Static20Planner
 from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
 
@@ -55,15 +56,29 @@ def test_physical_boundary_is_still_promoted_to_a_phase_b_stop():
         assert result['blocked'] and result['reason']=='B_NORMAL_PHYSICAL_BOUNDARY_COLLISION:C3'
     finally:p.close()
 
-def test_current_risk_starts_original_confirmation_without_waiting_for_surface_shape_confirmation(monkeypatch):
+def test_current_risk_confirms_sources_before_duplicate_lateral_planning(monkeypatch):
     calls=[]
     def native(self,reference,*args,**kwargs):calls.append(kwargs);return self._result(reference)
     monkeypatch.setattr(LaneCandidatePlanner,'plan',native);p=planner()
+    p.config=replace(p.config,normal_obstacle_confirmations=2)
     try:
         first=p.plan(PATH,[box(55,-1,2,4)],(0.,0.,0.),speed_kmh=20.,now_sec=0.,observation_stamp_ns=1)
-        assert len(calls)==1 and first['speed_cap_kmh'] is not None
+        assert calls==[] and first['speed_cap_kmh'] is not None
         p.plan(PATH,[box(55,-1,2,4)],(0.,0.,0.),speed_kmh=20.,now_sec=.1,observation_stamp_ns=2)
-        assert len(calls)==2
+        assert len(calls)==1
+    finally:p.close()
+
+
+def test_paired_physical_face_stays_in_phase_a_safety_not_b_lateral_dispatch():
+    p=planner();solid=Polygon(box(55,-1,2,4))
+    p.normal_guard._path_conflict_solid=solid
+    p.normal_guard._distance_context=dict(path_conflict=dict(
+        solid_metadata=dict(solid_source='MAPPED_CURRENT_RAW',
+            paired_physical_face_proof=True)))
+    try:
+        assert not p._preparation_source_confirmed(p.normal_guard,
+            [box(55,-1,2,4)],dict(observation_stamp_ns=1,now_sec=0.))
+        assert p._normal_tracks==[]
     finally:p.close()
 
 def test_vanished_provisional_return_cannot_start_lateral_preparation():
