@@ -97,6 +97,12 @@ class MappedPhysicalInfrastructureFilter:
         self._proved_island_source_ids = set()
         self._closed_island_source_sets = ()
         self._closed_island_source_ids = frozenset()
+        # One immediately preceding coherent source may bridge a single
+        # LiDAR footprint flicker on an already proved paired C3 structure.
+        # Entries are replaced, not accumulated, on every newer source.
+        self._paired_continuity_session = None
+        self._paired_continuity_source_ns = None
+        self._paired_continuity_entries = ()
 
     def _pinned_records(self):
         road = getattr(self.network, 'road_corridor', None)
@@ -173,6 +179,9 @@ class MappedPhysicalInfrastructureFilter:
             self._island_raw_records_ref = None
             self._closed_island_source_sets=()
             self._closed_island_source_ids=frozenset()
+            self._paired_continuity_session=None
+            self._paired_continuity_source_ns=None
+            self._paired_continuity_entries=()
         return self._records
 
     def _pinned_islands(self):
@@ -391,7 +400,8 @@ class MappedPhysicalInfrastructureFilter:
                             'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW'))
         return None
 
-    def _paired_physical_faces_for_scene(self,current_pieces,current_bounds):
+    def _paired_physical_faces_for_scene(self,current_pieces,current_bounds,
+            source_ns=None,session=None):
         """Bounded scene/C3 spatial join with one C3-tree query per source.
 
         Repeating ``self._tree.query`` for every raw polygon dominated dense
@@ -404,7 +414,8 @@ class MappedPhysicalInfrastructureFilter:
         records=self._pinned_records()
         if (not current_pieces or not records or self._tree is None or
                 current_bounds.size==0):
-            return {}
+            return self._paired_face_continuity(
+                current_pieces or (),{},source_ns,session)
         shapes=[row[2] for row in current_pieces]
         margin=self.band_m+1e-9
         scene_box=box(float(np.min(current_bounds[:,0]))-margin,
@@ -549,6 +560,108 @@ class MappedPhysicalInfrastructureFilter:
                 result[id(shape)]=paired
                 result.setdefault(id(shapes[other]),paired)
                 break
+        return self._paired_face_continuity(current_pieces,result,
+            source_ns,session)
+
+    def _paired_face_continuity(self,current_pieces,result,source_ns,session):
+        """Bridge one source of paired-face LiDAR fragmentation.
+
+        A fixed curb/guardrail can alternate between a two-face footprint and
+        a one-face footprint as tile membership changes.  The map alone never
+        grants this bridge: the immediately preceding coherent source must
+        have independently proved the same compact paired return, the current
+        raw shape must overlap it, and the current shape must still intersect
+        one of those exact pinned faces.  A continued result changes only the
+        generic raw-solid margin; it cannot exclude a traffic track.  Raw
+        collision geometry and the physical C3 body gate remain untouched.
+        """
+        valid_source=(type(source_ns) is int and source_ns>0 and
+            isinstance(session,str) and bool(session))
+        if not valid_source:
+            self._paired_continuity_session=None
+            self._paired_continuity_source_ns=None
+            self._paired_continuity_entries=()
+            return result
+        previous_source=self._paired_continuity_source_ns
+        same_session=session==self._paired_continuity_session
+        delta=(source_ns-previous_source if same_session and
+            type(previous_source) is int else None)
+        same_source=delta==0
+        fresh_previous=type(delta) is int and 0<delta<=200_000_000
+        candidates=(self._paired_continuity_entries
+            if same_source else tuple(row for row in
+                self._paired_continuity_entries if row[2])
+            if fresh_previous else ())
+        records=self._pinned_records()
+        by_identifier={}
+        for index,(identifier,line) in enumerate(records):
+            by_identifier.setdefault(identifier,[]).append((index,line))
+        for _,_,shape,_ in current_pieces:
+            if id(shape) in result:continue
+            rectangle=shape.minimum_rotated_rectangle
+            if rectangle.geom_type!='Polygon':continue
+            coordinates=list(rectangle.exterior.coords)[:4]
+            edges=[math.dist(first,second) for first,second in
+                zip(coordinates,coordinates[1:]+coordinates[:1])]
+            if (len(edges)!=4 or max(edges,default=math.inf)>
+                    self.compact_face_limit_m+1e-9):
+                continue
+            best=None
+            for previous_shape,previous,independent in candidates:
+                if same_source:
+                    if not shape.equals(previous_shape):continue
+                    continued=dict(previous)
+                    if continued.get('continuity_margin_only') is True:
+                        best=(0.,continued)
+                        break
+                    continue
+                distance=float(shape.distance(previous_shape))
+                if distance>self.band_m+1e-9:continue
+                hausdorff=float(shape.hausdorff_distance(previous_shape))
+                if hausdorff>self.maximum_gap_m+1e-9:continue
+                source_ids=tuple(previous.get('source_ids',()))
+                if len(source_ids)!=2:continue
+                residuals=[];exact_ids=set()
+                for identifier in source_ids:
+                    rows=by_identifier.get(identifier,())
+                    if not rows:
+                        residuals=[];break
+                    residual=min(float(line.distance(shape)) for _,line in rows)
+                    residuals.append(residual)
+                    if any(line.intersects(shape) for _,line in rows):
+                        exact_ids.add(identifier)
+                if (len(residuals)!=2 or not exact_ids or
+                        min(residuals)>.5*self.band_m+1e-9 or
+                        max(residuals)>self.track_support_band_m+1e-9):
+                    continue
+                continued=dict(previous,
+                    minimum_face_residual_m=float(min(residuals)),
+                    maximum_face_residual_m=float(max(residuals)),
+                    anchor_band_m=float(.5*self.band_m),
+                    exact_face_count=len(exact_ids),
+                    closed_island_pair_proof=False,
+                    evidence_mode=(
+                        'PINNED_C3_PAIRED_PHYSICAL_CONTINUITY_CURRENT_RAW'),
+                    continuity_margin_only=True,
+                    continuity_source_gap_s=float(delta/1e9),
+                    continuity_shape_distance_m=distance,
+                    continuity_hausdorff_m=hausdorff)
+                score=hausdorff+distance
+                if best is None or score<best[0]:best=(score,continued)
+            if best is not None:result[id(shape)]=best[1]
+        # Bound memory to this source only.  Continuity-derived entries are
+        # retained solely so a repeated planner evaluation of the same source
+        # is deterministic; they cannot bridge the next newer source.
+        entries=[]
+        for _,_,shape,_ in current_pieces:
+            paired=result.get(id(shape))
+            if paired is None:continue
+            entries.append((shape,dict(paired),
+                paired.get('continuity_margin_only') is not True))
+            if len(entries)>=64:break
+        self._paired_continuity_session=session
+        self._paired_continuity_source_ns=source_ns
+        self._paired_continuity_entries=tuple(entries)
         return result
 
     @staticmethod
@@ -1048,7 +1161,8 @@ class MappedPhysicalInfrastructureFilter:
             self._track_island(shapes) if shapes is not None else None
             for _,shapes in track_rows]
         paired_by_shape_identity=self._paired_physical_faces_for_scene(
-            current_pieces,current_bounds)
+            current_pieces,current_bounds,source,
+            value.get('tracker_session_id'))
         paired_faces=[]
         for _,piece,shape,piece_key in current_pieces:
             paired=paired_by_shape_identity.get(id(shape))
@@ -1076,7 +1190,9 @@ class MappedPhysicalInfrastructureFilter:
                 # the same two-line GEOS queries for every track owner.
                 matches=[paired_by_shape_identity.get(id(shape))
                     for shape in shapes]
-                if (matches and all(match is not None for match in matches) and
+                if (matches and all(match is not None and
+                        match.get('continuity_margin_only') is not True
+                        for match in matches) and
                         len({match['source_ids'] for match in matches})==1):
                     paired=matches[0]
             track_paired_faces.append(paired)

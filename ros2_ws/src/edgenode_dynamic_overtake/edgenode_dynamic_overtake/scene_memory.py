@@ -619,8 +619,10 @@ def _paired_physical_face_keys(proof, source, scene_keys):
         if (not isinstance(row,dict) or row.get('evidence_mode') not in (
                 'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW',
                 'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW',
-                'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW')):
+                'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW',
+                'PINNED_C3_PAIRED_PHYSICAL_CONTINUITY_CURRENT_RAW')):
             return set()
+        mode=row['evidence_mode']
         footprint=row.get('footprint');source_ids=row.get('source_ids')
         separation=row.get('face_separation_m')
         minimum=row.get('minimum_face_separation_m')
@@ -657,16 +659,37 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 not 0<=exact_count<=2 or anchor<=0. or
                 anchor>minimum/2.+1e-9 or
                 minimum_residual<0. or minimum_residual>anchor+1e-9 or
-                residual<0. or residual>minimum/2.+1e-9 or
-                (row['evidence_mode'].endswith('FACES_CURRENT_RAW') and
+                residual<minimum_residual):
+            return set()
+        if mode=='PINNED_C3_PAIRED_PHYSICAL_CONTINUITY_CURRENT_RAW':
+            source_gap=row.get('continuity_source_gap_s')
+            shape_distance=row.get('continuity_shape_distance_m')
+            hausdorff=row.get('continuity_hausdorff_m')
+            support=proof.get('track_support_band_m')
+            maximum_gap=proof.get('maximum_gap_m')
+            band=proof.get('band_m')
+            if (row.get('continuity_margin_only') is not True or
+                    exact_count not in (1,2) or closed_island_pair is True or
+                    any(isinstance(value,bool) or
+                        not isinstance(value,(int,float)) or
+                        not math.isfinite(value) for value in
+                        (source_gap,shape_distance,hausdorff,
+                         support,maximum_gap,band)) or
+                    not 0.<source_gap<=.2 or
+                    not 0.<=shape_distance<=band+1e-9 or
+                    not 0.<=hausdorff<=maximum_gap+1e-9 or
+                    residual>support+1e-9):
+                return set()
+        elif (residual>minimum/2.+1e-9 or
+                (mode.endswith('FACES_CURRENT_RAW') and
                     (exact_count!=2 or residual>1e-9)) or
-                (row['evidence_mode'].endswith('BAND_CURRENT_RAW') and
+                (mode.endswith('BAND_CURRENT_RAW') and
                     exact_count not in (0,1)) or
-                (row['evidence_mode']==
+                (mode==
                     'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW' and
                     (closed_island_pair is not True or
                      residual>anchor+1e-9)) or
-                (row['evidence_mode']!=
+                (mode!=
                     'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW' and
                     closed_island_pair is True)):
             return set()
