@@ -301,54 +301,48 @@ def test_scene_pair_join_never_combines_vehicle_length_separated_fragments():
     value['observation_scene']['points']=[
         point for piece in pieces for point in piece]
     value['tracks'][0]['source_footprints_raw']=pieces
-    assert classifier.filter_snapshot(value) is value
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    assert filtered['tracks']==value['tracks']
+    assert proof['excluded_tracks']==[]
+    assert proof['mapped_current_raw_footprints']==[]
+    assert all(row.get('raw_margin_only') is True and
+        not row.get('fragment_aggregate_proof',False)
+        for row in proof['accepted_paired_physical_faces'])
 
 
-def test_paired_face_continuity_bridges_one_source_margin_only():
+def test_single_face_margin_only_keeps_track_and_raw_collision():
     classifier,value,piece=paired_face_fixture()
-    value['tracks']=[]
-    first=classifier.filter_snapshot(value)
-    assert first['mapped_physical_infrastructure_nontraffic'][
-        'accepted_paired_physical_faces']
-
-    source=SOURCE+50_000_000
     one_face=footprint(8.,9.8,-.1,.2)
-    second=dict(value,source_stamp_ns=source,tracks=[],
-        observation_scene=dict(source_ns=source,points=list(one_face)))
-    continued=classifier.filter_snapshot(second)
-    proof=continued['mapped_physical_infrastructure_nontraffic']
-    paired=proof['accepted_paired_physical_faces']
-    assert len(paired)==1
-    assert paired[0]['evidence_mode']==\
-        'PINNED_C3_PAIRED_PHYSICAL_CONTINUITY_CURRENT_RAW'
-    assert paired[0]['continuity_margin_only'] is True
-    assert paired[0]['continuity_source_gap_s']==pytest.approx(.05)
+    value['observation_scene']['points']=list(one_face)
+    value['tracks'][0]['source_footprints_raw']=[
+        value['observation_scene']['points']]
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    margin=proof['accepted_paired_physical_faces']
+    assert filtered['tracks']==value['tracks']
+    assert proof['excluded_tracks']==[]
+    assert proof['mapped_current_raw_footprints']==[]
+    assert len(margin)==1
+    assert margin[0]['evidence_mode']==\
+        'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_CURRENT_RAW'
+    assert margin[0]['raw_margin_only'] is True
 
-    memory=SceneMemory(lambda:continued,cached_observation_properties=True)
+    unowned=classifier.filter_snapshot(dict(value,tracks=[]))
+    memory=SceneMemory(lambda:unowned,cached_observation_properties=True)
     memory.update((one_face,),PolylineIndex([(0.,0.,0.),(30.,0.,0.)]),
-        0.,1.12,.1,pose=(0.,0.,0.),stamp=source,now=1.05)
-    assert dict(solid_source='MAPPED_CURRENT_RAW',
+        0.,1.12,.1,pose=(0.,0.,0.),stamp=SOURCE,now=1.)
+    assert not memory.static.tracks
+    assert dict(solid_source='CURRENT_RAW',
         paired_physical_face_proof=True) in tuple(
             memory.collision_metadata_by_identity.values())
 
-    track=dict(id=12,motion='UNKNOWN',velocity_valid=False,missed=False,
-        usable=False,observed_ns=source,state_source_ns=source,
-        source_footprints_raw=[one_face])
-    owned=dict(second,tracks=[track])
-    owned_filtered=classifier.filter_snapshot(owned)
-    assert owned_filtered['tracks']==[track]
 
-    third_source=source+50_000_000
-    third=dict(second,source_stamp_ns=third_source,
-        observation_scene=dict(source_ns=third_source,points=list(one_face)))
-    assert classifier.filter_snapshot(third) is third
-
-
-def test_single_face_corner_and_vehicle_length_raw_cannot_use_paired_face_proof():
-    classifier,value,piece=paired_face_fixture()
-    value['observation_scene']['points']=list(footprint(8.,9.8,-.1,.2))
-    value['tracks'][0]['source_footprints_raw']=[
-        value['observation_scene']['points']]
+def test_single_face_transverse_corner_and_vehicle_length_stay_generic():
+    classifier,value,_=paired_face_fixture()
+    corner=footprint(8.,8.2,-.1,.2)
+    value['observation_scene']['points']=list(corner)
+    value['tracks'][0]['source_footprints_raw']=[corner]
     assert classifier.filter_snapshot(value) is value
 
     classifier,value,_=paired_face_fixture()
@@ -579,7 +573,13 @@ def test_sparse_paired_view_anchors_cover_short_pinned_c3_line():
 
 def test_sparse_support_needs_three_stations_and_six_core_components():
     classifier, value, _, _, _ = sparse_fixture(stations=(0., 16.))
-    assert classifier.filter_snapshot(value) is value
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    assert filtered['tracks']==value['tracks']
+    assert proof['accepted_runs']==[] and proof['excluded_tracks']==[]
+    assert proof['accepted_paired_physical_faces'] and all(
+        row.get('raw_margin_only') is True
+        for row in proof['accepted_paired_physical_faces'])
 
     classifier, value, _, pieces, joined = sparse_fixture()
     # Remove one of the paired-view core components while retaining three
@@ -587,7 +587,13 @@ def test_sparse_support_needs_three_stations_and_six_core_components():
     scene_pieces = [piece for piece in pieces if piece is not pieces[-1]]
     value['observation_scene']['points'] = [
         point for piece in (*scene_pieces, joined) for point in piece]
-    assert classifier.filter_snapshot(value) is value
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    assert filtered['tracks']==value['tracks']
+    assert proof['accepted_runs']==[] and proof['excluded_tracks']==[]
+    assert proof['accepted_paired_physical_faces'] and all(
+        row.get('raw_margin_only') is True
+        for row in proof['accepted_paired_physical_faces'])
 
 
 def test_only_fresh_exact_current_complete_source_support_is_partitioned():
@@ -738,7 +744,13 @@ def test_island_support_never_accepts_single_view_lane_side_or_unpinned_ids():
         classifier.network.road_corridor._surveyed_negative_islands[0])
     classifier.network.road_corridor._surveyed_negative_islands = (
         (source_ids + ('NOT_PINNED',), island),)
-    assert classifier.filter_snapshot(value) is value
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    assert filtered['tracks']==value['tracks']
+    assert proof['accepted_islands']==[] and proof['excluded_tracks']==[]
+    assert proof['accepted_paired_physical_faces'] and all(
+        row.get('raw_margin_only') is True
+        for row in proof['accepted_paired_physical_faces'])
 
 
 def test_single_raw_return_must_bridge_opposing_pinned_island_boundaries():

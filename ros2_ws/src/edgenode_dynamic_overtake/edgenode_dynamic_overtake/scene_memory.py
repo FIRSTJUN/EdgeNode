@@ -620,9 +620,8 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW',
                 'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW',
                 'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW',
-                'PINNED_C3_PAIRED_PHYSICAL_CONTINUITY_CURRENT_RAW')):
+                'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_CURRENT_RAW')):
             return set()
-        mode=row['evidence_mode']
         footprint=row.get('footprint');source_ids=row.get('source_ids')
         separation=row.get('face_separation_m')
         minimum=row.get('minimum_face_separation_m')
@@ -636,6 +635,47 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 for point in footprint))
         except (TypeError,ValueError,IndexError):
             return set()
+        if row['evidence_mode']==\
+                'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_CURRENT_RAW':
+            maximum=row.get('physical_face_maximum_residual_m')
+            width_limit=row.get('physical_face_width_limit_m')
+            alignment=row.get('physical_face_alignment_cos')
+            alignment_minimum=row.get(
+                'physical_face_alignment_minimum_cos')
+            compact=row.get('compact_face_limit_m')
+            proof_width=proof.get('physical_face_width_limit_m')
+            proof_compact=proof.get('compact_face_limit_m')
+            try:
+                shape=Polygon([(float(point[0]),float(point[1]))
+                    for point in footprint])
+                rectangle=shape.minimum_rotated_rectangle
+                coordinates=list(rectangle.exterior.coords)[:4]
+                longest=max((math.dist(first,second) for first,second in
+                    zip(coordinates,coordinates[1:]+coordinates[:1])),
+                    default=math.inf)
+            except (TypeError,ValueError,IndexError):
+                return set()
+            numeric=(maximum,width_limit,alignment,alignment_minimum,
+                compact,proof_width,proof_compact,longest)
+            if (not isinstance(source_ids,list) or len(source_ids)!=1 or
+                    not isinstance(source_ids[0],str) or not source_ids[0] or
+                    piece_key not in scene_keys or
+                    row.get('raw_margin_only') is not True or
+                    exact_count!=1 or shape.is_empty or not shape.is_valid or
+                    shape.area<=0. or rectangle.geom_type!='Polygon' or
+                    any(isinstance(value,bool) or
+                        not isinstance(value,(int,float)) or
+                        not math.isfinite(value) for value in numeric) or
+                    not 0.<=maximum<=width_limit+1e-9 or
+                    not math.isclose(width_limit,proof_width,abs_tol=1e-9) or
+                    not math.isclose(compact,proof_compact,abs_tol=1e-9) or
+                    not math.cos(math.radians(20.))-1e-9<=
+                        alignment_minimum<=1. or
+                    not alignment_minimum<=alignment<=1.+1e-9 or
+                    longest>compact+1e-9):
+                return set()
+            result.add(piece_key)
+            continue
         if (not isinstance(source_ids,list) or len(source_ids)!=2 or
                 any(not isinstance(value,str) or not value
                     for value in source_ids) or source_ids[0]==source_ids[1] or
@@ -659,37 +699,16 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 not 0<=exact_count<=2 or anchor<=0. or
                 anchor>minimum/2.+1e-9 or
                 minimum_residual<0. or minimum_residual>anchor+1e-9 or
-                residual<minimum_residual):
-            return set()
-        if mode=='PINNED_C3_PAIRED_PHYSICAL_CONTINUITY_CURRENT_RAW':
-            source_gap=row.get('continuity_source_gap_s')
-            shape_distance=row.get('continuity_shape_distance_m')
-            hausdorff=row.get('continuity_hausdorff_m')
-            support=proof.get('track_support_band_m')
-            maximum_gap=proof.get('maximum_gap_m')
-            band=proof.get('band_m')
-            if (row.get('continuity_margin_only') is not True or
-                    exact_count not in (1,2) or closed_island_pair is True or
-                    any(isinstance(value,bool) or
-                        not isinstance(value,(int,float)) or
-                        not math.isfinite(value) for value in
-                        (source_gap,shape_distance,hausdorff,
-                         support,maximum_gap,band)) or
-                    not 0.<source_gap<=.2 or
-                    not 0.<=shape_distance<=band+1e-9 or
-                    not 0.<=hausdorff<=maximum_gap+1e-9 or
-                    residual>support+1e-9):
-                return set()
-        elif (residual>minimum/2.+1e-9 or
-                (mode.endswith('FACES_CURRENT_RAW') and
+                residual<0. or residual>minimum/2.+1e-9 or
+                (row['evidence_mode'].endswith('FACES_CURRENT_RAW') and
                     (exact_count!=2 or residual>1e-9)) or
-                (mode.endswith('BAND_CURRENT_RAW') and
+                (row['evidence_mode'].endswith('BAND_CURRENT_RAW') and
                     exact_count not in (0,1)) or
-                (mode==
+                (row['evidence_mode']==
                     'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW' and
                     (closed_island_pair is not True or
                      residual>anchor+1e-9)) or
-                (mode!=
+                (row['evidence_mode']!=
                     'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW' and
                     closed_island_pair is True)):
             return set()
@@ -1460,6 +1479,20 @@ class SceneMemory:
         mapped_keys={key(piece) for piece in mapped_current}
         paired_physical_face_keys=_paired_physical_face_keys(
             infrastructure,source,scene_keys)
+        margin_only_face_keys=set()
+        for row in infrastructure.get(
+                'accepted_paired_physical_faces',()) if isinstance(
+                    infrastructure,dict) else ():
+            if (not isinstance(row,dict) or
+                    row.get('raw_margin_only') is not True):continue
+            try:
+                piece_key=tuple(sorted((float(point[0]),float(point[1]))
+                    for point in row.get('footprint',())))
+            except (TypeError,ValueError,IndexError):continue
+            if piece_key in paired_physical_face_keys:
+                margin_only_face_keys.add(piece_key)
+        strong_paired_physical_face_keys=(paired_physical_face_keys-
+            margin_only_face_keys)
         timing['mapped_decode']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         static_started=mark
         retired_static_history=0
@@ -1500,10 +1533,10 @@ class SceneMemory:
         # Remove only the area occupied by the current proved footprint; any
         # unrelated part of a merged static record remains conservative and
         # has to earn confirmation again.
-        if paired_physical_face_keys and self.static.tracks:
+        if strong_paired_physical_face_keys and self.static.tracks:
             paired_shapes=[]
             for piece,piece_key in scene_rows:
-                if piece_key not in paired_physical_face_keys:continue
+                if piece_key not in strong_paired_physical_face_keys:continue
                 try:shape=Polygon(inflate(piece,padding))
                 except (TypeError,ValueError,IndexError):continue
                 if not shape.is_empty and shape.is_valid and shape.area>0.:
@@ -1538,7 +1571,9 @@ class SceneMemory:
             unowned=[]
             for piece,piece_key in scene_rows:
                 if (len(piece)==8 and piece_key not in owned and
-                        piece_key not in mapped_keys):unowned.append(piece)
+                        piece_key not in mapped_keys and
+                        piece_key not in paired_physical_face_keys):
+                    unowned.append(piece)
             unfiltered_count=len(unowned)
             if self.static_history_filter is not None:
                 unowned=self.static_history_filter.select(unowned,padding)
