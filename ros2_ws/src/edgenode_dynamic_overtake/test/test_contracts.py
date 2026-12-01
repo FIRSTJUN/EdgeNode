@@ -143,6 +143,26 @@ def test_disarmed_planner_warms_native_geometry_without_starting_static_search(m
     result=planner.plan([(0.,0.,0.),(80.,0.,0.)],[],(0.,0.,0.),observation_valid=True,motion_authorized=False)
     assert events==['geometry_only'] and result['raw_safety_checked']
 
+def test_dynamic_tracker_session_stops_at_static_planner_boundary(monkeypatch):
+    import time
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    from edgenode_static20_experiment.static20_planner import Static20Planner
+    planner=DynamicPlanner.__new__(DynamicPlanner);planner.coverage_provider=lambda:{}
+    planner.state='NORMAL';planner.dynamic=None;planner.lateral_admission_allowed=True
+    planner.stationary_body_envelope_enabled=False;planner.dynamic_debug={}
+    planner._stationary_history_session=None;planner._stationary_track_history={}
+    planner.normal_guard=SimpleNamespace(occupancy=SimpleNamespace(vehicles={}))
+    planner.traffic_provider=lambda:dict(ready=True,source_stamp_ns=time.time_ns(),
+        tracker_session_id='tracker-session',tracks=[])
+    planner._lead=lambda *args:None;seen=[]
+    def static_plan(owner,*args,**kwargs):
+        assert 'tracker_session_id' not in kwargs
+        seen.append(kwargs);return dict(dynamic_debug={})
+    monkeypatch.setattr(Static20Planner,'plan',static_plan)
+    result=planner.plan([(0.,0.,0.),(80.,0.,0.)],[],(0.,0.,0.),
+        observation_valid=True,motion_authorized=True)
+    assert seen and result['dynamic_debug']==planner.dynamic_debug
+
 def test_tracking_reset_null_epoch_holds_the_current_path_without_latching_or_changing_lanes():
     from edgenode_dynamic_overtake.planner import DynamicPlanner
     planner=DynamicPlanner.__new__(DynamicPlanner);planner.coverage_provider=lambda:{};planner.state='AVOID_HOLD';fixed=[(0.,3.5,0.),(80.,3.5,0.)];planner.dynamic=dict(points=fixed)
@@ -1305,11 +1325,12 @@ def test_after_cancel_normal_follow_gets_a_fresh_transaction_before_optional_adm
     monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',lambda self:None);monkeypatch.setattr(module.PlanningNode,'drain_atomic_sensor',lambda self:None)
     monkeypatch.setattr(module.PlanningNode,'plan',lambda self:calls.append('FOLLOW' if not planner.lateral_admission_allowed else 'OPTIONAL'))
     monkeypatch.setattr(module,'should_defer',lambda self,ns,budget:(False,.4))
+    monkeypatch.setattr(module,'should_defer_raw',lambda self,ns,budget:(False,.4))
     module.DynamicPlanningNode.plan_with_deadline(node)
     assert calls==['FOLLOW'] and not node._d_follow_before_optional and planner.lateral_admission_allowed
     module.DynamicPlanningNode.plan_with_deadline(node)
     assert calls==['FOLLOW','OPTIONAL'] and node.traffic['source_stamp_ns']==source
     node._d_follow_before_optional=True
-    monkeypatch.setattr(module,'should_defer',lambda self,ns,budget:(True,.05))
+    monkeypatch.setattr(module,'should_defer_raw',lambda self,ns,budget:(True,.05))
     module.DynamicPlanningNode.plan_with_deadline(node)
     assert calls==['FOLLOW','OPTIONAL'] and node._d_follow_before_optional # no freshness slack grants no command

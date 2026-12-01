@@ -2262,13 +2262,35 @@ class DynamicPlanner(Static20Planner):
         value=self.traffic_provider();now=time.time_ns();source=value.get('source_stamp_ns');age=(now-source)/1e9 if type(source)is int else math.inf
         valid=bool(value.get('ready') and -.05<=age<=.6 and kwargs.get('observation_valid',False))
         if not valid:
-            self.dynamic_debug=dict(decision='WAIT_TRACKING_SOURCE',source_age_s=age if math.isfinite(age) else None)
+            self.dynamic_debug=dict(decision=(
+                'RAW_NORMAL_TRACKING_UNAVAILABLE'
+                if self.dynamic is None and self.state=='NORMAL' else
+                'WAIT_TRACKING_SOURCE'),
+                source_age_s=age if math.isfinite(age) else None,
+                lateral_admission_allowed=False,
+                current_raw_collision_safety_preserved=True)
+            if self.dynamic is None and self.state=='NORMAL':
+                return self._follow(reference,groups,pose,kwargs,
+                    reason='D_TRACKING_UNAVAILABLE_RAW_NORMAL',
+                    normal_clear=True)
             path=self.dynamic['points'] if self.dynamic is not None else reference
             result=self._result(path,speed_cap=0.);result['active']=self.dynamic is not None;return result
+        if (not self.lateral_admission_allowed and self.dynamic is None
+                and self.state=='NORMAL'):
+            self.dynamic_debug=dict(
+                decision='RAW_NORMAL_LATERAL_ADMISSION_DEFERRED',
+                tracking_source_ns=source,
+                tracking_source_age_s=age,
+                current_raw_collision_safety_preserved=True)
+            return self._follow(reference,groups,pose,kwargs,
+                reason='D_TRACKING_LATERAL_PERMISSION_PENDING',
+                normal_clear=True)
         # Bind any persisted Phase-F longitudinal-only recovery proof to the
         # current tracker owner session.  A tracker reset must never revive a
         # same-numbered lead ID from an earlier session.
         kwargs['tracker_session_id']=value.get('tracker_session_id')
+        static_kwargs=dict(kwargs)
+        static_kwargs.pop('tracker_session_id',None)
         if self.dynamic is not None:self.dynamic_debug['admitted_rear_sources']=rear_sources
         # A missing/expired moving track is uncertainty, never a static target.
         # Phase E additionally prevents a one-frame far-face fragment of one
@@ -2336,7 +2358,7 @@ class DynamicPlanner(Static20Planner):
         if self.dynamic is None and self.state!='NORMAL':
             if not (traffic_risk or retained_mover):
                 result=super().plan(reference,groups,pose,
-                    route_waypoints=route_waypoints,**kwargs)
+                    route_waypoints=route_waypoints,**static_kwargs)
                 self.dynamic_debug=dict(result.get('dynamic_debug',{}))
                 self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
                     getattr(self.normal_guard.occupancy,'timing_ms',{}))
@@ -2398,7 +2420,7 @@ class DynamicPlanner(Static20Planner):
                     self.dynamic_debug['phase_f_adjacent_traffic']=adjacent
                     if adjacent['proven']:
                         return super().plan(reference,groups,pose,
-                            route_waypoints=route_waypoints,**kwargs)
+                            route_waypoints=route_waypoints,**static_kwargs)
                     ahead=self._forward_uncertainty(value,memory,pose)
                     normal_clear=(not ahead and getattr(
                         self,'mixed_traffic_normal_enabled',False))
@@ -2408,7 +2430,7 @@ class DynamicPlanner(Static20Planner):
                         native_clear=not ahead,
                         normal_clear=normal_clear)
                 result=super().plan(reference,groups,pose,
-                    route_waypoints=route_waypoints,**kwargs)
+                    route_waypoints=route_waypoints,**static_kwargs)
                 self.dynamic_debug=dict(result.get('dynamic_debug',{}))
                 self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
                     getattr(self.normal_guard.occupancy,'timing_ms',{}))

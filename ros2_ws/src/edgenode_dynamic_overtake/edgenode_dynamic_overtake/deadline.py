@@ -39,11 +39,17 @@ def validation_phase(planner):
     pending=getattr(planner,'_proposal_future',None)
     return 'admission' if pending is not None and pending.done() else 'normal'
 
-def remaining_seconds(node,now_ns):
+def raw_remaining_seconds(node,now_ns):
+    """Deadline shared by every plan: current raw LiDAR and Ego pose only."""
     guard=node.sensor_guard;status,_,receipt,steady=guard.matched
     deadlines=[status['source_stamp_ns']+guard.max_age_ns,status['frame_received_ns']+guard.timeout_ns,receipt+guard.timeout_ns,guard.status['published_ns']+guard.timeout_ns,node.latest_pose_stamp_ns+guard.max_age_ns]
     remaining=min((deadline-now_ns)/1e9 for deadline in deadlines)
     remaining=min(remaining,(steady+guard.timeout_ns-guard.steady_time_ns())/1e9)
+    return remaining
+
+def remaining_seconds(node,now_ns):
+    remaining=raw_remaining_seconds(node,now_ns)
+    guard=node.sensor_guard
     value=node.traffic;source=value.get('source_stamp_ns');coverage=node.coverage()
     if not value.get('ready') or type(source)is not int or not coverage.get('auxiliary_ready'):return None
     remaining=min(remaining,(source+guard.max_age_ns-now_ns)/1e9,(coverage['auxiliary_source_ns']+guard.max_age_ns-now_ns)/1e9,(coverage['evidence_published_ns']+guard.timeout_ns-now_ns)/1e9)
@@ -55,6 +61,17 @@ def should_defer(node,now_ns,budget_s):
     if node.sensor_reason(now_ns) or node._sensor_pause is not None:return False,None
     remaining=remaining_seconds(node,now_ns)
     return remaining is not None and 0.<remaining<budget_s,remaining
+
+def should_defer_raw(node,now_ns,budget_s):
+    """Reserve NORMAL raw/path safety without waiting for lateral evidence.
+
+    Tracking, rear rays and auxiliary views remain mandatory for dynamic
+    admission and every active maneuver.  They are not inputs to the native
+    lane's current-raw collision, road, braking-distance or curvature checks.
+    """
+    if node.sensor_reason(now_ns) or node._sensor_pause is not None:return False,None
+    remaining=raw_remaining_seconds(node,now_ns)
+    return 0.<remaining<budget_s,remaining
 
 
 class PlanningTransactionDeferred(BaseException):

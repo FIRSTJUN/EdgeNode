@@ -26,6 +26,7 @@ class TrackingHoldState:
         self.lock = threading.RLock()
         self.active = False
         self.validation_required = False
+        self.stop_required = False
         self.events = 0
         self.validation_cycles = 0
         self.clamped_nonzero_speeds = 0
@@ -44,9 +45,13 @@ class TrackingHoldState:
 
     @property
     def publication_blocked(self):
+        return self.stop_required and self.lateral_permission_blocked
+
+    @property
+    def lateral_permission_blocked(self):
         return self.active or self.validation_required
 
-    def activate(self, value, origin, now_ns):
+    def activate(self, value, origin, now_ns, *, stop_required=True):
         source = value.get('source_stamp_ns') if isinstance(value, dict) else None
         session = value.get('tracker_session_id') if isinstance(value, dict) else None
         reason = ((value.get('reason') if isinstance(value, dict) else None)
@@ -66,6 +71,7 @@ class TrackingHoldState:
                 self.highest_unready_source_ns = (source if highest is None
                     else max(highest, source))
             self.active = True
+            self.stop_required = bool(stop_required)
             self.validation_required = False
             self.validation_source_ns = None
             self.validation_session = None
@@ -90,7 +96,7 @@ class TrackingHoldState:
         if not _integer(source):
             return False
         with self.lock:
-            if not self.publication_blocked:
+            if not self.lateral_permission_blocked:
                 return False
             if (self.validation_required
                     and self.validation_source_ns is not None
@@ -114,6 +120,7 @@ class TrackingHoldState:
                     or self.validation_generation != self.generation):
                 return False
             self.validation_required = False
+            self.stop_required = False
             self.validation_cycles += 1
             self.released_source_ns = source_ns
             return True
@@ -123,6 +130,8 @@ class TrackingHoldState:
             return dict(
                 active=self.active,
                 validation_required=self.validation_required,
+                stop_required=self.stop_required,
+                lateral_permission_blocked=self.lateral_permission_blocked,
                 publication_blocked=self.publication_blocked,
                 events=self.events,
                 validation_cycles=self.validation_cycles,
@@ -141,6 +150,7 @@ class TrackingHoldState:
                 released_source_ns=self.released_source_ns,
                 zero_precedes_raw_admission=True,
                 positive_permission=not self.publication_blocked,
+                lateral_permission=not self.lateral_permission_blocked,
             )
 
 

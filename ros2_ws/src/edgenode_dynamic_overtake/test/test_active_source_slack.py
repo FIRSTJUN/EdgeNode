@@ -2,7 +2,8 @@
 from types import SimpleNamespace
 import math
 import pytest
-from edgenode_dynamic_overtake.deadline import active_source_budget,should_defer
+from edgenode_dynamic_overtake.deadline import (
+    active_source_budget,should_defer,should_defer_raw)
 
 
 def node_for_source(source,now):
@@ -28,6 +29,18 @@ def test_recorded_repeat_failure_source_is_deferred_before_any_validation_or_clo
 def test_fresh_complete_original_frame_still_gets_the_full_validation_turn():
     source=10**12;now=source+140_000_000;node=node_for_source(source,now)
     assert should_defer(node,now,active_source_budget('active',.28,.4))==(False,pytest.approx(.46))
+
+
+def test_raw_normal_deadline_does_not_wait_for_lateral_sources():
+    now=10**12
+    raw=now-150_000_000
+    node=node_for_source(raw,now)
+    node.traffic=dict(ready=True,source_stamp_ns=now-413_000_000)
+    node.coverage=lambda:dict(auxiliary_ready=True,
+        auxiliary_source_ns=now-564_000_000,
+        evidence_published_ns=now-10_000_000,rear_sensors=[])
+    assert should_defer(node,now,.19)==(True,pytest.approx(.036))
+    assert should_defer_raw(node,now,.19)==(False,pytest.approx(.45))
 
 
 @pytest.mark.parametrize('phase',['normal','follow','admission','active'])
