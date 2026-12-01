@@ -618,7 +618,8 @@ def _paired_physical_face_keys(proof, source, scene_keys):
     for row in proof.get('accepted_paired_physical_faces',()):
         if (not isinstance(row,dict) or row.get('evidence_mode') not in (
                 'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW',
-                'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW')):
+                'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW',
+                'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW')):
             return set()
         footprint=row.get('footprint');source_ids=row.get('source_ids')
         separation=row.get('face_separation_m')
@@ -627,6 +628,7 @@ def _paired_physical_face_keys(proof, source, scene_keys):
         residual=row.get('maximum_face_residual_m')
         anchor=row.get('anchor_band_m')
         exact_count=row.get('exact_face_count')
+        closed_island_pair=row.get('closed_island_pair_proof',False)
         try:
             piece_key=tuple(sorted((float(point[0]),float(point[1]))
                 for point in footprint))
@@ -648,6 +650,7 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 not isinstance(anchor,(int,float)) or
                 isinstance(exact_count,bool) or
                 not isinstance(exact_count,int) or
+                type(closed_island_pair) is not bool or
                 not all(math.isfinite(value) for value in
                     (separation,minimum,minimum_residual,residual,anchor)) or
                 minimum<=0. or separation<=minimum or
@@ -658,7 +661,14 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 (row['evidence_mode'].endswith('FACES_CURRENT_RAW') and
                     (exact_count!=2 or residual>1e-9)) or
                 (row['evidence_mode'].endswith('BAND_CURRENT_RAW') and
-                    exact_count not in (0,1))):
+                    exact_count not in (0,1)) or
+                (row['evidence_mode']==
+                    'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW' and
+                    (closed_island_pair is not True or
+                     residual>anchor+1e-9)) or
+                (row['evidence_mode']!=
+                    'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW' and
+                    closed_island_pair is True)):
             return set()
         result.add(piece_key)
     return result

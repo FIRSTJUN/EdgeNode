@@ -254,10 +254,14 @@ class MappedPhysicalInfrastructureFilter:
         run used to retire a synthetic traffic track.  It can nevertheless
         carry stronger map evidence: the exact polygon reaches the narrow
         anchor band of one independently pinned physical face and the full
-        registration band of a second, locally parallel face.  Their closest
-        stations must be farther apart than both registration bands.  This
-        covers normal LiDAR/map registration offset without accepting a
-        corner, one line, a vehicle-length side, or wider mere proximity.
+        registration band of a second, locally parallel face.  A second
+        admissible case is bounded by a loader-validated, centerline-free
+        closed island: both opposing faces must then be reached within the
+        existing pinned-line registration band.  Their closest
+        stations must be farther apart than both line registration bands.
+        This covers normal LiDAR/map registration offset without accepting a
+        corner, one line, a vehicle-length side, or generic two-line
+        proximity outside a proved physical enclosure.
 
         This proof never removes the raw polygon.  It only labels the duplicate
         physical-boundary representation so NORMAL can use the unchanged
@@ -286,9 +290,15 @@ class MappedPhysicalInfrastructureFilter:
                 (index,identifier,line,float(residual),
                  line.intersects(shape)))
         anchor_band=.5*self.band_m
+        closed_island_sources=tuple(
+            frozenset(source_ids) for source_ids,_ in self._pinned_islands())
+        closed_island_anchor=any(len({identifier for _,identifier,_,_,_
+            in nearby if identifier in source_ids})>=2
+            for source_ids in closed_island_sources)
         if (len({identifier for _,identifier,_,_,_ in nearby})<2 or
-                min((residual for *_,residual,_ in nearby),
-                    default=math.inf)>anchor_band+1e-9):
+                (min((residual for *_,residual,_ in nearby),
+                    default=math.inf)>anchor_band+1e-9 and
+                 not closed_island_anchor)):
             return None
         # Minimum rotated rectangles are materially more expensive than the
         # STRtree/intersects broad phase.  Build one only after two distinct
@@ -317,18 +327,32 @@ class MappedPhysicalInfrastructureFilter:
                 dot=abs(first[3][0]*second[3][0]+first[3][1]*second[3][1])
                 exact_count=int(first[5])+int(second[5])
                 minimum_residual=min(first[4],second[4])
-                if (minimum_residual<=anchor_band+1e-9 and
+                maximum_residual=max(first[4],second[4])
+                same_closed_island=any(
+                    {first[1],second[1]}<=source_ids
+                    for source_ids in closed_island_sources)
+                narrow_anchor=minimum_residual<=anchor_band+1e-9
+                closed_island_band=(same_closed_island and
+                    maximum_residual<=self.band_m+1e-9)
+                if ((narrow_anchor or closed_island_band) and
                         distance>separation+1e-9 and dot>=alignment):
+                    used_anchor=(self.band_m
+                        if closed_island_band and not narrow_anchor
+                        else anchor_band)
                     return dict(source_ids=tuple(sorted((first[1],second[1]))),
                         face_separation_m=float(distance),
                         minimum_face_separation_m=float(separation),
                         minimum_face_residual_m=minimum_residual,
-                        maximum_face_residual_m=max(first[4],second[4]),
-                        anchor_band_m=float(anchor_band),
+                        maximum_face_residual_m=maximum_residual,
+                        anchor_band_m=float(used_anchor),
                         exact_face_count=exact_count,
+                        closed_island_pair_proof=bool(
+                            closed_island_band and not narrow_anchor),
                         evidence_mode=(
                             'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW'
                             if exact_count==2 else
+                            'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW'
+                            if closed_island_band and not narrow_anchor else
                             'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW'))
         return None
 
@@ -363,9 +387,15 @@ class MappedPhysicalInfrastructureFilter:
         # First find only the narrow anchor-band join.  This admits the small
         # registration offset seen in MORAI without running the full C3 band
         # against every dense raw return.
-        anchor_margin=.5*self.band_m+1e-9
+        narrow_anchor_margin=.5*self.band_m+1e-9
+        closed_island_source_ids=frozenset(
+            identifier for source_ids,_ in self._pinned_islands()
+            for identifier in source_ids)
         for index in sorted(local_indices):
-            line=records[index][1]
+            identifier,line=records[index]
+            anchor_margin=(self.band_m+1e-9
+                if identifier in closed_island_source_ids
+                else narrow_anchor_margin)
             a,b,c,d=line.bounds
             positions=np.flatnonzero(
                 (current_bounds[:,2]>=a-anchor_margin)&

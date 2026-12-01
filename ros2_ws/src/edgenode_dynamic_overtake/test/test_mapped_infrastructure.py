@@ -204,6 +204,34 @@ def test_proximity_to_two_faces_without_one_exact_crossing_is_not_proof():
     assert classifier.filter_snapshot(value) is value
 
 
+def test_two_faces_of_pinned_closed_island_use_bounded_registration_band():
+    classifier,value,_=paired_face_fixture()
+    classifier.network.road_corridor._surveyed_negative_islands=((
+        ('C3_FACE_A','C3_FACE_B'),
+        Polygon([(-1.,-.2),(31.,-.2),(31.,1.1),(-1.,1.1)])),)
+    piece=footprint(8.,9.8,.3,.6)
+    value['observation_scene']['points']=list(piece)
+    value['tracks'][0]['source_footprints_raw']=[piece]
+    filtered=classifier.filter_snapshot(value)
+    paired=filtered['mapped_physical_infrastructure_nontraffic'][
+        'accepted_paired_physical_faces']
+    assert filtered['tracks']==[] and len(paired)==1
+    assert paired[0]['evidence_mode']==\
+        'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW'
+    assert paired[0]['minimum_face_residual_m']==pytest.approx(.3)
+    assert paired[0]['maximum_face_residual_m']==pytest.approx(.3)
+    assert paired[0]['anchor_band_m']==pytest.approx(.35)
+    assert paired[0]['closed_island_pair_proof'] is True
+    memory=SceneMemory(lambda:filtered,cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(30.,0.,0.)])
+    geometry=memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=SOURCE,now=1.)
+    assert geometry.intersects(Polygon(piece))
+    assert dict(solid_source='MAPPED_CURRENT_RAW',
+        paired_physical_face_proof=True) in tuple(
+            memory.collision_metadata_by_identity.values())
+
+
 def test_paired_face_proof_retires_prior_generic_static_duplicate():
     classifier,value,piece=paired_face_fixture()
     filtered=classifier.filter_snapshot(value)
