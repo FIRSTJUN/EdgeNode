@@ -139,6 +139,8 @@ def test_compact_raw_crossing_two_separated_pinned_faces_is_tagged_not_removed()
     assert paired[0]['source_ids']==['C3_FACE_A','C3_FACE_B']
     assert paired[0]['face_separation_m']==pytest.approx(.9)
     assert paired[0]['minimum_face_separation_m']==pytest.approx(.7)
+    assert paired[0]['maximum_face_residual_m']==pytest.approx(0.)
+    assert paired[0]['exact_face_count']==2
     assert proof['raw_collision_points_preserved']
     assert proof['c3_physical_hard_gate_preserved']
     memory=SceneMemory(lambda:filtered,cached_observation_properties=True)
@@ -149,6 +151,38 @@ def test_compact_raw_crossing_two_separated_pinned_faces_is_tagged_not_removed()
     assert any(metadata==dict(solid_source='MAPPED_CURRENT_RAW',
         paired_physical_face_proof=True) for metadata in
         memory.collision_metadata_by_identity.values())
+
+
+def test_compact_raw_may_end_inside_registration_band_of_far_pinned_face():
+    classifier,value,_=paired_face_fixture()
+    piece=footprint(8.,9.8,-.1,.8)
+    value['observation_scene']['points']=list(piece)
+    value['tracks'][0]['source_footprints_raw']=[piece]
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    assert filtered['tracks']==[]
+    paired=proof['accepted_paired_physical_faces']
+    assert len(paired)==1
+    assert paired[0]['evidence_mode']==\
+        'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW'
+    assert paired[0]['maximum_face_residual_m']==pytest.approx(.1)
+    assert paired[0]['exact_face_count']==1
+    memory=SceneMemory(lambda:filtered,cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(30.,0.,0.)])
+    geometry=memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=SOURCE,now=1.)
+    assert geometry.intersects(Polygon(piece))
+    assert dict(solid_source='MAPPED_CURRENT_RAW',
+        paired_physical_face_proof=True) in tuple(
+            memory.collision_metadata_by_identity.values())
+
+
+def test_proximity_to_two_faces_without_one_exact_crossing_is_not_proof():
+    classifier,value,_=paired_face_fixture()
+    piece=footprint(8.,9.8,.2,.7)
+    value['observation_scene']['points']=list(piece)
+    value['tracks'][0]['source_footprints_raw']=[piece]
+    assert classifier.filter_snapshot(value) is value
 
 
 def test_paired_face_proof_retires_prior_generic_static_duplicate():

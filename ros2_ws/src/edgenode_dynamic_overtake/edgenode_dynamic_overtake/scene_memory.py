@@ -587,7 +587,7 @@ def _mapped_current_raw(proof, source, scene_points, *, scene_keys=None):
 
 
 def _paired_physical_face_keys(proof, source, scene_keys):
-    """Decode only exact current pieces carrying a pinned paired-C3 proof."""
+    """Decode current pieces carrying a bounded pinned paired-C3 proof."""
     if (not isinstance(proof,dict) or
             proof.get('basis')!=MAPPED_INFRASTRUCTURE_BASIS or
             proof.get('source_ns')!=source or
@@ -597,12 +597,15 @@ def _paired_physical_face_keys(proof, source, scene_keys):
         return set()
     result=set()
     for row in proof.get('accepted_paired_physical_faces',()):
-        if (not isinstance(row,dict) or row.get('evidence_mode')!=
-                'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW'):
+        if (not isinstance(row,dict) or row.get('evidence_mode') not in (
+                'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW',
+                'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW')):
             return set()
         footprint=row.get('footprint');source_ids=row.get('source_ids')
         separation=row.get('face_separation_m')
         minimum=row.get('minimum_face_separation_m')
+        residual=row.get('maximum_face_residual_m')
+        exact_count=row.get('exact_face_count')
         try:
             piece_key=tuple(sorted((float(point[0]),float(point[1]))
                 for point in footprint))
@@ -616,9 +619,18 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 not isinstance(separation,(int,float)) or
                 isinstance(minimum,bool) or
                 not isinstance(minimum,(int,float)) or
+                isinstance(residual,bool) or
+                not isinstance(residual,(int,float)) or
+                isinstance(exact_count,bool) or
+                not isinstance(exact_count,int) or
                 not all(math.isfinite(value) for value in
-                    (separation,minimum)) or minimum<=0. or
-                separation<=minimum):
+                    (separation,minimum,residual)) or minimum<=0. or
+                separation<=minimum or not 1<=exact_count<=2 or
+                residual<0. or residual>minimum/2.+1e-9 or
+                (row['evidence_mode'].endswith('FACES_CURRENT_RAW') and
+                    (exact_count!=2 or residual>1e-9)) or
+                (row['evidence_mode'].endswith('BAND_CURRENT_RAW') and
+                    exact_count!=1)):
             return set()
         result.add(piece_key)
     return result

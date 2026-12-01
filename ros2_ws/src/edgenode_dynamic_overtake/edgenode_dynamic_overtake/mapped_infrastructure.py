@@ -248,14 +248,16 @@ class MappedPhysicalInfrastructureFilter:
         return None if length<=1e-9 else (dx/length,dy/length)
 
     def _paired_physical_faces(self, shape, line_indices=None):
-        """Bind one compact return crossing two separated pinned C3 faces.
+        """Bind one compact return to two separated pinned C3 faces.
 
         A short curb/guardrail return need not form the four-body continuous
         run used to retire a synthetic traffic track.  It can nevertheless
-        carry stronger map evidence: the exact polygon intersects two
-        independently pinned, locally parallel physical faces whose closest
-        stations are farther apart than both registration bands.  A corner,
-        one line, a vehicle-length side, or mere proximity cannot pass.
+        carry stronger map evidence: the exact polygon intersects at least
+        one independently pinned physical face and reaches the registration
+        band of a second, locally parallel face.  Their closest stations must
+        be farther apart than both registration bands.  This covers normal
+        LiDAR under-sampling of the far face without accepting a corner, one
+        line, a vehicle-length side, or mere proximity to two lines.
 
         This proof never removes the raw polygon.  It only labels the duplicate
         physical-boundary representation so NORMAL can use the unchanged
@@ -265,7 +267,9 @@ class MappedPhysicalInfrastructureFilter:
         if not records or self._tree is None:return None
         if line_indices is None:
             indices=[]
-            for candidate in self._tree.query(shape):
+            a,b,c,d=shape.bounds;margin=self.band_m+1e-9
+            for candidate in self._tree.query(
+                    box(a-margin,b-margin,c+margin,d+margin)):
                 if hasattr(candidate,'geom_type'):
                     index=self._by_geometry.get(id(candidate))
                     if index is None:continue
@@ -273,13 +277,16 @@ class MappedPhysicalInfrastructureFilter:
                 indices.append(index)
         else:
             indices=line_indices
-        intersecting=[]
+        nearby=[]
         for index in indices:
             if not 0<=index<len(records):continue
             identifier,line=records[index]
-            if line.intersects(shape):intersecting.append(
-                (index,identifier,line))
-        if len({identifier for _,identifier,_ in intersecting})<2:
+            residual=line.distance(shape)
+            if residual<=self.band_m+1e-9:nearby.append(
+                (index,identifier,line,float(residual),
+                 line.intersects(shape)))
+        if (len({identifier for _,identifier,_,_,_ in nearby})<2 or
+                not any(exact for *_,exact in nearby)):
             return None
         # Minimum rotated rectangles are materially more expensive than the
         # STRtree/intersects broad phase.  Build one only after two distinct
@@ -293,12 +300,12 @@ class MappedPhysicalInfrastructureFilter:
                 self.compact_face_limit_m+1e-9):
             return None
         candidates=[];centroid=shape.centroid
-        for index,identifier,line in intersecting:
+        for index,identifier,line,residual,exact in nearby:
             station=line.project(centroid)
             point=line.interpolate(station)
             tangent=self._local_line_tangent(line,station)
             if tangent is None:continue
-            candidates.append((index,identifier,point,tangent))
+            candidates.append((index,identifier,point,tangent,residual,exact))
         separation=2.*self.band_m
         alignment=math.cos(math.radians(20.))
         for position,first in enumerate(candidates):
@@ -306,33 +313,40 @@ class MappedPhysicalInfrastructureFilter:
                 if first[1]==second[1]:continue
                 distance=first[2].distance(second[2])
                 dot=abs(first[3][0]*second[3][0]+first[3][1]*second[3][1])
-                if distance>separation+1e-9 and dot>=alignment:
+                exact_count=int(first[5])+int(second[5])
+                if (exact_count>=1 and distance>separation+1e-9 and
+                        dot>=alignment):
                     return dict(source_ids=tuple(sorted((first[1],second[1]))),
                         face_separation_m=float(distance),
                         minimum_face_separation_m=float(separation),
-                        evidence_mode=
-                            'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW')
+                        maximum_face_residual_m=max(first[4],second[4]),
+                        exact_face_count=exact_count,
+                        evidence_mode=(
+                            'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW'
+                            if exact_count==2 else
+                            'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW'))
         return None
 
     def _paired_physical_faces_for_scene(self,current_pieces,current_bounds):
-        """Exact scene/C3 spatial join with one C3-tree query per source.
+        """Bounded scene/C3 spatial join with one C3-tree query per source.
 
         Repeating ``self._tree.query`` for every raw polygon dominated dense
         normal-driving frames.  The relation is symmetric: first select the
-        pinned lines whose envelopes touch the complete current scene, then
-        reuse the already-decoded NumPy bounds to select current candidates
-        for each local line.  The final ``line.intersects(shape)`` and
-        paired-face predicates are unchanged.
+        pinned lines whose registration bands touch the complete current
+        scene, then reuse the already-decoded NumPy bounds to select current
+        candidates for each local line.  Exact GEOS distance/intersection and
+        the paired-face predicates remain authoritative.
         """
         records=self._pinned_records()
         if (not current_pieces or not records or self._tree is None or
                 current_bounds.size==0):
             return {}
         shapes=[row[2] for row in current_pieces]
-        scene_box=box(float(np.min(current_bounds[:,0])),
-            float(np.min(current_bounds[:,1])),
-            float(np.max(current_bounds[:,2])),
-            float(np.max(current_bounds[:,3])))
+        margin=self.band_m+1e-9
+        scene_box=box(float(np.min(current_bounds[:,0]))-margin,
+            float(np.min(current_bounds[:,1]))-margin,
+            float(np.max(current_bounds[:,2]))+margin,
+            float(np.max(current_bounds[:,3]))+margin)
         local_indices=set()
         for candidate in self._tree.query(scene_box):
             if hasattr(candidate,'geom_type'):
@@ -345,11 +359,14 @@ class MappedPhysicalInfrastructureFilter:
             line=records[index][1]
             a,b,c,d=line.bounds
             positions=np.flatnonzero(
-                (current_bounds[:,2]>=a)&(current_bounds[:,0]<=c)&
-                (current_bounds[:,3]>=b)&(current_bounds[:,1]<=d))
+                (current_bounds[:,2]>=a-margin)&
+                (current_bounds[:,0]<=c+margin)&
+                (current_bounds[:,3]>=b-margin)&
+                (current_bounds[:,1]<=d+margin))
             for position in positions:
                 position=int(position)
-                if line.intersects(shapes[position]):joined[position].add(index)
+                if line.distance(shapes[position])<=margin:
+                    joined[position].add(index)
         result={}
         for shape,indices in zip(shapes,joined):
             if len(indices)<2:continue
