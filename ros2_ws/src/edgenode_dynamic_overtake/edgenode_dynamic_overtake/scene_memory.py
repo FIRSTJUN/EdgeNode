@@ -30,7 +30,8 @@ class LazyCollisionMetadata(dict):
     def get(self,key,default=None):
         value=super().get(key,default)
         if (key in self._resolved or not isinstance(value,dict) or
-                value.get('solid_source')!='CURRENT_RAW' or
+                value.get('solid_source') not in (
+                    'CURRENT_RAW','STATIC_HISTORY') or
                 key not in self._raw_pieces or self._resolver is None):
             return value
         self._resolved.add(key)
@@ -1981,6 +1982,16 @@ class SceneMemory:
         vehicle_shapes=[record['shape'] for _,record in vehicle_rows]
         current_shapes=[(shape,piece_key)
                         for _,piece_key,shape in collision_rows]
+        # A first-source unowned raw polygon is inserted into static memory
+        # as the exact same immutable prepared Polygon.  The collision index
+        # then drops its redundant CURRENT_RAW copy because that static shape
+        # covers it.  Preserve the raw footprint only for this identity-exact
+        # case so the existing lazy pinned-C3 proof is not lost merely by
+        # deduplication.  Merged or occluded history has a different geometry
+        # identity and remains ordinary fail-closed STATIC_HISTORY.
+        current_piece_by_shape_identity={id(shape):tuple(
+            tuple(float(value) for value in point[:2]) for point in piece)
+            for piece,_,shape in collision_rows}
         # A retained GEOS geometry is immutable.  Its exact normalized
         # collision parts therefore remain byte-for-byte valid until a
         # matching observation replaces that shape with a new union object.
@@ -1997,7 +2008,10 @@ class SceneMemory:
             return parts
         static_parts=[]
         static_metadata=[]
+        static_current_raw_pieces={}
         for track_index,record in enumerate(self.static.tracks):
+            current_raw_piece=current_piece_by_shape_identity.get(
+                id(record['shape']))
             for part in remembered_collision_parts(record['shape']):
                 static_parts.append(part)
                 static_metadata.append(dict(solid_source='STATIC_HISTORY',
@@ -2005,6 +2019,8 @@ class SceneMemory:
                     confirmed=record.get('confirmed') is True,
                     count=record.get('count'),
                     clear_frames=record.get('clear_frames')))
+                if current_raw_piece is not None:
+                    static_current_raw_pieces[id(part)]=current_raw_piece
         vehicle_parts=[]
         vehicle_metadata=[]
         for name,record in vehicle_rows:
@@ -2101,6 +2117,7 @@ class SceneMemory:
             zip(indexed_shapes,indexed_metadata)}
         resolver=getattr(provider_owner,
             '_single_physical_face_margin_proof',None)
+        indexed_current_raw_pieces.update(static_current_raw_pieces)
         self.collision_metadata_by_identity=LazyCollisionMetadata(
             metadata_values,indexed_current_raw_pieces,resolver)
         timing['retirement_and_index']=(time.perf_counter()-mark)*1000.

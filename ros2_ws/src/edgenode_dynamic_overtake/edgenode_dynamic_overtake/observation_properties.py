@@ -10,6 +10,8 @@ from .geometry_bounds import bounds
 
 
 class CachedObservationProperties(NormalObservationMemory):
+    accepts_prepared_shapes=True
+
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
         timing={};started=time.perf_counter();mark=started
         if stamp is None or stamp==self.stamp:
@@ -17,7 +19,12 @@ class CachedObservationProperties(NormalObservationMemory):
                 total=(time.perf_counter()-started)*1000.)
             return self.geometry if self.geometry is not None else unary_union([])
         self.stamp=stamp;self.sequence+=1
-        current=[Polygon(inflate(p,padding)) for p in observed]
+        # SceneMemory already owns the immutable padded Polygon for every
+        # current source.  Reuse it exactly, just as DStaticObservationMemory
+        # does, so property caching does not silently rebuild the same GEOS
+        # geometry or lose same-source raw provenance during deduplication.
+        current=[p if isinstance(p,Polygon) else Polygon(inflate(p,padding))
+                 for p in observed]
         timing['inflate']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         # ``union`` is used only for a boolean line-of-sight intersection.
         # Sparse frames stay on the already-required STRtree.  In a dense

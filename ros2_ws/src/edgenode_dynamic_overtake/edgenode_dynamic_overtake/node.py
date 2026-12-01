@@ -578,31 +578,24 @@ class DynamicPlanningNode(Static20PlanningNode):
                 or reason not in ('SENSOR_SOURCE_STALE','SENSOR_STATUS_STALE','SENSOR_INPUT_TIMEOUT')
                 or planner is None or planner.state!='NORMAL' or getattr(planner,'dynamic',None) is not None):
             return reason
-        mailbox=getattr(self,'_take_d_raw_sensor_inbox',None)
-        if mailbox is not None:
-            item=mailbox();taken=(item[0],{}) if item is not None else None
-        else:
-            sub=self.sensor_status_sub
-            try:
-                with sub.handle:
-                    taken=sub.handle.take_message(sub.msg_type,sub.raw)
-            except Exception:
-                self.stop_for_sensor('SENSOR_TRANSPORT_ERROR')
-                return 'SENSOR_TRANSPORT_ERROR'
-        if taken is None:return reason
+        message,transport_error=self._take_latest_d_raw_sensor_frame()
+        if transport_error:
+            self.stop_for_sensor(transport_error)
+            return transport_error
+        if message is None:return reason
         self._sensor_inbox_frames=getattr(self,'_sensor_inbox_frames',0)+1
         from .queued_source import contiguous_original
         status=self.sensor_guard.matched[0] if self.sensor_guard.matched else {}
-        if contiguous_original(taken[0],wire_format=self.d_snapshot_wire_format,
+        if contiguous_original(message,wire_format=self.d_snapshot_wire_format,
                 source_ns=status.get('source_stamp_ns'),session=status.get('session_id'),
                 now_ns=now_ns,fingerprint=implementation_sha256()):
-            self._d_pending_original=taken[0]
+            self._d_pending_original=message
             raise PlanningTransactionDeferred('D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL')
         # Never swallow a taken fault, stale current frame, or out-of-order
         # source. The original callback checks the real message and the
         # expired transaction still returns its original STOP reason.
         self._d_normal_transaction=False
-        self.sensor_frame_callback(taken[0])
+        self.sensor_frame_callback(message)
         return reason
     def _queue_raw_sensor_frame(self,msg):
         received_ns=self.get_clock().now().nanoseconds
@@ -616,13 +609,63 @@ class DynamicPlanningNode(Static20PlanningNode):
             value=self._d_raw_sensor_inbox
             self._d_raw_sensor_inbox=None
             return value
+    def _take_latest_d_raw_sensor_frame(self):
+        """Collapse callback mailbox and DDS KEEP_LAST to one newest original.
+
+        A worker can take source N and wait for the GIL while a serialized
+        safety callback directly takes and admits N+1.  When that delayed
+        worker finally stores N, consuming the mailbox first would recreate
+        old geometry after new geometry.  Compare the immutable producer
+        stamps from both transport locations and keep only the newest.  An
+        undecodable row is returned unchanged so normal admission fails
+        closed; it is never hidden by this ordering optimization.
+        """
+        candidates=[]
+        mailbox=getattr(self,'_take_d_raw_sensor_inbox',None)
+        value=mailbox() if mailbox is not None else None
+        if value is not None:candidates.append((0,value[0]))
+        sub=getattr(self,'sensor_status_sub',None)
+        if sub is not None:
+            try:
+                with sub.handle:
+                    taken=sub.handle.take_message(sub.msg_type,sub.raw)
+            except Exception:
+                return None,'SENSOR_TRANSPORT_ERROR'
+            if taken is not None:candidates.append((1,taken[0]))
+        if not candidates:return None,''
+        from .queued_source import original_identity
+        identified=[];malformed=[]
+        for priority,message in candidates:
+            identity=original_identity(message,
+                wire_format=self.d_snapshot_wire_format)
+            if identity is None:malformed.append((priority,message))
+            else:identified.append((identity[0],priority,identity[1],message))
+        if malformed:
+            # A malformed original is a current transport integrity failure,
+            # not an optimization candidate.  Deliver it to SensorReadiness.
+            return max(malformed,key=lambda row:row[0])[1],''
+        source,_,session,message=max(identified,
+            key=lambda row:(row[0],row[1]))
+        matched=self.sensor_guard.matched if getattr(
+            self,'sensor_guard',None) is not None else None
+        if matched:
+            current=matched[0]
+            if (session==current.get('session_id') and
+                    source<=current.get('source_stamp_ns',source-1)):
+                # This is the delayed callback copy of an original already
+                # superseded by direct admission.  A genuine current fault is
+                # present in the newer producer frame's fault history.
+                return None,''
+        return message,''
     def _drain_external_atomic_sensor_inbox(self):
-        value=self._take_d_raw_sensor_inbox()
-        if value is None:return
+        message,transport_error=self._take_latest_d_raw_sensor_frame()
+        if transport_error:
+            self.stop_for_sensor(transport_error);return
+        if message is None:return
         self._sensor_inbox_frames=getattr(self,'_sensor_inbox_frames',0)+1
         # SensorReadiness still checks producer, publish and source clocks
         # against the current ROS time; mailbox receipt never renews stale data.
-        self.sensor_frame_callback(value[0])
+        self.sensor_frame_callback(message)
     def drain_d_inputs(self):
         with self._d_input_lock:
             for name,callback in (('d_tracked_frame_sub',self.tracked_frame_callback),

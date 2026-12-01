@@ -5,7 +5,8 @@ import threading
 from types import SimpleNamespace
 import pytest
 from std_msgs.msg import String
-from edgenode_dynamic_overtake.queued_source import contiguous_original,ObservedPathPublisher
+from edgenode_dynamic_overtake.queued_source import (contiguous_original,
+    original_identity,ObservedPathPublisher)
 from edgenode_dynamic_overtake.node import DynamicPlanningNode
 from edgenode_dynamic_overtake.deadline import PlanningTransactionDeferred
 from edgenode_planning.planning_node import PlanningNode
@@ -15,8 +16,10 @@ NOW=10_000_000_000
 
 
 def frame():
-    return dict(status=dict(source_stamp_ns=9_520_000_000,session_id='session',
-                           state='READY_OBSTACLES',frame_received_ns=9_650_000_000,published_ns=9_700_000_000),
+    return dict(schema_version=1,frame_id='map',points=[[0.,0.]]*8,
+                status=dict(source_stamp_ns=9_520_000_000,session_id='session',
+                           state='READY_OBSTACLES',frame_received_ns=9_650_000_000,
+                           published_ns=9_700_000_000,cluster_count=1),
                 d_tracking_snapshot=dict(ready=True,source_stamp_ns=9_520_000_000,implementation_sha256='fp'))
 
 
@@ -32,6 +35,7 @@ def test_contiguous_fresh_original_qualifies_only_for_cancellation_not_motion():
 
 def test_original_ready_empty_is_supported_without_inventing_a_new_ready_state():
     value=frame();value['status']['state']='READY_EMPTY'
+    value['status']['cluster_count']=0;value['points']=[]
     assert eligible(value)
     value['status']['state']='READY_CLEAR'
     assert not eligible(value)
@@ -44,6 +48,18 @@ def test_latest_fresh_source_can_skip_expired_history_for_cancellation_only():
     value['status']['published_ns']=new
     value['d_tracking_snapshot']['source_stamp_ns']=new
     assert eligible(value)
+
+
+def test_separate_latest_raw_frame_qualifies_without_tracking_permission():
+    value=frame();del value['d_tracking_snapshot']
+    assert eligible(value)
+
+
+def test_original_identity_is_ordering_only_and_malformed_is_not_hidden():
+    message=String(data=json.dumps(frame()))
+    assert original_identity(message,wire_format='json')==(
+        frame()['status']['source_stamp_ns'],'session')
+    assert original_identity(String(data='{'),wire_format='json') is None
 
 
 @pytest.mark.parametrize('case',['duplicate','out_of_order','old','future','producer','status','session','fault','tracking_fault','fingerprint','missing'])
@@ -59,7 +75,7 @@ def test_faults_stale_and_changed_identity_never_qualify(case):
     if case=='fault':status['state']='PROCESSING_ERROR'
     if case=='tracking_fault':tracks['ready']=False
     if case=='fingerprint':tracks['implementation_sha256']='different'
-    if case=='missing':del value['d_tracking_snapshot']
+    if case=='missing':del value['status']
     assert not eligible(value)
 
 
@@ -81,6 +97,8 @@ def owner(monkeypatch,message):
                           sensor_guard=SimpleNamespace(matched=[dict(source_stamp_ns=OLD,session_id='session')]),
                           d_snapshot_wire_format='json',sensor_frame_callback=received.append,
                           stop_for_sensor=received.append)
+    value._take_latest_d_raw_sensor_frame=lambda:\
+        DynamicPlanningNode._take_latest_d_raw_sensor_frame(value)
     return value,handle,received
 
 
@@ -101,9 +119,12 @@ def test_transport_mailbox_keeps_latest_until_serialized_drain():
         _sensor_inbox_frames=0,
         get_clock=lambda:SimpleNamespace(
             now=lambda:SimpleNamespace(nanoseconds=NOW)),
-        sensor_frame_callback=received.append)
+        sensor_frame_callback=received.append,
+        d_snapshot_wire_format='json',sensor_guard=None)
     value._take_d_raw_sensor_inbox=lambda:\
         DynamicPlanningNode._take_d_raw_sensor_inbox(value)
+    value._take_latest_d_raw_sensor_frame=lambda:\
+        DynamicPlanningNode._take_latest_d_raw_sensor_frame(value)
     DynamicPlanningNode._queue_raw_sensor_frame(value,first)
     DynamicPlanningNode._queue_raw_sensor_frame(value,latest)
     assert value._d_raw_sensor_inbox_received==2
@@ -111,6 +132,60 @@ def test_transport_mailbox_keeps_latest_until_serialized_drain():
     DynamicPlanningNode._drain_external_atomic_sensor_inbox(value)
     assert received==[latest] and value._sensor_inbox_frames==1
     assert value._d_raw_sensor_inbox is None
+
+
+def test_serialized_drain_takes_dds_when_gil_delayed_mailbox():
+    latest=String(data='latest');received=[];handle=Handle(latest)
+    value=SimpleNamespace(
+        _d_raw_sensor_inbox_lock=threading.Lock(),
+        _d_raw_sensor_inbox=None,
+        _sensor_inbox_frames=0,
+        sensor_status_sub=SimpleNamespace(
+            handle=handle,msg_type=String,raw=False),
+        get_clock=lambda:SimpleNamespace(
+            now=lambda:SimpleNamespace(nanoseconds=NOW)),
+        sensor_frame_callback=received.append,
+        stop_for_sensor=received.append,
+        d_snapshot_wire_format='json',sensor_guard=None)
+    value._take_d_raw_sensor_inbox=lambda:\
+        DynamicPlanningNode._take_d_raw_sensor_inbox(value)
+    value._take_latest_d_raw_sensor_frame=lambda:\
+        DynamicPlanningNode._take_latest_d_raw_sensor_frame(value)
+    DynamicPlanningNode._drain_external_atomic_sensor_inbox(value)
+    assert received==[latest] and handle.takes==1
+    assert value._sensor_inbox_frames==1
+
+
+def test_latest_selector_prefers_newer_dds_over_delayed_mailbox():
+    older=frame();newer=copy.deepcopy(older)
+    new_source=9_800_000_000
+    for key in ('source_stamp_ns','frame_received_ns','published_ns'):
+        newer['status'][key]=new_source
+    newer['d_tracking_snapshot']['source_stamp_ns']=new_source
+    older_message=String(data=json.dumps(older))
+    newer_message=String(data=json.dumps(newer));handle=Handle(newer_message)
+    value=SimpleNamespace(
+        _take_d_raw_sensor_inbox=lambda:(older_message,NOW),
+        sensor_status_sub=SimpleNamespace(
+            handle=handle,msg_type=String,raw=False),
+        sensor_guard=SimpleNamespace(matched=[dict(
+            source_stamp_ns=OLD,session_id='session')]),
+        d_snapshot_wire_format='json')
+    selected,error=DynamicPlanningNode._take_latest_d_raw_sensor_frame(value)
+    assert not error and selected is newer_message and handle.takes==1
+
+
+def test_latest_selector_drops_callback_row_superseded_by_current_guard():
+    older=String(data=json.dumps(frame()));handle=Handle(None)
+    value=SimpleNamespace(
+        _take_d_raw_sensor_inbox=lambda:(older,NOW),
+        sensor_status_sub=SimpleNamespace(
+            handle=handle,msg_type=String,raw=False),
+        sensor_guard=SimpleNamespace(matched=[dict(
+            source_stamp_ns=9_800_000_000,session_id='session')]),
+        d_snapshot_wire_format='json')
+    selected,error=DynamicPlanningNode._take_latest_d_raw_sensor_frame(value)
+    assert selected is None and not error and handle.takes==1
 
 
 def test_expired_transaction_uses_mailbox_without_second_dds_take(monkeypatch):
@@ -122,7 +197,18 @@ def test_expired_transaction_uses_mailbox_without_second_dds_take(monkeypatch):
             match='D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL'):
         DynamicPlanningNode.sensor_reason(value,NOW)
     assert value._d_pending_original is message
-    assert handle.takes==0 and received==[]
+    assert handle.takes==1 and received==[]
+
+
+def test_expired_transaction_takes_dds_when_gil_delayed_mailbox(monkeypatch):
+    message=String(data=json.dumps(frame()));value,handle,received=owner(
+        monkeypatch,message)
+    value._take_d_raw_sensor_inbox=lambda:None
+    with pytest.raises(PlanningTransactionDeferred,
+            match='D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL'):
+        DynamicPlanningNode.sensor_reason(value,NOW)
+    assert value._d_pending_original is message
+    assert handle.takes==1 and received==[]
 
 
 def test_real_guard_input_timeout_precedes_source_stale_at_recorded_r6_boundary(monkeypatch):
@@ -151,6 +237,8 @@ def test_real_guard_input_timeout_precedes_source_stale_at_recorded_r6_boundary(
         sensor_status_sub=SimpleNamespace(handle=handle,msg_type=String,raw=False),
         sensor_guard=guard,d_snapshot_wire_format='json',sensor_frame_callback=received.append,
         stop_for_sensor=received.append)
+    value._take_latest_d_raw_sensor_frame=lambda:\
+        DynamicPlanningNode._take_latest_d_raw_sensor_frame(value)
     monkeypatch.setattr('edgenode_dynamic_overtake.node.implementation_sha256',lambda:'fp')
     with pytest.raises(PlanningTransactionDeferred,match='D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL'):
         DynamicPlanningNode.sensor_reason(value,now)
@@ -198,10 +286,14 @@ def test_taken_fault_or_out_of_order_is_delivered_and_original_stop_is_retained(
     if case=='out_of_order':
         content['status']['source_stamp_ns']=OLD-1
         content['d_tracking_snapshot']['source_stamp_ns']=OLD-1
-    if case=='missing':del content['d_tracking_snapshot']
+    if case=='missing':del content['status']
     message=String(data=json.dumps(content));value,handle,received=owner(monkeypatch,message)
     assert DynamicPlanningNode.sensor_reason(value,NOW)=='SENSOR_SOURCE_STALE'
-    assert received==[message] and handle.takes==1 and value._d_pending_original is None
+    if case=='out_of_order':
+        assert received==[]
+    else:
+        assert received==[message]
+    assert handle.takes==1 and value._d_pending_original is None
 
 
 def test_empty_queue_still_stops_expired_source(monkeypatch):

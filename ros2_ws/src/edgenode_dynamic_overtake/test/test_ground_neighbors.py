@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 from edgenode_perception.lidar_obstacles import LidarObstacleConfig,_seeded_ground
-from edgenode_dynamic_overtake.ground_neighbors import seed_indices,seeded_ground,detector_variant
+from edgenode_dynamic_overtake.ground_neighbors import (
+    bounded_ground_indices,seed_indices,seeded_ground,detector_variant)
 from edgenode_dynamic_overtake.throughput_roof import detect_clusters
 
 
@@ -38,6 +39,27 @@ def test_no_seeds_and_unusual_supported_by_original_fallback():
     assert len(seed_indices(selected,np.empty((0,3)),.8))==0
     ground=np.array([[0.,0.,0.],[1e-7,0.,0.]])
     assert np.array_equal(seed_indices(selected,ground,1e-8),original_indices(selected,ground,1e-8))
+
+
+def test_bounded_ground_index_matches_full_scan_and_restores_row_order():
+    rng=np.random.default_rng(981)
+    ground=np.c_[rng.uniform(-60,10,27039),rng.uniform(-15,15,27039),
+                 rng.uniform(-2,-1,27039)]
+    for _ in range(50):
+        low=rng.uniform((-61,-16),(-5,5))
+        high=low+rng.uniform((.01,.01),(20.,8.))
+        expected=np.flatnonzero(np.all(
+            (ground[:,:2]>=low)&(ground[:,:2]<=high),axis=1))
+        actual=bounded_ground_indices(ground,low,high)
+        assert np.array_equal(actual,expected)
+
+
+def test_bounded_ground_index_rebuilds_for_each_new_frame():
+    first=np.array([[2.,0.,0.],[0.,0.,0.],[1.,0.,0.]])
+    second=np.array([[5.,0.,0.],[-2.,0.,0.],[4.,0.,0.]])
+    low=np.array((-.5,-1.));high=np.array((2.5,1.))
+    assert np.array_equal(bounded_ground_indices(first,low,high),[0,1,2])
+    assert np.array_equal(bounded_ground_indices(second,low,high),[])
 
 
 @pytest.mark.parametrize('elevation',[0.,.2])

@@ -1,12 +1,43 @@
 """D 선택적 지면 seed 검색. 원본점·seed 순서·평면 적합과 임계값 보존."""
 import math
 from types import FunctionType
+import weakref
 import numpy as np
 from scipy.spatial import cKDTree
 from edgenode_perception import lidar_obstacles as original
 from . import _ground_native
 
 BASIS='ALL_ORIGINAL_GROUND_SEEDS_EXACT_RADIUS_V1'
+
+
+# ``detect_clusters`` reuses one immutable ground array for every component
+# and tile in a frame.  The old bounded seed gate nevertheless scanned all
+# ground rows for each call (91 scans of 27k rows in the measured rear view).
+# Keep only the latest frame's stable x-order.  Candidate indices are sorted
+# back into original row order before any unchanged radius/plane predicate.
+_ground_range_index=(None,None,None)
+
+
+def bounded_ground_indices(ground,low,high):
+    ground=np.asarray(ground)
+    if (ground.ndim!=2 or ground.shape[1]<2 or
+            not np.isfinite(ground[:,:2]).all() or
+            not np.isfinite(low).all() or not np.isfinite(high).all()):
+        return np.flatnonzero(np.all(
+            (ground[:,:2]>=low)&(ground[:,:2]<=high),axis=1))
+    global _ground_range_index
+    reference,order,x_values=_ground_range_index
+    if reference is None or reference() is not ground:
+        order=np.argsort(ground[:,0],kind='stable')
+        x_values=ground[order,0]
+        reference=weakref.ref(ground)
+        _ground_range_index=(reference,order,x_values)
+    start=np.searchsorted(x_values,low[0],side='left')
+    finish=np.searchsorted(x_values,high[0],side='right')
+    candidates=order[start:finish]
+    y=ground[candidates,1]
+    candidates=candidates[(y>=low[1])&(y<=high[1])]
+    return np.sort(candidates,kind='stable')
 
 
 def seed_indices(selected,ground,radius):
@@ -29,7 +60,7 @@ def seeded_ground(selected,ground,tree,config):
     radius=config.ground_plane_neighbor_m
     low=np.nextafter(np.min(selected[:,:2],axis=0)-radius,-math.inf)
     high=np.nextafter(np.max(selected[:,:2],axis=0)+radius,math.inf)
-    possible=ground[np.all((ground[:,:2]>=low)&(ground[:,:2]<=high),axis=1)]
+    possible=ground[bounded_ground_indices(ground,low,high)]
     near=seed_indices(selected,possible,radius)
     if len(near)<config.ground_plane_min_seed_points:return False
     seeds=possible[near];combined=np.concatenate((selected,seeds))

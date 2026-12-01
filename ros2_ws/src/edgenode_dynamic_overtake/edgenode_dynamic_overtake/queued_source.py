@@ -14,6 +14,24 @@ from edgenode_planning.sensor_readiness import READY
 FRESHNESS_NS=600_000_000
 
 
+def original_identity(message, *, wire_format):
+    """Return the producer ordering identity without validating permission.
+
+    The complete frame still goes through SensorReadiness/contiguous_original.
+    This tiny decode is used only to collapse a callback-delayed mailbox row
+    and the depth-one DDS row to the newest original from the same producer.
+    A malformed row returns ``None`` and is therefore never optimized away.
+    """
+    try:
+        frame=json.loads(decode_snapshot(message.data,expected=wire_format))
+        status=frame['status'];source=status['source_stamp_ns']
+        session=status['session_id']
+        if type(source)is not int or not isinstance(session,str):return None
+        return source,session
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return None
+
+
 class ObservedPathPublisher:
     """Record publication; never buffer, restamp or suppress any command."""
     def __init__(self,publisher,owner):self.publisher=publisher;self.owner=owner
@@ -76,7 +94,22 @@ class _GatedSpeed:
 def contiguous_original(message, *, wire_format, source_ns, session, now_ns, fingerprint):
     try:
         frame=json.loads(decode_snapshot(message.data,expected=wire_format))
-        status=frame['status'];tracks=frame['d_tracking_snapshot'];new=status['source_stamp_ns']
+        status=frame['status'];points=frame['points'];new=status['source_stamp_ns']
+        tracks=frame.get('d_tracking_snapshot',frame.get('tracking_snapshot'))
+        raw_frame_valid=(frame.get('schema_version')==1 and
+            frame.get('frame_id')=='map' and isinstance(points,list) and
+            type(status.get('cluster_count'))is int and
+            status['cluster_count']>=0 and
+            len(points)==status['cluster_count']*8)
+        # Live D now transports raw collision evidence and derived tracking
+        # on separate latest-value topics.  Tracking is a lateral permission
+        # gate and is deliberately not required to discard an already-expired
+        # NORMAL calculation.  A legacy joined envelope, when present, still
+        # has to satisfy the original same-source/fingerprint contract.
+        tracking_valid=(tracks is None or
+            tracks.get('ready') is True and
+            tracks.get('source_stamp_ns')==new and
+            tracks.get('implementation_sha256')==fingerprint)
         return bool(type(source_ns)is int and type(new)is int
             # This is cancellation permission only: the expired result is
             # discarded and the new frame must pass a complete later plan.
@@ -93,8 +126,6 @@ def contiguous_original(message, *, wire_format, source_ns, session, now_ns, fin
             and status['state']in READY
             and 0<=now_ns-status['frame_received_ns']<=FRESHNESS_NS
             and 0<=now_ns-status['published_ns']<=FRESHNESS_NS
-            and tracks.get('ready') is True
-            and tracks.get('source_stamp_ns')==new
-            and tracks.get('implementation_sha256')==fingerprint)
+            and raw_frame_valid and tracking_valid)
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
