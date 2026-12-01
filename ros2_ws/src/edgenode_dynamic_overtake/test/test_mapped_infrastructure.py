@@ -302,40 +302,7 @@ def test_scene_pair_join_never_combines_vehicle_length_separated_fragments():
         point for piece in pieces for point in piece]
     value['tracks'][0]['source_footprints_raw']=pieces
     filtered=classifier.filter_snapshot(value)
-    proof=filtered['mapped_physical_infrastructure_nontraffic']
-    assert filtered['tracks']==value['tracks']
-    assert proof['excluded_tracks']==[]
-    assert proof['mapped_current_raw_footprints']==[]
-    assert all(row.get('raw_margin_only') is True and
-        not row.get('fragment_aggregate_proof',False)
-        for row in proof['accepted_paired_physical_faces'])
-
-
-def test_single_face_margin_only_keeps_track_and_raw_collision():
-    classifier,value,piece=paired_face_fixture()
-    one_face=footprint(8.,9.8,-.1,.2)
-    value['observation_scene']['points']=list(one_face)
-    value['tracks'][0]['source_footprints_raw']=[
-        value['observation_scene']['points']]
-    filtered=classifier.filter_snapshot(value)
-    proof=filtered['mapped_physical_infrastructure_nontraffic']
-    margin=proof['accepted_paired_physical_faces']
-    assert filtered['tracks']==value['tracks']
-    assert proof['excluded_tracks']==[]
-    assert proof['mapped_current_raw_footprints']==[]
-    assert len(margin)==1
-    assert margin[0]['evidence_mode']==\
-        'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_CURRENT_RAW'
-    assert margin[0]['raw_margin_only'] is True
-
-    unowned=classifier.filter_snapshot(dict(value,tracks=[]))
-    memory=SceneMemory(lambda:unowned,cached_observation_properties=True)
-    memory.update((one_face,),PolylineIndex([(0.,0.,0.),(30.,0.,0.)]),
-        0.,1.12,.1,pose=(0.,0.,0.),stamp=SOURCE,now=1.)
-    assert not memory.static.tracks
-    assert dict(solid_source='CURRENT_RAW',
-        paired_physical_face_proof=True) in tuple(
-            memory.collision_metadata_by_identity.values())
+    assert filtered is value
 
 
 def test_single_face_transverse_corner_and_vehicle_length_stay_generic():
@@ -574,12 +541,7 @@ def test_sparse_paired_view_anchors_cover_short_pinned_c3_line():
 def test_sparse_support_needs_three_stations_and_six_core_components():
     classifier, value, _, _, _ = sparse_fixture(stations=(0., 16.))
     filtered=classifier.filter_snapshot(value)
-    proof=filtered['mapped_physical_infrastructure_nontraffic']
-    assert filtered['tracks']==value['tracks']
-    assert proof['accepted_runs']==[] and proof['excluded_tracks']==[]
-    assert proof['accepted_paired_physical_faces'] and all(
-        row.get('raw_margin_only') is True
-        for row in proof['accepted_paired_physical_faces'])
+    assert filtered is value
 
     classifier, value, _, pieces, joined = sparse_fixture()
     # Remove one of the paired-view core components while retaining three
@@ -588,12 +550,7 @@ def test_sparse_support_needs_three_stations_and_six_core_components():
     value['observation_scene']['points'] = [
         point for piece in (*scene_pieces, joined) for point in piece]
     filtered=classifier.filter_snapshot(value)
-    proof=filtered['mapped_physical_infrastructure_nontraffic']
-    assert filtered['tracks']==value['tracks']
-    assert proof['accepted_runs']==[] and proof['excluded_tracks']==[]
-    assert proof['accepted_paired_physical_faces'] and all(
-        row.get('raw_margin_only') is True
-        for row in proof['accepted_paired_physical_faces'])
+    assert filtered is value
 
 
 def test_only_fresh_exact_current_complete_source_support_is_partitioned():
@@ -745,12 +702,7 @@ def test_island_support_never_accepts_single_view_lane_side_or_unpinned_ids():
     classifier.network.road_corridor._surveyed_negative_islands = (
         (source_ids + ('NOT_PINNED',), island),)
     filtered=classifier.filter_snapshot(value)
-    proof=filtered['mapped_physical_infrastructure_nontraffic']
-    assert filtered['tracks']==value['tracks']
-    assert proof['accepted_islands']==[] and proof['excluded_tracks']==[]
-    assert proof['accepted_paired_physical_faces'] and all(
-        row.get('raw_margin_only') is True
-        for row in proof['accepted_paired_physical_faces'])
+    assert filtered is value
 
 
 def test_single_raw_return_must_bridge_opposing_pinned_island_boundaries():

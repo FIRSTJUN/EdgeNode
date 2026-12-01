@@ -550,62 +550,6 @@ class MappedPhysicalInfrastructureFilter:
                 result[id(shape)]=paired
                 result.setdefault(id(shapes[other]),paired)
                 break
-        # A single instantaneous view of a mapped curb/guardrail often sees
-        # only one surveyed face.  Its raw polygon must remain collision
-        # geometry and it must never be used to retire a traffic track, but
-        # applying the generic obstacle reserve on top of the already active
-        # physical C3 body gate double-counts the same boundary.  Label only a
-        # compact, line-aligned polygon that actually intersects the pinned
-        # face and stays within half the verified vehicle width of it.  This
-        # grants margin provenance only; it grants no free space or traffic
-        # reclassification.
-        alignment_limit=math.cos(math.radians(20.))
-        width_limit=.5*self.body_width_m
-        for shape,indices in zip(shapes,joined):
-            if id(shape) in result or not indices:continue
-            rectangle=shape.minimum_rotated_rectangle
-            if rectangle.geom_type!='Polygon':continue
-            coordinates=list(rectangle.exterior.coords)[:4]
-            vectors=[(second[0]-first[0],second[1]-first[1])
-                for first,second in zip(
-                    coordinates,coordinates[1:]+coordinates[:1])]
-            edges=[math.hypot(dx,dy) for dx,dy in vectors]
-            if (len(edges)!=4 or max(edges,default=math.inf)>
-                    self.compact_face_limit_m+1e-9):
-                continue
-            major=max(range(4),key=edges.__getitem__)
-            if edges[major]<=1e-9:continue
-            direction=(vectors[major][0]/edges[major],
-                vectors[major][1]/edges[major])
-            centroid=shape.centroid;best=None
-            vertices=tuple(shape.exterior.coords)[:-1]
-            for index in sorted(indices):
-                identifier,line=records[index]
-                if not line.intersects(shape):continue
-                tangent=self._local_line_tangent(
-                    line,line.project(centroid))
-                if tangent is None:continue
-                alignment=abs(direction[0]*tangent[0]+
-                    direction[1]*tangent[1])
-                if alignment<alignment_limit:continue
-                maximum=max(Point(point).distance(line)
-                    for point in vertices)
-                if maximum>width_limit+1e-9:continue
-                candidate=(maximum,-alignment,identifier)
-                if best is None or candidate<best[0]:
-                    best=(candidate,dict(source_ids=(identifier,),
-                        physical_face_maximum_residual_m=float(maximum),
-                        physical_face_width_limit_m=float(width_limit),
-                        physical_face_alignment_cos=float(alignment),
-                        physical_face_alignment_minimum_cos=float(
-                            alignment_limit),
-                        compact_face_limit_m=float(
-                            self.compact_face_limit_m),
-                        exact_face_count=1,
-                        raw_margin_only=True,
-                        evidence_mode=(
-                            'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_CURRENT_RAW')))
-            if best is not None:result[id(shape)]=best[1]
         return result
 
     @staticmethod

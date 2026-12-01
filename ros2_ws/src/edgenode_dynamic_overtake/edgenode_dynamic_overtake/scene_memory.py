@@ -619,8 +619,7 @@ def _paired_physical_face_keys(proof, source, scene_keys):
         if (not isinstance(row,dict) or row.get('evidence_mode') not in (
                 'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW',
                 'PINNED_C3_PAIRED_PHYSICAL_BAND_CURRENT_RAW',
-                'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW',
-                'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_CURRENT_RAW')):
+                'PINNED_C3_CLOSED_ISLAND_PAIRED_BAND_CURRENT_RAW')):
             return set()
         footprint=row.get('footprint');source_ids=row.get('source_ids')
         separation=row.get('face_separation_m')
@@ -635,47 +634,6 @@ def _paired_physical_face_keys(proof, source, scene_keys):
                 for point in footprint))
         except (TypeError,ValueError,IndexError):
             return set()
-        if row['evidence_mode']==\
-                'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_CURRENT_RAW':
-            maximum=row.get('physical_face_maximum_residual_m')
-            width_limit=row.get('physical_face_width_limit_m')
-            alignment=row.get('physical_face_alignment_cos')
-            alignment_minimum=row.get(
-                'physical_face_alignment_minimum_cos')
-            compact=row.get('compact_face_limit_m')
-            proof_width=proof.get('physical_face_width_limit_m')
-            proof_compact=proof.get('compact_face_limit_m')
-            try:
-                shape=Polygon([(float(point[0]),float(point[1]))
-                    for point in footprint])
-                rectangle=shape.minimum_rotated_rectangle
-                coordinates=list(rectangle.exterior.coords)[:4]
-                longest=max((math.dist(first,second) for first,second in
-                    zip(coordinates,coordinates[1:]+coordinates[:1])),
-                    default=math.inf)
-            except (TypeError,ValueError,IndexError):
-                return set()
-            numeric=(maximum,width_limit,alignment,alignment_minimum,
-                compact,proof_width,proof_compact,longest)
-            if (not isinstance(source_ids,list) or len(source_ids)!=1 or
-                    not isinstance(source_ids[0],str) or not source_ids[0] or
-                    piece_key not in scene_keys or
-                    row.get('raw_margin_only') is not True or
-                    exact_count!=1 or shape.is_empty or not shape.is_valid or
-                    shape.area<=0. or rectangle.geom_type!='Polygon' or
-                    any(isinstance(value,bool) or
-                        not isinstance(value,(int,float)) or
-                        not math.isfinite(value) for value in numeric) or
-                    not 0.<=maximum<=width_limit+1e-9 or
-                    not math.isclose(width_limit,proof_width,abs_tol=1e-9) or
-                    not math.isclose(compact,proof_compact,abs_tol=1e-9) or
-                    not math.cos(math.radians(20.))-1e-9<=
-                        alignment_minimum<=1. or
-                    not alignment_minimum<=alignment<=1.+1e-9 or
-                    longest>compact+1e-9):
-                return set()
-            result.add(piece_key)
-            continue
         if (not isinstance(source_ids,list) or len(source_ids)!=2 or
                 any(not isinstance(value,str) or not value
                     for value in source_ids) or source_ids[0]==source_ids[1] or
