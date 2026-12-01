@@ -89,3 +89,42 @@ def test_drivable_history_filter_retains_onroad_occlusion_and_reuses_exact_parts
     assert memory._collision_parts[id(shape)][1] is cached
     assert tuple(part.wkb for part in cached)==tuple(
         part.wkb for part in memory.geometry.geoms)
+
+
+def test_stale_derived_vehicle_cannot_reenter_collision_memory_but_current_raw_remains():
+    source={'value':None}
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    vehicle=_octagon(20.,0.)
+    first=1_000_000_000
+    track=dict(id=7,observed_ns=first,state_source_ns=first,
+        source_footprints_raw=[vehicle],missed=False,motion='UNKNOWN')
+    source['value']=dict(source_stamp_ns=first,
+        tracker_session_id='session',tracks=[track],
+        observation_scene=dict(source_ns=first,points=list(vehicle)))
+    memory.update((vehicle,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=first,now=1.)
+    assert ('session',7) in memory.vehicles
+
+    boundary=first+600_000_000
+    source['value']=dict(source_stamp_ns=boundary,
+        tracker_session_id='session',tracks=[dict(track,
+            state_source_ns=boundary)],
+        observation_scene=dict(source_ns=boundary,points=[]))
+    memory.update((),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=boundary,now=1.6)
+    assert ('session',7) in memory.vehicles
+
+    expired=boundary+1
+    current_raw=_octagon(40.,0.)
+    source['value']=dict(source_stamp_ns=expired,
+        tracker_session_id='session',tracks=[dict(track,
+            state_source_ns=expired)],
+        observation_scene=dict(source_ns=expired,points=[]))
+    geometry=memory.update((current_raw,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=expired,now=1.7)
+    assert ('session',7) not in memory.vehicles
+    assert memory.debug['stale_vehicle_tracks_retired']==[7]
+    assert not geometry.intersects(Polygon(vehicle).centroid)
+    assert geometry.intersects(Polygon(current_raw).centroid)

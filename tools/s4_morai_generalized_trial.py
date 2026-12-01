@@ -74,12 +74,45 @@ def evidence_row(row):
  if not a.minimal_evidence:return row
  topics=('/ego_vehicle_status','/ctrl_cmd','/planning/target_speed',
   '/planning/fsm_state','/planning/drive_status','/planning/map_match_status',
-  '/planning/s4_sensor_state','/planning/avoidance_debug',
+  '/planning/s4_sensor_state',
   '/planning/normal_speed_debug','/planning/goal_state',
   '/control/path_error','/collision_data','pose')
  result=dict(t=row.get('t'),values={key:row.get('values',{})[key]
   for key in topics if key in row.get('values',{})})
- for key in ('observer_inbox_refresh','actual_actuator','supervision_phase'):
+ debug=row.get('values',{}).get('/planning/avoidance_debug',{})
+ if isinstance(debug,dict):
+  dynamic=debug.get('dynamic_debug',{})
+  dynamic=dynamic if isinstance(dynamic,dict) else {}
+  safety=dynamic.get('normal_follow_safety',{})
+  safety=safety if isinstance(safety,dict) else {}
+  memory=safety.get('observation_memory',{})
+  memory=memory if isinstance(memory,dict) else {}
+  compact_memory={key:memory.get(key) for key in (
+   'tracked_vehicle_solids','current_raw_solids','memory_cells',
+   'retained_vehicle_evidence','stale_vehicle_tracks_retired',
+   'derived_vehicle_freshness_limit_s') if key in memory}
+  compact_safety={key:safety.get(key) for key in (
+   'first_conflict_distance_m','visible_distance_m','speed_cap_kmh')
+   if key in safety}
+  if compact_memory:compact_safety['observation_memory']=compact_memory
+  compact_dynamic={key:dynamic.get(key) for key in (
+   'decision','reason','kinematic_time_ready',
+   'normal_follow_distance_context','normal_scene_memory_timing_ms',
+   'normal_safety_timing_ms','mapped_filter_timing_ms') if key in dynamic}
+  if compact_safety:compact_dynamic['normal_follow_safety']=compact_safety
+  compact={key:debug.get(key) for key in (
+   'state','stage','blocked','reason','active','speed_cap_kmh',
+   'selected_strategy','selected_mode','selected_side','selected_lane',
+   'boundary_contact_reason','boundary_check_mode','failure_context',
+   'detected_object_count','path_obstacle_count',
+   'remembered_object_count','entry_commits','return_commits',
+   'natural_rejoins','validation_elapsed_ms','work_timing_ms',
+   'candidate_set_id','candidate_count','candidate_rejection_counts')
+   if key in debug}
+  if compact_dynamic:compact['dynamic_debug']=compact_dynamic
+  result['values']['/planning/avoidance_debug']=compact
+ for key in ('observer_inbox_refresh','actual_actuator','supervision_phase',
+             'actor_truth_audit_only'):
   if key in row:result[key]=row[key]
  return result
 def trial_route(planner,saved):
@@ -175,8 +208,9 @@ class Recorder(Monitor):
   self.planned_follow_stop=dict(crawl_target_kmh=1.,trace=trace)
   while time.monotonic()-started<15.:
    self.spin(.05);v=self.values;debug=v.get('/planning/avoidance_debug',{})
-   row=self.record(trial_started);row['supervision_phase']='PLANNED_DECELERATION';rows.append(row)
-   writer.emit('samples',evidence_row(row))
+   row=self.record(trial_started);row['supervision_phase']='PLANNED_DECELERATION'
+   stored=evidence_row(row);rows.append(stored)
+   writer.emit('samples',stored)
    if (not self.fresh() or v.get('/collision_data') or
        not v.get('/planning/s4_sensor_state',{}).get('ready') or
        v.get('/planning/fsm_state')!='NORMAL_DRIVE' or debug.get('blocked')):
@@ -470,9 +504,9 @@ try:
  duration=a.tracking_only_seconds or a.seconds;moving_match_sources=set()
  n._collision_seen=False
  while time.monotonic()-started<duration:
-  n.spin(.05);n.admit_latest_supervision();row=n.record(started);rows.append(row);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
+  n.spin(.05);n.admit_latest_supervision();row=n.record(started);stored=evidence_row(row);rows.append(stored);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
   if bag is not None and bag.poll() is not None:raise RuntimeError('rosbag recorder exited during trial')
-  writer.emit('samples',evidence_row(row))
+  writer.emit('samples',stored)
   if a.verify_actual_actuator and time.monotonic()>=actuator_next:
    originals=n.take_actuator_commands()
    request_ns=n.get_clock().now().nanoseconds
@@ -484,6 +518,7 @@ try:
        command_request_ros_ns=request_ns,
        published_commands=[dict(source_ns=stamp,command=command)
                            for stamp,command in originals])
+   if stored is not row:stored['actual_actuator']=row['actual_actuator']
    causal=[(request_monotonic+(stamp-request_ns)/1e9,command)
            for stamp,command in originals if stamp<=request_ns]
    reason=actuator_guard.observe_published(now,causal,actual)
@@ -501,10 +536,13 @@ try:
   if not n.fresh():
    before=dict(n.snapshot()['ages_s']);n.admit_latest_supervision()
    row['observer_inbox_refresh']=dict(before_ages_s=before,after_ages_s=dict(n.snapshot()['ages_s']))
+   if stored is not row:stored['observer_inbox_refresh']=row['observer_inbox_refresh']
    if not n.fresh():raise RuntimeError('live topic freshness failed after latest DDS admission')
    v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
   if n.count_publishers('/ctrl_cmd')!=1:raise RuntimeError('duplicate/missing control publisher')
   if v['/collision_data']!=0 or n._collision_seen:raise RuntimeError('MORAI collision')
+  if abs(v.get('/control/path_error',0.))>1.5:
+   raise RuntimeError('control path error exceeds 1.5m')
   sensor=v['/planning/s4_sensor_state']
   if a.interrupt_perception and perception_paused_pid is None and row['t']>=3.:
    producers=[]
@@ -537,6 +575,7 @@ try:
    if v['/ego_vehicle_status']['speed_kmh']>=.2 or v['/ctrl_cmd']['accel']!=0. or v['/ctrl_cmd']['brake']<.6:
     raise RuntimeError('tracking-only Ego must remain disarmed and physically stopped')
    truth=call('actor.Actor','GetActorState',new_actor);row['actor_truth_audit_only']=truth
+   if stored is not row:stored['actor_truth_audit_only']=truth
    position=truth['transform']['location'];tracks=v.get('/planning/traffic_tracks',{}).get('tracks',[])
    near=[t for t in tracks if math.hypot(t['center_xy'][0]-position['x'],t['center_xy'][1]-position['y'])<5.]
    moving_match_sources.update((t['id'],t['observed_ns']) for t in near if t['motion']=='MOVING' and t['age_s']<=.6)
@@ -565,7 +604,6 @@ try:
    if v.get('/planning/fsm_state')=='EMERGENCY_STOP':
     raise RuntimeError('normal mission emergency stop: '+debug.get('reason','FSM_EMERGENCY_STOP'))
    summary['followed_distance_m']=route_index.project(v['pose'][:2])-a.start
-   if abs(v.get('/control/path_error',0.))>1.5:raise RuntimeError('normal tracking error exceeds 1.5m')
    if summary['followed_distance_m']>=a.follow_distance_m:
     summary['success']=True;break
   if stage=='RETURN':seen_return=True
@@ -681,8 +719,9 @@ finally:
  except Exception as error:summary['recorder_error']=str(error);summary['success']=False
  summary['observer_inbox_refresh_events']=[dict(t_s=row['t'],**row['observer_inbox_refresh']) for row in rows if 'observer_inbox_refresh' in row]
  (a.output/'summary.json').write_text(json.dumps(summary,indent=2))
- (a.output/'samples-finalized.jsonl').write_text(''.join(
-     json.dumps(evidence_row(row))+'\n' for row in rows))
+ if not a.minimal_evidence:
+  (a.output/'samples-finalized.jsonl').write_text(''.join(
+      json.dumps(evidence_row(row))+'\n' for row in rows))
  print(json.dumps({k:v for k,v in summary.items() if k not in ('actors_before','actors_after','preflight','candidate_and_selected_paths','before_restore','final','ego_before','obstacle_state')}),flush=True)
  if n.actuator_observer is not None:n.actuator_observer.destroy_node()
  n.destroy_node();rclpy.shutdown()

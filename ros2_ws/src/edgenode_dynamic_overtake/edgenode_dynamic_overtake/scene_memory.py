@@ -2,8 +2,10 @@
 
 Every latest raw return remains an immediate collision solid. Static history
 uses the complete paired LiDAR frame, excluding only pieces positively owned
-by a sensor track in that exact source frame. Missing vehicle tracks remain
-uncertain solids until behind Ego; expiration is never a free-space claim.
+by a sensor track in that exact source frame. Derived vehicle geometry may
+bridge only the system-wide 0.6 second source-freshness window; after that,
+current raw collision and visibility checks remain authoritative rather than
+an indefinitely projected tracker shape.
 """
 import math,time
 from functools import lru_cache
@@ -15,6 +17,15 @@ from .static_memory import DStaticObservationMemory
 from .geometry_ops import inflate
 from .traffic import projected_piece
 from .mapped_infrastructure import BASIS as MAPPED_INFRASTRUCTURE_BASIS
+
+
+DERIVED_TRACK_FRESHNESS_NS = 600_000_000
+
+
+def _fresh_derived_track(track, source_ns):
+    observed_ns=track.get('observed_ns') if isinstance(track,dict) else None
+    return bool(type(source_ns) is int and type(observed_ns) is int and
+        0<=source_ns-observed_ns<=DERIVED_TRACK_FRESHNESS_NS)
 
 
 class DrivableStaticHistoryFilter:
@@ -1317,7 +1328,18 @@ class SceneMemory:
         static_timing=getattr(self.static,'timing_ms',None)
         if isinstance(static_timing,dict):
             timing['static_memory_detail']=dict(static_timing)
-        session=value.get('tracker_session_id');tracks=value.get('tracks',[])
+        session=value.get('tracker_session_id')
+        freshness_source=(stamp if type(stamp) is int else source)
+        retired_stale_vehicle_ids=[]
+        if type(freshness_source) is int:
+            for name,record in list(self.vehicles.items()):
+                if not _fresh_derived_track(record,freshness_source):
+                    retired_stale_vehicle_ids.append(name[1])
+                    del self.vehicles[name]
+            tracks=[track for track in value.get('tracks',[])
+                if _fresh_derived_track(track,freshness_source)]
+        else:
+            tracks=[]
         # A planner-side classifier may prove that transient UNKNOWN IDs are
         # parts of one pinned C3 physical structure.  Current polygons remain
         # above as unowned static collision input.  For ID churn, replace only
@@ -1663,6 +1685,10 @@ class SceneMemory:
                     key(piece) in current_keys for piece in mapped_current)),
             mapped_static_history_retired=retired_static_history,
             mapped_static_history_pruned=pruned_static_history,
+            stale_vehicle_tracks_retired=sorted(
+                retired_stale_vehicle_ids),
+            derived_vehicle_freshness_limit_s=
+                DERIVED_TRACK_FRESHNESS_NS/1e9,
             proved_pinned_island_count=len(proved_pinned_islands),
             mapped_static_history_union_deduplicated=bool(
                 mapped_current and infrastructure.get(

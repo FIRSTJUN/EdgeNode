@@ -186,7 +186,8 @@ def test_source_owned_vehicle_motion_does_not_leave_static_ghosts_and_unowned_st
     assert memory.static.tracks[0]['confirmed'] and len(memory.vehicles)==1
     value=dict(source_stamp_ns=2_000_000_000,tracker_session_id='sensor',observation_scene=dict(source_ns=2_000_000_000,points=[]),tracks=[])
     geometry=memory.update([],index,0.,1.,.1,pose=(0.,0.,0.),stamp=2_000_000_000,now=2.)
-    assert geometry.intersects(Point(19,0.)) and geometry.intersects(Point(20,3.5))
+    assert not geometry.intersects(Point(19,0.)) and geometry.intersects(Point(20,3.5))
+    assert memory.debug['stale_vehicle_tracks_retired']==[1]
 
 def test_rear_permission_uses_the_existing_road_polygon_sequence_contract():
     import time

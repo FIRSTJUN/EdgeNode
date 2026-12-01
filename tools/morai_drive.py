@@ -88,8 +88,13 @@ class Monitor(Node):
             raise RuntimeError(response.reason)
 
     def fresh(self):
-        topics = ('/ego_vehicle_status', '/ctrl_cmd', '/collision_data', '/planning/target_speed',
-                  '/planning/s4_sensor_state', '/planning/fsm_state')
+        # FSM is a low-rate state/diagnostic publication, not a control or
+        # sensor lifeline.  Requiring its scheduler jitter to stay below the
+        # 0.6 s sensor contract can abort a healthy drive while target speed,
+        # sensor state and Control are all current.  Keep the unchanged 0.6 s
+        # bound on the topics that prove live sensing and actuation.
+        topics = ('/ego_vehicle_status', '/ctrl_cmd', '/collision_data',
+                  '/planning/target_speed', '/planning/s4_sensor_state')
         return all(time.monotonic()-self.received.get(t, 0) <= .6 for t in topics)
 
     def stopped(self):
