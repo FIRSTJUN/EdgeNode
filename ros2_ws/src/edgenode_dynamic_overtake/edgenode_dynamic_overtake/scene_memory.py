@@ -1408,6 +1408,46 @@ class SceneMemory:
                     continue
                 retained.append(record)
             self.static.tracks=retained
+        # A compact return proved to be two surveyed C3 faces is still kept
+        # as exact current collision geometry.  It must not simultaneously
+        # survive as an ordinary STATIC_HISTORY solid: that duplicate loses
+        # the paired-face provenance and re-applies the generic obstacle
+        # margin to the same physical surface.  This can happen when the
+        # first one or two views predate the coherent paired-face proof.
+        # Remove only the area occupied by the current proved footprint; any
+        # unrelated part of a merged static record remains conservative and
+        # has to earn confirmation again.
+        if paired_physical_face_keys and self.static.tracks:
+            paired_shapes=[]
+            for piece,piece_key in scene_rows:
+                if piece_key not in paired_physical_face_keys:continue
+                try:shape=Polygon(inflate(piece,padding))
+                except (TypeError,ValueError,IndexError):continue
+                if not shape.is_empty and shape.is_valid and shape.area>0.:
+                    paired_shapes.append(shape)
+            if paired_shapes:
+                paired_union=unary_union(paired_shapes)
+                retained=[]
+                for record in self.static.tracks:
+                    shape=(record.get('shape')
+                           if isinstance(record,dict) else None)
+                    if (shape is None or shape.is_empty or
+                            not shape.is_valid):
+                        retained.append(record);continue
+                    overlap=shape.intersection(paired_union)
+                    if overlap.is_empty or overlap.area<=1e-8:
+                        retained.append(record);continue
+                    residual=shape.difference(paired_union)
+                    if (residual.is_empty or not residual.is_valid or
+                            residual.area<=1e-8):
+                        retired_static_history+=1
+                        continue
+                    retained.append(dict(record,shape=residual,
+                        confirmed=False,count=1,
+                        seen_sequence=self.static.sequence,
+                        clear_frames=0))
+                    pruned_static_history+=1
+                self.static.tracks=retained
         timing['static_retirement']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         static_covered_keys=set()
         if source is not None and source==value.get('source_stamp_ns'):

@@ -7,6 +7,7 @@ from shapely.ops import unary_union
 
 from edgenode_dynamic_overtake.mapped_infrastructure import (
     BASIS, MappedPhysicalInfrastructureFilter)
+from edgenode_dynamic_overtake.geometry_ops import inflate
 from edgenode_dynamic_overtake.planner import DynamicPlanner
 from edgenode_dynamic_overtake.scene_memory import (
     SceneMemory, historical_unknowns_resolved_by_current_islands)
@@ -148,6 +149,24 @@ def test_compact_raw_crossing_two_separated_pinned_faces_is_tagged_not_removed()
     assert any(metadata==dict(solid_source='MAPPED_CURRENT_RAW',
         paired_physical_face_proof=True) for metadata in
         memory.collision_metadata_by_identity.values())
+
+
+def test_paired_face_proof_retires_prior_generic_static_duplicate():
+    classifier,value,piece=paired_face_fixture()
+    filtered=classifier.filter_snapshot(value)
+    memory=SceneMemory(lambda:filtered,cached_observation_properties=True)
+    memory.static.tracks=[dict(
+        shape=Polygon(inflate(piece,.1)),count=2,seen_sequence=0,
+        confirmed=True,last_seen=.5,clear_frames=0)]
+    index=PolylineIndex([(0.,0.,0.),(30.,0.,0.)])
+    geometry=memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=SOURCE,now=1.)
+    assert not memory.static.tracks
+    assert geometry.intersects(Polygon(piece))
+    metadata=tuple(memory.collision_metadata_by_identity.values())
+    assert dict(solid_source='MAPPED_CURRENT_RAW',
+        paired_physical_face_proof=True) in metadata
+    assert not any(row['solid_source']=='STATIC_HISTORY' for row in metadata)
 
 
 def test_single_face_corner_and_vehicle_length_raw_cannot_use_paired_face_proof():
