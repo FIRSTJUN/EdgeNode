@@ -241,3 +241,36 @@ def test_stale_derived_vehicle_cannot_reenter_collision_memory_but_current_raw_r
     assert memory.debug['stale_vehicle_tracks_retired']==[7]
     assert not geometry.intersects(Polygon(vehicle).centroid)
     assert geometry.intersects(Polygon(current_raw).centroid)
+
+
+def test_intrinsic_tracker_age_expires_record_when_source_delta_is_smaller():
+    source={'value':None}
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    vehicle=_octagon(20.,0.);observed=1_000_000_000
+    first_source=observed+300_000_000
+    track=dict(id=7,observed_ns=observed,state_source_ns=first_source,
+        source_footprints_raw=[vehicle],missed=True,motion='UNKNOWN',
+        center_xy=(20.,0.),velocity_xy_mps=(0.,0.),heading_rad=0.,
+        covariance=np.diag((.04,.04,9.,9.)).tolist(),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        road_motion_conditioned=False,velocity_valid=False,usable=False,
+        age_s=.59,frames=1)
+    source['value']=dict(source_stamp_ns=first_source,
+        tracker_session_id='session',tracks=[track],
+        observation_scene=dict(source_ns=first_source,points=[]))
+    memory.update((),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=first_source,now=1.)
+    assert ('session',7) in memory.vehicles
+
+    expired=first_source+20_000_000
+    source['value']=dict(source_stamp_ns=expired,
+        tracker_session_id='session',tracks=[dict(track,
+            state_source_ns=expired,age_s=.61)],
+        observation_scene=dict(source_ns=expired,points=[]))
+    geometry=memory.update((),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=expired,now=1.02)
+    assert ('session',7) not in memory.vehicles
+    assert memory.debug['stale_vehicle_tracks_retired']==[7]
+    assert not geometry.intersects(Polygon(vehicle).centroid)

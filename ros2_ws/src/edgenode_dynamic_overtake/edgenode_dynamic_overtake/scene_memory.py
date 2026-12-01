@@ -24,8 +24,27 @@ DERIVED_TRACK_FRESHNESS_NS = 600_000_000
 
 def _fresh_derived_track(track, source_ns):
     observed_ns=track.get('observed_ns') if isinstance(track,dict) else None
-    return bool(type(source_ns) is int and type(observed_ns) is int and
-        0<=source_ns-observed_ns<=DERIVED_TRACK_FRESHNESS_NS)
+    if (type(source_ns) is not int or type(observed_ns) is not int or
+            not 0<=source_ns-observed_ns<=DERIVED_TRACK_FRESHNESS_NS):
+        return False
+    # Tracker ``age_s`` is measured on its coherent processing clock and can
+    # be older than the raw source-stamp delta after delayed pairing.  Trust
+    # the stricter age, then advance a retained record from the source at
+    # which that age was reported.  Otherwise a .615 s missed UNKNOWN can
+    # re-enter collision memory as a many-metre covariance projection even
+    # though its LiDAR stamps differ by only .3 s.
+    intrinsic=(track.get('last_observed_track')
+        if isinstance(track.get('last_observed_track'),dict) else track)
+    age=intrinsic.get('age_s');state_source=intrinsic.get('state_source_ns')
+    if age is None:return True
+    if (isinstance(age,bool) or not isinstance(age,(int,float)) or
+            not math.isfinite(age) or age<0.):
+        return False
+    effective=float(age)
+    if type(state_source) is int:
+        if source_ns<state_source:return False
+        effective+=(source_ns-state_source)/1e9
+    return effective<=DERIVED_TRACK_FRESHNESS_NS/1e9
 
 
 class DrivableStaticHistoryFilter:
