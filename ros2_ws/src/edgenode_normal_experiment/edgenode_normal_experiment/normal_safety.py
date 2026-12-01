@@ -125,6 +125,33 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         # boundary reason stay fail-closed.
         if reason:self._boundary_check_mode='normal_safety'
         return reason
+    @staticmethod
+    def _cleared_static_history(context):
+        metadata=(context.get('solid_metadata',{})
+            if isinstance(context,dict) else {})
+        clear_frames=metadata.get('clear_frames')
+        return bool(metadata.get('solid_source')=='STATIC_HISTORY' and
+            isinstance(clear_frames,int) and clear_frames>=1)
+    def _static_clear_hold(self,reference,context,original_reason):
+        """Keep the unchanged collision threshold without latching BLOCKED.
+
+        Current raw solids never enter this branch. Static history already
+        absent from a newer unobstructed source remains a zero-speed
+        constraint while its confidence-dependent clear-view proof runs. The
+        next source therefore re-evaluates it instead of inheriting an
+        irreversible false obstacle.
+        """
+        self.normal_cap=0.;self.reason='NORMAL_STATIC_CLEAR_HOLD'
+        self._failure_context=dict(context,
+            original_reason=original_reason,
+            recovery_basis='FRESH_UNOCCLUDED_STATIC_HISTORY_RETIREMENT',
+            current_raw_safety_unchanged=True,
+            zero_speed_required=True)
+        self.normal_debug=dict(static_clear_hold=True,
+            original_reason=original_reason,
+            failure_context=dict(self._failure_context),
+            speed_cap_kmh=0.)
+        return self._result(reference)
     def plan(self,reference,groups,pose,**kwargs):
         began=time.perf_counter();mark=began;timing={};self.timing_ms=timing
         # Keep diagnostic timings frame-local even when input/map validation
@@ -206,6 +233,10 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             timing['total']=(time.perf_counter()-began)*1000.
             self._failure_context=dict(self._collision_context,
                 body_clearance_m=self._min_clearance)
+            if self._cleared_static_history(self._failure_context):
+                return self._static_clear_hold(reference,
+                    self._failure_context,
+                    'NORMAL_BODY_OR_REFERENCE_COLLISION')
             return self._block('NORMAL_BODY_OR_REFERENCE_COLLISION')
         timing['measured_body']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         path_poses=poses(reference);lengths=index.lengths;conflict=None
@@ -231,7 +262,11 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         if conflict is not None:
             if conflict<=required:
                 timing['total']=(time.perf_counter()-began)*1000.
-                self._failure_context=dict(self._distance_context);return self._block('NORMAL_BRAKING_DISTANCE')
+                self._failure_context=dict(self._distance_context)
+                if self._cleared_static_history(path_conflict_context):
+                    return self._static_clear_hold(reference,
+                        self._failure_context,'NORMAL_BRAKING_DISTANCE')
+                return self._block('NORMAL_BRAKING_DISTANCE')
             available=max(0.,conflict-2.);a=self.config.deceleration_mps2;reaction=1.1
             self.normal_cap=3.6*(math.sqrt((a*reaction)**2+2*a*available)-a*reaction)
         # Same strict 2D full-body occlusion model, now against the exact SAME

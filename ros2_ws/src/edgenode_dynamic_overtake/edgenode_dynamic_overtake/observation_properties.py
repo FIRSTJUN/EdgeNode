@@ -107,7 +107,7 @@ class CachedObservationProperties(NormalObservationMemory):
                     else:track['clear_frames']=0
                 else:
                     track['clear_frames']=0
-                if not track['confirmed'] and now-track['last_seen']>=.6 and track['clear_frames']>=3:continue
+                if self._retire_after_clear(track,now):continue
             retained.append(track)
         timing['match_retire']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         for i,solid in enumerate(current):

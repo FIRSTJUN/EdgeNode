@@ -1,9 +1,11 @@
 """NORMAL observations: immediate risk plus separately confirmed static history.
 
 Current returns always participate in safety. Confirmed static occupancy
-survives occlusion. Provisional single-frame returns need six-tenths of a
-second and three distinct, unobstructed fresh views before retirement. An
-absent/stale frame never constitutes a clear view or advances confirmation.
+survives occlusion, but it no longer lives forever after repeated fresh,
+unobstructed clear views. Provisional returns need six-tenths of a second and
+three clear views; confirmed history deliberately needs twice the time and
+four times the views. An absent/stale frame never constitutes a clear view or
+advances confirmation.
 """
 import math
 from shapely.geometry import Polygon,LineString,GeometryCollection
@@ -14,10 +16,24 @@ from edgenode_planning.avoidance_geometry import inflate
 
 
 class NormalObservationMemory:
+    PROVISIONAL_RETIRE_AGE_SEC=.6
+    PROVISIONAL_RETIRE_CLEAR_FRAMES=3
+    CONFIRMED_RETIRE_AGE_SEC=1.2
+    CONFIRMED_RETIRE_CLEAR_FRAMES=12
+
     def __init__(self):
         self.tracks=[];self.stamp=None;self.geometry=None;self.sequence=0;self.debug={}
     @property
     def cells(self):return self.tracks # count compatibility only, no grid occupancy
+    def _retire_after_clear(self,track,now):
+        """Retire only from distinct fresh views with an unobstructed LOS."""
+        if track['confirmed']:
+            age=self.CONFIRMED_RETIRE_AGE_SEC
+            frames=self.CONFIRMED_RETIRE_CLEAR_FRAMES
+        else:
+            age=self.PROVISIONAL_RETIRE_AGE_SEC
+            frames=self.PROVISIONAL_RETIRE_CLEAR_FRAMES
+        return now-track['last_seen']>=age and track['clear_frames']>=frames
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
         if stamp is None or stamp==self.stamp:
             return self.geometry if self.geometry is not None else unary_union([])
@@ -58,7 +74,7 @@ class NormalObservationMemory:
                 hidden=not union.is_empty and prepared.intersects(LineString((origin,end)))
                 if visible and not hidden:track['clear_frames']+=1
                 else:track['clear_frames']=0
-                if not track['confirmed'] and now-track['last_seen']>=.6 and track['clear_frames']>=3:continue
+                if self._retire_after_clear(track,now):continue
             retained.append(track)
         for i,solid in enumerate(current):
             if i not in matches:retained.append(dict(shape=solid,count=1,seen_sequence=self.sequence,confirmed=False,last_seen=now,clear_frames=0))

@@ -15,8 +15,9 @@ implementation manifest; the v61 SHA describes the unchanged imported base.
 `NormalObservationMemory` is the active memory. Every current return enters
 safety immediately. Two consecutive distinct source frames confirm a static
 track. Confirmed occupancy survives missing views and occlusion; it retires
-only after the whole shape is behind the passed route. An unconfirmed return
-can retire after at least 0.6 s and three fresh views with no current foreground
+only after the whole shape is behind the passed route or after at least 1.2 s
+and twelve fresh unobstructed clear views. An unconfirmed return can retire
+after at least 0.6 s and three fresh views with no current foreground
 occluder. A repeated timestamp or missing/stale frame cannot advance that
 process. Occupancy retains the observed shapes without filling their convex
 hull. STRtree queries preserve exact shape distances and intersections.

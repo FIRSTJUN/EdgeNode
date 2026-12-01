@@ -146,14 +146,18 @@ def test_missing_road_containment_stops_before_a_b2_diagnostic():
     assert result['boundary_check_mode']=='normal_safety'
 
 
-def test_confirmed_real_object_survives_missing_views():
+def test_confirmed_history_requires_extended_fresh_clear_proof_to_retire():
     from edgenode_normal_experiment.observation_memory import NormalObservationMemory
     memory=NormalObservationMemory();idx=PolylineIndex(PATH);obj=box(40,-1,2,4)
     memory.update([obj],idx,0.,1.12,.1,pose=(0.,0.,0.),stamp=1,now=0.)
     old=memory.update([obj],idx,0.,1.12,.1,pose=(0.,0.,0.),stamp=2,now=.1)
-    for i in range(3,20):
-        result=memory.update([],idx,0.,1.12,.1,pose=(0.,0.,0.),stamp=i,now=i*.1)
+    for clear_frame in range(1,12):
+        result=memory.update([],idx,0.,1.12,.1,pose=(0.,0.,0.),
+            stamp=2+clear_frame,now=.1+clear_frame*.1)
     assert result.equals(old) and memory.debug['confirmed']==1
+    retired=memory.update([],idx,0.,1.12,.1,pose=(0.,0.,0.),
+        stamp=14,now=1.3)
+    assert retired.is_empty and memory.debug['confirmed']==0
 
 
 def test_provisional_return_is_immediate_then_requires_fresh_unoccluded_views_to_retire():
@@ -166,6 +170,48 @@ def test_provisional_return_is_immediate_then_requires_fresh_unoccluded_views_to
     memory.update([],idx,0.,1.12,.1,pose=(0.,0.,0.),stamp=2,now=.2)
     assert not memory.update([],idx,0.,1.12,.1,pose=(0.,0.,0.),stamp=3,now=.4).is_empty
     assert memory.update([],idx,0.,1.12,.1,pose=(0.,0.,0.),stamp=4,now=.7).is_empty
+
+
+@pytest.mark.parametrize('confirmation_frames',[1,2])
+def test_cleared_static_history_stops_without_latching_and_recovers(confirmation_frames):
+    from edgenode_normal_experiment.observation_memory import NormalObservationMemory
+    class MetadataMemory(NormalObservationMemory):
+        def update(self,*args,**kwargs):
+            result=super().update(*args,**kwargs)
+            self.collision_metadata_by_identity={id(track['shape']):dict(
+                solid_source='STATIC_HISTORY',confirmed=track['confirmed'],
+                count=track['count'],clear_frames=track['clear_frames'])
+                for track in self.tracks}
+            return result
+    p=planner();p.occupancy=MetadataMemory();obstacle=box(24,-1,2,4)
+    for frame in range(confirmation_frames):
+        first=p.plan(PATH,[obstacle],(0.,0.,0.),speed_kmh=20.,
+            now_sec=frame*.1,observation_stamp_ns=frame+1)
+        assert not first['blocked']
+
+    hold=p.plan(PATH,[],(0.,0.,0.),speed_kmh=44.,
+        now_sec=.2,observation_stamp_ns=confirmation_frames+1)
+    assert not hold['blocked'] and hold['points']==PATH
+    assert hold['speed_cap_kmh']==0.
+    assert hold['reason']=='NORMAL_STATIC_CLEAR_HOLD'
+    assert hold['failure_context']['zero_speed_required']
+    assert hold['failure_context']['path_conflict']['solid_metadata']==dict(
+        solid_source='STATIC_HISTORY',confirmed=confirmation_frames==2,
+        count=confirmation_frames,
+        clear_frames=1)
+
+    clear_views=(3 if confirmation_frames==1 else 12)
+    recovered=hold
+    for clear_frame in range(2,clear_views+1):
+        recovered=p.plan(PATH,[],(0.,0.,0.),speed_kmh=0.,
+            now_sec=.1+clear_frame*.1,
+            observation_stamp_ns=confirmation_frames+clear_frame)
+    final_time=.7 if confirmation_frames==1 else 1.4
+    recovered=p.plan(PATH,[],(0.,0.,0.),speed_kmh=0.,
+        now_sec=final_time,
+        observation_stamp_ns=confirmation_frames+clear_views+1)
+    assert not recovered['blocked'] and recovered['speed_cap_kmh'] is None
+    assert recovered['reason']==''
 
 
 def test_current_occluder_prevents_retiring_an_unconfirmed_real_object():

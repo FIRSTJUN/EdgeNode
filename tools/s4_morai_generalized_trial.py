@@ -97,8 +97,25 @@ def evidence_row(row):
   if compact_memory:compact_safety['observation_memory']=compact_memory
   compact_dynamic={key:dynamic.get(key) for key in (
    'decision','reason','kinematic_time_ready',
-   'normal_follow_distance_context','normal_scene_memory_timing_ms',
-   'normal_safety_timing_ms','mapped_filter_timing_ms') if key in dynamic}
+   'normal_follow_distance_context','normal_follow_failure_context')
+   if key in dynamic}
+  timing_fields={
+   'normal_scene_memory_timing_ms':(
+    'provider','mapped_decode','static_retirement','static_partition',
+    'static_update','static_memory','identity_association',
+    'vehicle_geometry','retirement_and_index','collision_solids_all',
+    'collision_solids_indexed','total'),
+   'normal_safety_timing_ms':(
+    'input_and_map','occupancy','measured_body','path_conflict',
+    'visibility','total'),
+   'mapped_filter_timing_ms':(
+    'decode_current','raw_islands','runs','tracks','proof',
+    'initial_filter_and_setup','historical_record_count','total')}
+  for name,fields in timing_fields.items():
+   timing=dynamic.get(name)
+   if isinstance(timing,dict):
+    compact_dynamic[name]={key:timing.get(key) for key in fields
+     if key in timing}
   if compact_safety:compact_dynamic['normal_follow_safety']=compact_safety
   compact={key:debug.get(key) for key in (
    'state','stage','blocked','reason','active','speed_cap_kmh',
