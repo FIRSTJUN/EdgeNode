@@ -355,18 +355,37 @@ class MappedPhysicalInfrastructureFilter:
             else:index=int(candidate)
             if 0<=index<len(records):local_indices.add(index)
         joined=[set() for _ in shapes]
+        # First preserve the cheap exact join.  Only a small subset of raw
+        # returns actually touches a C3 face; that exact contact is also a
+        # mandatory part of the bounded proof below.
         for index in sorted(local_indices):
             line=records[index][1]
             a,b,c,d=line.bounds
             positions=np.flatnonzero(
-                (current_bounds[:,2]>=a-margin)&
-                (current_bounds[:,0]<=c+margin)&
-                (current_bounds[:,3]>=b-margin)&
-                (current_bounds[:,1]<=d+margin))
+                (current_bounds[:,2]>=a)&(current_bounds[:,0]<=c)&
+                (current_bounds[:,3]>=b)&(current_bounds[:,1]<=d))
             for position in positions:
                 position=int(position)
-                if line.distance(shapes[position])<=margin:
-                    joined[position].add(index)
+                if line.intersects(shapes[position]):joined[position].add(index)
+        exact_contact=np.fromiter((bool(indices) for indices in joined),
+            dtype=bool,count=len(joined))
+        if np.any(exact_contact):
+            # A far face may be under-sampled by less than the immutable map
+            # registration band.  Run exact distance only for pieces already
+            # proved to touch one face, never for the dense complete scene.
+            for index in sorted(local_indices):
+                line=records[index][1]
+                a,b,c,d=line.bounds
+                positions=np.flatnonzero(exact_contact&
+                    (current_bounds[:,2]>=a-margin)&
+                    (current_bounds[:,0]<=c+margin)&
+                    (current_bounds[:,3]>=b-margin)&
+                    (current_bounds[:,1]<=d+margin))
+                for position in positions:
+                    position=int(position)
+                    if (index not in joined[position] and
+                            line.distance(shapes[position])<=margin):
+                        joined[position].add(index)
         result={}
         for shape,indices in zip(shapes,joined):
             if len(indices)<2:continue
