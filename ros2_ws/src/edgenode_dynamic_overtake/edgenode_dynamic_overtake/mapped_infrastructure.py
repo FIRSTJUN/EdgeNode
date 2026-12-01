@@ -320,18 +320,15 @@ class MappedPhysicalInfrastructureFilter:
         Repeating ``self._tree.query`` for every raw polygon dominated dense
         normal-driving frames.  The relation is symmetric: first select the
         pinned lines whose envelopes touch the complete current scene, then
-        query one current-shape tree for each local line.  The final
-        ``line.intersects(shape)`` and paired-face predicates are unchanged.
+        reuse the already-decoded NumPy bounds to select current candidates
+        for each local line.  The final ``line.intersects(shape)`` and
+        paired-face predicates are unchanged.
         """
         records=self._pinned_records()
         if (not current_pieces or not records or self._tree is None or
                 current_bounds.size==0):
             return {}
         shapes=[row[2] for row in current_pieces]
-        current_tree=STRtree(shapes)
-        by_identity={}
-        for position,shape in enumerate(shapes):
-            by_identity.setdefault(id(shape),[]).append(position)
         scene_box=box(float(np.min(current_bounds[:,0])),
             float(np.min(current_bounds[:,1])),
             float(np.max(current_bounds[:,2])),
@@ -346,14 +343,13 @@ class MappedPhysicalInfrastructureFilter:
         joined=[set() for _ in shapes]
         for index in sorted(local_indices):
             line=records[index][1]
-            for candidate in current_tree.query(line):
-                if hasattr(candidate,'geom_type'):
-                    positions=by_identity.get(id(candidate),())
-                else:
-                    position=int(candidate)
-                    positions=((position,) if 0<=position<len(shapes) else ())
-                for position in positions:
-                    if line.intersects(shapes[position]):joined[position].add(index)
+            a,b,c,d=line.bounds
+            positions=np.flatnonzero(
+                (current_bounds[:,2]>=a)&(current_bounds[:,0]<=c)&
+                (current_bounds[:,3]>=b)&(current_bounds[:,1]<=d))
+            for position in positions:
+                position=int(position)
+                if line.intersects(shapes[position]):joined[position].add(index)
         result={}
         for shape,indices in zip(shapes,joined):
             if len(indices)<2:continue
