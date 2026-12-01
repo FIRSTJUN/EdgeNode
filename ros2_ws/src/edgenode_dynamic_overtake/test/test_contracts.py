@@ -420,6 +420,9 @@ def test_dynamic_input_admission_is_before_source_and_observation_decisions():
     events=[];p.coverage_provider=lambda:(events.append('read_coverage') or {})
     p.traffic_provider=lambda:(events.append('read_tracks') or dict(ready=False,source_stamp_ns=None))
     p._result=lambda points,**kwargs:dict(points=points,**kwargs)
+    # This contract concerns admission order, not the retained NORMAL safety
+    # implementation reached by an unavailable tracking snapshot.
+    p._follow=lambda reference,*args,**kwargs:p._result(reference)
     p.plan([(0.,0.,0.),(80.,0.,0.)],[],(0.,0.,0.),observation_valid=False)
     assert events==['take_complete_source','read_coverage','read_tracks']
 
