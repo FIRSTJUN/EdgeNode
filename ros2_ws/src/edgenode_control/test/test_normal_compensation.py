@@ -41,6 +41,15 @@ def test_saturated_pedals_do_not_accumulate_windup(error):
     assert 0<pid.integral<.01
 
 
+def test_measurement_derivative_does_not_kick_on_target_step():
+    pid=PID(.14,.015,.02,12.)
+    pid.update(0.,.1,measurement=30.)
+    stepped=pid.update(-2.,.1,measurement=30.)
+    proportional_integral=pid.kp*-2.+pid.ki*pid.integral
+    assert stepped==pytest.approx(proportional_integral)
+    assert -.8<stepped<0.
+
+
 @pytest.fixture
 def control():
     case=control_tests.ControlNodeTest();case.setUp()

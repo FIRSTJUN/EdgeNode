@@ -98,9 +98,9 @@
     normal_occlusion_speed_enabled: true
     normal_physical_lateral_acceleration_mps2: 9.0
     normal_surveyed_center_correction_enabled: true
-    # Keep the 60 km/h cruise from overrunning the certified 0.15 m curve
-    # tracking reserve.  This matches the proved avoidance lateral limit.
-    normal_tracking_lateral_acceleration_mps2: 1.5
+    # Phase A qualified this NORMAL-only bound at 60 km/h.  Keep it separate
+    # from the 1.5 m/s2 lateral limit used only by avoidance trajectories.
+    normal_tracking_lateral_acceleration_mps2: 3.0
     obstacle_points_per_cluster: 8
     obstacle_topic: /planning/obstacles
     phase_b_normal_tracking_clearance_enabled: true

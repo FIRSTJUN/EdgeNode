@@ -413,9 +413,10 @@ class ControlNodeTest(unittest.TestCase):
         self.node.target_speed_cb(Float32(data=1.0))
         with patch.object(self.node.speed_pid, 'update', wraps=self.node.speed_pid.update) as update:
             command = self.command()
-            update.assert_called_once_with(1.0, 0.5, output_limits=(-0.8, 0.6))
+            update.assert_called_once_with(1.0, 0.5,
+                output_limits=(-0.8, 0.6),measurement=0.0)
         reference = PID(0.14, 0.015, 0.02, 12.0)
-        expected_accel = reference.update(1.0, 0.5)
+        expected_accel = reference.update(1.0, 0.5,measurement=0.0)
         self.assertAlmostEqual(command.accel, expected_accel)
         self.assertAlmostEqual(command.accel, 0.1475)
         self.assertGreater(command.accel, 0.14)
@@ -569,7 +570,8 @@ class ControlNodeTest(unittest.TestCase):
         self.node.target_speed_cb(Float32(data=1.0))
         reference = PID(0.14, 0.015, 0.02, 12.0)
         error = 1.0 - self.node.current_speed_kmh
-        expected_pedal = reference.update(error, 0.1)
+        expected_pedal = reference.update(error, 0.1,
+            measurement=self.node.current_speed_kmh)
         command = self.command()
         self.assertEqual(self.node.speed_pid.integral, reference.integral)
         self.assertEqual(self.node.speed_pid.prev_error, reference.prev_error)

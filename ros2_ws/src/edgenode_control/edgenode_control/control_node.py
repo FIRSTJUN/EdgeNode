@@ -24,20 +24,33 @@ class PID:
         self.integral_limit = abs(integral_limit)
         self.integral = 0.0
         self.prev_error = None
+        self.prev_measurement = None
 
     def reset(self):
         self.integral = 0.0
         self.prev_error = None
+        self.prev_measurement = None
 
-    def update(self, error: float, dt: float, output_limits=None) -> float:
+    def update(self, error: float, dt: float, output_limits=None,
+               measurement=None) -> float:
         if dt <= 1e-6:
             dt = 1e-3
 
         proposed=clamp(self.integral+error*dt,-self.integral_limit,self.integral_limit)
 
         derivative = 0.0
-        if self.prev_error is not None:
-            derivative = (error - self.prev_error) / dt
+        if measurement is None:
+            if self.prev_error is not None:
+                derivative = (error - self.prev_error) / dt
+        else:
+            # Differentiate the measured speed, not the setpoint error.  The
+            # safety planner can legitimately lower its target in one update;
+            # differentiating that step produced a full brake/accelerator
+            # reversal even while measured speed was continuous.  Explicit
+            # zero-speed safety commands still bypass the PID below.
+            if self.prev_measurement is not None:
+                derivative = -(measurement - self.prev_measurement) / dt
+            self.prev_measurement = measurement
         self.prev_error = error
         output=self.kp*error+self.ki*proposed+self.kd*derivative
         if output_limits is not None:
@@ -332,7 +345,9 @@ class ControlNode(Node):
             speed_error = self.target_speed_kmh - self.current_speed_kmh
             max_accel = float(self.get_parameter('max_accel_cmd').value)
             max_brake = float(self.get_parameter('max_brake_cmd').value)
-            pedal = self.speed_pid.update(speed_error, dt,output_limits=(-max_brake,max_accel))
+            pedal = self.speed_pid.update(speed_error, dt,
+                output_limits=(-max_brake,max_accel),
+                measurement=self.current_speed_kmh)
             if not math.isfinite(pedal):
                 self.publish_safe_stop();self.speed_pid.reset();return
 
