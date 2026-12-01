@@ -71,6 +71,24 @@ def test_never_received_holds_then_latches_if_wait_exceeds_recovery_window(node,
     assert not node.get_parameter('enable_drive').value
 
 
+def test_high_speed_hold_includes_physical_stop_before_recovery_timeout(
+        node,clock,monkeypatch):
+    steady=[clock.ns]
+    monkeypatch.setattr(
+        'edgenode_planning.planning_node.time.monotonic_ns',lambda:steady[0])
+    feed(node,clock);node.plan()
+    node.latest_speed_kmh=60.
+    node.stop_for_sensor('SENSOR_INPUT_TIMEOUT')
+    pause=node._sensor_pause
+    assert pause['timeout_ns']>=10_000_000_000
+    steady[0]+=2_100_000_000
+    node.sensor_watchdog();assert_hold(node)
+    assert output(node,'target_speed').data==0.
+    steady[0]=pause['steady_started_ns']+pause['timeout_ns']+1
+    node.sensor_watchdog();assert_stop(node)
+    assert node.avoidance_planner.reason=='S4_SENSOR_RECOVERY_TIMEOUT'
+
+
 def test_valid_empty_preserves_global_and_normal_local_geometry(node, clock):
     feed(node, clock)
     node.plan()

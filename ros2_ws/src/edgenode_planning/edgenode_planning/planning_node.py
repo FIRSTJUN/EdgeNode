@@ -623,6 +623,27 @@ class PlanningNode(Node):
         self.local_path_pub.publish(stop);self.target_speed_pub.publish(Float32(data=0.))
         return result
 
+    def _sensor_recovery_timeout_ns(self):
+        """Retain the two-second recovery window after a physical stop."""
+        speed=(abs(float(self.latest_speed_kmh)) if
+            _finite_number(self.latest_speed_kmh) else 0.)
+        if speed<=.2:return 2_000_000_000
+        rates=[]
+        normal=getattr(getattr(self,'speed_planner',None),
+            'braking_deceleration_mps2',None)
+        avoidance=getattr(getattr(getattr(self,'avoidance_planner',None),
+            'config',None),'deceleration_mps2',None)
+        for value in (normal,avoidance):
+            if _finite_number(value) and value>0.:rates.append(float(value))
+        deceleration=min(rates,default=2.)
+        stopping_ns=math.ceil(speed/3.6/deceleration*1e9)
+        return 2_000_000_000+stopping_ns
+
+    @staticmethod
+    def _sensor_pause_expired(pause,steady_ns):
+        return (steady_ns-pause['steady_started_ns']>
+            pause.get('timeout_ns',2_000_000_000))
+
     def _finish_sensor_pause(self):
         pause=self._sensor_pause
         if pause is not None:
@@ -648,11 +669,17 @@ class PlanningNode(Node):
                 producer_age_sec=(now-matched[0]['frame_received_ns'])/1e9 if matched else None,
                 status_callback_delay_sec=(now-guard.status['published_ns'])/1e9 if guard.status else None)
             self._sensor_pause=dict(reason=reason,ros_started_ns=now,steady_started_ns=steady,
-                                    frame=frame,confirmed=0,good_since_ns=None)
+                                    frame=frame,confirmed=0,good_since_ns=None,
+                                    timeout_ns=(self._sensor_recovery_timeout_ns()
+                                        if matched is not None else
+                                        2_000_000_000),
+                                    initial_speed_kmh=(float(self.latest_speed_kmh)
+                                        if _finite_number(self.latest_speed_kmh)
+                                        else None))
             self._validation_pending_stamp_ns=None;self._validation_fresh_stamps.clear()
         pause=self._sensor_pause
         pause.update(reason=reason,confirmed=0,good_since_ns=None)
-        if steady-pause['steady_started_ns']>2_000_000_000:
+        if self._sensor_pause_expired(pause,steady):
             return self.stop_for_safety('S4_SENSOR_RECOVERY_TIMEOUT')
         return self._sensor_hold_result()
 
@@ -660,7 +687,7 @@ class PlanningNode(Node):
         pause=self._sensor_pause
         if pause is None:return
         steady=time.monotonic_ns()
-        if steady-pause['steady_started_ns']>2_000_000_000:
+        if self._sensor_pause_expired(pause,steady):
             self.stop_for_safety('S4_SENSOR_RECOVERY_TIMEOUT');return
         guard=self.sensor_guard;frame=(guard.session_id,guard.matched[0]['frame_seq'])
         if frame!=pause['frame']:
@@ -770,6 +797,8 @@ class PlanningNode(Node):
         the admitted frame, not merely given a newer freshness timestamp.
         """
         if not getattr(self,'_atomic_sensor_frames',False):return
+        external=getattr(self,'_drain_external_atomic_sensor_inbox',None)
+        if external is not None:return external()
         sub=self.sensor_status_sub
         try:
             with sub.handle:

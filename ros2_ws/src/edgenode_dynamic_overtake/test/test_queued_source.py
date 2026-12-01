@@ -1,6 +1,7 @@
 """Expired work cannot borrow age, swallow faults, or renew a published path."""
 import copy
 import json
+import threading
 from types import SimpleNamespace
 import pytest
 from std_msgs.msg import String
@@ -79,6 +80,40 @@ def test_actual_adapter_discards_expired_result_before_queued_message_is_admitte
     with pytest.raises(PlanningTransactionDeferred,match='D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL'):
         DynamicPlanningNode.sensor_reason(value,NOW)
     assert value._d_pending_original is message and handle.takes==1 and received==[]
+
+
+def test_transport_mailbox_keeps_latest_until_serialized_drain():
+    first=String(data='first');latest=String(data='latest');received=[]
+    value=SimpleNamespace(
+        _d_raw_sensor_inbox_lock=threading.Lock(),
+        _d_raw_sensor_inbox=None,
+        _d_raw_sensor_inbox_received=0,
+        _d_raw_sensor_inbox_replaced=0,
+        _sensor_inbox_frames=0,
+        get_clock=lambda:SimpleNamespace(
+            now=lambda:SimpleNamespace(nanoseconds=NOW)),
+        sensor_frame_callback=received.append)
+    value._take_d_raw_sensor_inbox=lambda:\
+        DynamicPlanningNode._take_d_raw_sensor_inbox(value)
+    DynamicPlanningNode._queue_raw_sensor_frame(value,first)
+    DynamicPlanningNode._queue_raw_sensor_frame(value,latest)
+    assert value._d_raw_sensor_inbox_received==2
+    assert value._d_raw_sensor_inbox_replaced==1 and received==[]
+    DynamicPlanningNode._drain_external_atomic_sensor_inbox(value)
+    assert received==[latest] and value._sensor_inbox_frames==1
+    assert value._d_raw_sensor_inbox is None
+
+
+def test_expired_transaction_uses_mailbox_without_second_dds_take(monkeypatch):
+    message=String(data=json.dumps(frame()));value,handle,received=owner(
+        monkeypatch,None)
+    queued=[(message,NOW)]
+    value._take_d_raw_sensor_inbox=lambda:queued.pop() if queued else None
+    with pytest.raises(PlanningTransactionDeferred,
+            match='D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL'):
+        DynamicPlanningNode.sensor_reason(value,NOW)
+    assert value._d_pending_original is message
+    assert handle.takes==0 and received==[]
 
 
 def test_real_guard_input_timeout_precedes_source_stale_at_recorded_r6_boundary(monkeypatch):

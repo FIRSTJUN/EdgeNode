@@ -129,8 +129,20 @@ class DynamicPlanningNode(Static20PlanningNode):
         # a late/unready snapshot can never authorize ENTRY, while the current
         # raw frame can still renew the fully checked native-lane command.
         self.destroy_subscription(self.sensor_status_sub)
+        # Receive transport on the second executor worker, but mutate no
+        # planner state there.  The serialized planning group consumes and
+        # validates only the newest immutable frame before planning.  A long
+        # GEOS transaction can therefore no longer leave a fresh DDS sample
+        # waiting behind itself or race the guard midway through validation.
+        from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+        self._d_raw_sensor_inbox_lock=threading.Lock()
+        self._d_raw_sensor_inbox=None
+        self._d_raw_sensor_inbox_received=0
+        self._d_raw_sensor_inbox_replaced=0
+        self._d_raw_sensor_inbox_group=MutuallyExclusiveCallbackGroup()
         self.sensor_status_sub=self.create_subscription(
-            String,'/perception/lidar_frame',self.sensor_frame_callback,1)
+            String,'/perception/lidar_frame',self._queue_raw_sensor_frame,1,
+            callback_group=self._d_raw_sensor_inbox_group)
         self.d_tracked_frame_sub=self.create_subscription(
             String,'/dynamic_overtake/tracked_main_frame',
             self.tracked_frame_callback,1)
@@ -566,12 +578,17 @@ class DynamicPlanningNode(Static20PlanningNode):
                 or reason not in ('SENSOR_SOURCE_STALE','SENSOR_STATUS_STALE','SENSOR_INPUT_TIMEOUT')
                 or planner is None or planner.state!='NORMAL' or getattr(planner,'dynamic',None) is not None):
             return reason
-        sub=self.sensor_status_sub
-        try:
-            with sub.handle:taken=sub.handle.take_message(sub.msg_type,sub.raw)
-        except Exception:
-            self.stop_for_sensor('SENSOR_TRANSPORT_ERROR')
-            return 'SENSOR_TRANSPORT_ERROR'
+        mailbox=getattr(self,'_take_d_raw_sensor_inbox',None)
+        if mailbox is not None:
+            item=mailbox();taken=(item[0],{}) if item is not None else None
+        else:
+            sub=self.sensor_status_sub
+            try:
+                with sub.handle:
+                    taken=sub.handle.take_message(sub.msg_type,sub.raw)
+            except Exception:
+                self.stop_for_sensor('SENSOR_TRANSPORT_ERROR')
+                return 'SENSOR_TRANSPORT_ERROR'
         if taken is None:return reason
         self._sensor_inbox_frames=getattr(self,'_sensor_inbox_frames',0)+1
         from .queued_source import contiguous_original
@@ -587,6 +604,25 @@ class DynamicPlanningNode(Static20PlanningNode):
         self._d_normal_transaction=False
         self.sensor_frame_callback(taken[0])
         return reason
+    def _queue_raw_sensor_frame(self,msg):
+        received_ns=self.get_clock().now().nanoseconds
+        with self._d_raw_sensor_inbox_lock:
+            if self._d_raw_sensor_inbox is not None:
+                self._d_raw_sensor_inbox_replaced+=1
+            self._d_raw_sensor_inbox=(msg,received_ns)
+            self._d_raw_sensor_inbox_received+=1
+    def _take_d_raw_sensor_inbox(self):
+        with self._d_raw_sensor_inbox_lock:
+            value=self._d_raw_sensor_inbox
+            self._d_raw_sensor_inbox=None
+            return value
+    def _drain_external_atomic_sensor_inbox(self):
+        value=self._take_d_raw_sensor_inbox()
+        if value is None:return
+        self._sensor_inbox_frames=getattr(self,'_sensor_inbox_frames',0)+1
+        # SensorReadiness still checks producer, publish and source clocks
+        # against the current ROS time; mailbox receipt never renews stale data.
+        self.sensor_frame_callback(value[0])
     def drain_d_inputs(self):
         with self._d_input_lock:
             for name,callback in (('d_tracked_frame_sub',self.tracked_frame_callback),
