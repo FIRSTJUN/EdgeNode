@@ -277,21 +277,49 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             if lengths[i+1]<ego:continue
             path_sweeps.append((i,Polygon(swept_body(self.body,a,b)),
                 LineString((a[:2],b[:2]))))
-        exact_clear=getattr(self.occupancy,'exact_path_sweeps_clear',None)
-        proved_clear=False
-        if callable(exact_clear):
+        exact_conflict=getattr(
+            self.occupancy,'exact_first_path_conflict',None)
+        exact_result=None
+        if callable(exact_conflict):
             try:
-                proved_clear=bool(exact_clear(path_sweeps,
+                exact_result=exact_conflict(path_sweeps,
                     self.config.obstacle_margin_m,
                     self.config.reference_clearance_m,
-                    self.config.tracking_limit_m))
+                    self.config.tracking_limit_m)
             except Exception:
                 # An acceleration is never allowed to become a free-space
                 # assumption.  Fall back to the original ordered predicate.
-                proved_clear=False
+                exact_result=None
+        proved_clear=bool(isinstance(exact_result,dict) and
+            exact_result.get('verified') is True and
+            exact_result.get('clear') is True)
+        if (isinstance(exact_result,dict) and
+                exact_result.get('verified') is True and
+                exact_result.get('clear') is False):
+            i=exact_result['segment_index'];solid=exact_result['solid']
+            self._collision_context=collision_context(solid,
+                phase='PATH_SWEEP',gate=exact_result['gate'],
+                distance_m=exact_result['distance_m'],
+                required_m=exact_result['required_m'])
+            conflict=max(0.,lengths[i]-ego)
+            path_conflict_context=dict(self._collision_context,
+                segment_index=i,
+                segment_start_m=float(lengths[i]),
+                segment_end_m=float(lengths[i+1]))
+        elif exact_result is None:
+            exact_clear=getattr(
+                self.occupancy,'exact_path_sweeps_clear',None)
+            if callable(exact_clear):
+                try:
+                    proved_clear=bool(exact_clear(path_sweeps,
+                        self.config.obstacle_margin_m,
+                        self.config.reference_clearance_m,
+                        self.config.tracking_limit_m))
+                except Exception:
+                    proved_clear=False
         # The first intersecting WHOLE swept body defines rear-axle travel to
         # the unchanged body/axle floors. Do not subtract its front overhang twice.
-        if not proved_clear:
+        if not proved_clear and conflict is None:
             for i,solid,axle in path_sweeps:
                 if near_either(solid,self.config.obstacle_margin_m,
                         axle,self.config.reference_clearance_m,

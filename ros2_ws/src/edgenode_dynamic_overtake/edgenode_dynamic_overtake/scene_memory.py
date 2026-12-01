@@ -885,7 +885,7 @@ def _mapped_static_history_residuals(tracks, islands, current_raw,
                 region['support_padding'] + 1e-9
             for shape in current_shapes)
         if count >= 2:
-            active.append((region, support))
+            active.append((region, support, support.bounds))
     residuals = {}
     for index, record in enumerate(tracks):
         if index in fully_retired or not isinstance(record, dict):
@@ -895,7 +895,16 @@ def _mapped_static_history_residuals(tracks, islands, current_raw,
         shape = record.get('shape')
         if shape is None or shape.is_empty or not shape.is_valid:
             continue
-        for region, support in active:
+        x0,y0,x1,y1=shape.bounds
+        for region, support, support_bounds in active:
+            sx0,sy0,sx1,sy1=support_bounds
+            # Exact intersection/difference is needed only after this
+            # conservative envelope test.  Previously every confirmed track
+            # was intersected with every active surveyed island on every
+            # source, even when they were kilometres apart.  The AABB reject
+            # cannot hide an overlap and changes no retirement predicate.
+            if x1<sx0 or sx1<x0 or y1<sy0 or sy1<y0:
+                continue
             core = shape.intersection(support)
             contamination_span=(2./3.)*region['minimum_sparse_span_m']
             if (core.is_empty or core.area <= 1e-8 or
@@ -1549,6 +1558,58 @@ class SceneMemory:
                         _,candidate_prepared=prepared_probe(shape,effective)
                     if candidate_prepared.intersects(obstacle):return False
         return True
+    def exact_first_path_conflict(self,rows,body_margin,reference_margin,
+            tracking_limit):
+        """Run NORMAL's ordered exact path predicate in one indexed pass.
+
+        A possible buffered hit used to make NORMAL repeat the whole STRtree
+        walk with exact distances.  Preserve first-segment and body-before-
+        axle safety priority, query each conservative probe separately to
+        avoid the old combined-AABB candidate explosion, and retain the
+        unchanged exact GEOS distance as the final conflict predicate.
+        """
+        if not rows:return dict(verified=True,clear=True)
+        chord_scale=1./math.cos(math.pi/64.)
+        metadata_by_identity=getattr(
+            self,'collision_metadata_by_identity',{})
+        indexed=getattr(self,'_indexed_collision_shapes',())
+        prepared_cache={}
+        def prepared_probe(shape,margin):
+            key=(id(shape),float(margin))
+            cached=prepared_cache.get(key)
+            if cached is not None and cached[0] is shape:return cached[1]
+            radius=(float(margin)+1e-9)*chord_scale
+            factory=getattr(shape,'prepared_buffer',None)
+            if callable(factory):probe,prepared=factory(radius)
+            else:
+                probe=shape.buffer(radius);prepared=prep(probe)
+            prepared_cache[key]=(shape,(probe,prepared))
+            return probe,prepared
+        for segment_index,body,axle in rows:
+            pairs=((body,float(body_margin),'BODY_DISTANCE'),
+                (axle,float(reference_margin),'REFERENCE_DISTANCE'))
+            for shape,requested,gate in pairs:
+                probe,prepared=prepared_probe(shape,requested)
+                for candidate in self.tree.query(probe):
+                    obstacle=(candidate if hasattr(candidate,'geom_type') else
+                        indexed[int(candidate)])
+                    metadata=metadata_by_identity.get(id(obstacle),{})
+                    paired=(isinstance(metadata,dict) and
+                        metadata.get('solid_source')=='MAPPED_CURRENT_RAW' and
+                        metadata.get('paired_physical_face_proof') is True)
+                    required=(min(requested,float(tracking_limit))
+                        if paired else requested)
+                    candidate_prepared=prepared
+                    if required<requested:
+                        _,candidate_prepared=prepared_probe(shape,required)
+                    if not candidate_prepared.intersects(obstacle):continue
+                    distance=float(shape.distance(obstacle))
+                    if distance<=required:
+                        return dict(verified=True,clear=False,
+                            segment_index=int(segment_index),solid=obstacle,
+                            gate=gate,distance_m=distance,
+                            required_m=float(required))
+        return dict(verified=True,clear=True)
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
         timing={};started=time.perf_counter();mark=started
         value=self.provider();scene=value.get('observation_scene',{});source=scene.get('source_ns')
@@ -2217,6 +2278,7 @@ class SceneMemory:
             indexed_current_metadata)
         all_shapes=remembered_parts+[part for part,_ in current_parts]
         self.tree=STRtree(indexed_shapes);self.geometry=GeometryCollection(all_shapes)
+        self._indexed_collision_shapes=tuple(indexed_shapes)
         retained_shapes=static_shapes+vehicle_shapes
         self._collision_parts={id(shape):collision_cache[id(shape)]
             for shape in retained_shapes if id(shape) in collision_cache and

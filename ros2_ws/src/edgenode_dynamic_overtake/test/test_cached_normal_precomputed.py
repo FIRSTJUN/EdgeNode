@@ -90,9 +90,17 @@ def test_path_sweep_proof_uses_the_same_paired_physical_face_margin():
         paired_physical_face_proof=True)}
     assert abs(body.distance(obstacle)-.2) < 1e-12
     assert memory.exact_path_sweeps_clear(rows, .25, .2, .15)
+    assert memory.exact_first_path_conflict(
+        rows, .25, .2, .15)['clear'] is True
 
     memory.collision_metadata_by_identity = {}
     assert not memory.exact_path_sweeps_clear(rows, .25, .2, .15)
+    conflict=memory.exact_first_path_conflict(rows, .25, .2, .15)
+    assert conflict['verified'] is True
+    assert conflict['clear'] is False
+    assert conflict['gate']=='BODY_DISTANCE'
+    assert conflict['distance_m']==body.distance(obstacle)
+    assert conflict['required_m']==.25
 
 
 def test_possible_batch_hit_falls_back_to_original_first_conflict_context():
