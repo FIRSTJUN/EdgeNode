@@ -1,9 +1,13 @@
 from copy import deepcopy
 import runpy
+from shapely.geometry import Polygon
+from shapely.strtree import STRtree
 
 from edgenode_dynamic_overtake.cached_normal import (
     CachedNormalSafetyPlanner,
+    line,
     obstacle_polygons,
+    polygon,
     prepared_obstacle_groups,
 )
 from edgenode_dynamic_overtake.scene_memory import SceneMemory
@@ -49,3 +53,40 @@ def test_precomputed_groups_preserve_normal_memory_and_safety_result():
     assert _without_elapsed(actual) == _without_elapsed(expected)
     assert prepared.occupancy.geometry.wkb == original.occupancy.geometry.wkb
     assert prepared.occupancy.debug == original.occupancy.debug
+
+
+def test_path_sweep_clear_proof_never_excludes_an_original_distance_hit():
+    memory = SceneMemory(lambda: {})
+    body = polygon(((0., -1.), (2., -1.), (2., 1.), (0., 1.)))
+    axle = line(((0., 0.), (2., 0.)))
+    rows = ((0, body, axle),)
+    obstacles = (
+        Polygon(((.9, 1.249999), (1.1, 1.249999),
+                 (1.1, 1.35), (.9, 1.35))),
+        Polygon(((2.141421, .141421), (2.16, .141421),
+                 (2.16, .16), (2.141421, .16))),
+        Polygon(((.9, .199999), (1.1, .199999),
+                 (1.1, .25), (.9, .25))),
+    )
+    for obstacle in obstacles:
+        assert body.distance(obstacle) <= .25 or axle.distance(obstacle) <= .2
+        memory.tree = STRtree((obstacle,))
+        assert not memory.exact_path_sweeps_clear(rows, .25, .2)
+
+    far = Polygon(((.9, 1.4), (1.1, 1.4), (1.1, 1.5), (.9, 1.5)))
+    memory.tree = STRtree((far,))
+    assert memory.exact_path_sweeps_clear(rows, .25, .2)
+
+
+def test_possible_batch_hit_falls_back_to_original_first_conflict_context():
+    value = dict(source_stamp_ns=1, tracker_session_id='session',
+        observation_scene=dict(source_ns=1, points=[]), tracks=[])
+    planner, fixture = _planner(value)
+    result = planner.plan(fixture['PATH'],
+        (fixture['box'](8., -1., 2., 4.),), (0., 0., 0.),
+        speed_kmh=60., now_sec=0., observation_stamp_ns=1)
+    assert result['blocked']
+    assert result['reason'] == 'NORMAL_BRAKING_DISTANCE'
+    conflict = result['failure_context']['path_conflict']
+    assert conflict['phase'] == 'PATH_SWEEP'
+    assert conflict['segment_index'] >= 0

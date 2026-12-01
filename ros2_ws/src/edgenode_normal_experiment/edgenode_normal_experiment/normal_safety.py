@@ -259,20 +259,35 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         timing['measured_body']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         path_poses=poses(reference);lengths=index.lengths;conflict=None
         path_conflict_context={}
-        # The first intersecting WHOLE swept body defines rear-axle travel to
-        # the unchanged body/axle floors. Do not subtract its front overhang twice.
+        path_sweeps=[]
         for i,(a,b) in enumerate(zip(path_poses,path_poses[1:])):
             if lengths[i+1]<ego:continue
-            solid=Polygon(swept_body(self.body,a,b));axle=LineString((a[:2],b[:2]))
-            if near_either(solid,self.config.obstacle_margin_m,
-                    axle,self.config.reference_clearance_m,
-                    phase='PATH_SWEEP'):
-                conflict=max(0.,lengths[i]-ego)
-                path_conflict_context=dict(self._collision_context,
-                    segment_index=i,
-                    segment_start_m=float(lengths[i]),
-                    segment_end_m=float(lengths[i+1]))
-                break
+            path_sweeps.append((i,Polygon(swept_body(self.body,a,b)),
+                LineString((a[:2],b[:2]))))
+        exact_clear=getattr(self.occupancy,'exact_path_sweeps_clear',None)
+        proved_clear=False
+        if callable(exact_clear):
+            try:
+                proved_clear=bool(exact_clear(path_sweeps,
+                    self.config.obstacle_margin_m,
+                    self.config.reference_clearance_m))
+            except Exception:
+                # An acceleration is never allowed to become a free-space
+                # assumption.  Fall back to the original ordered predicate.
+                proved_clear=False
+        # The first intersecting WHOLE swept body defines rear-axle travel to
+        # the unchanged body/axle floors. Do not subtract its front overhang twice.
+        if not proved_clear:
+            for i,solid,axle in path_sweeps:
+                if near_either(solid,self.config.obstacle_margin_m,
+                        axle,self.config.reference_clearance_m,
+                        phase='PATH_SWEEP'):
+                    conflict=max(0.,lengths[i]-ego)
+                    path_conflict_context=dict(self._collision_context,
+                        segment_index=i,
+                        segment_start_m=float(lengths[i]),
+                        segment_end_m=float(lengths[i+1]))
+                    break
         timing['path_conflict']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         self._path_obstacle_count=int(conflict is not None)
         required=speed/3.6*self.config.reaction_time_s+(speed/3.6)**2/(2*self.config.deceleration_mps2)

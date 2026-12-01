@@ -1507,6 +1507,36 @@ class SceneMemory:
     def tracks(self):return self.static.tracks
     @property
     def cells(self):return self.static.cells+list(self.vehicles.values())
+    def exact_path_sweeps_clear(self,rows,body_margin,reference_margin):
+        """Prove the unchanged NORMAL body/axle predicates have no hit.
+
+        NORMAL historically queries the obstacle STRtree once for every path
+        segment and computes an exact distance to every broad-phase candidate.
+        Complex raw surfaces made those repeated distances dominate Planning.
+        Cached path buffers are conservative supersets of the unchanged
+        distance floors, so a non-intersection proves the original predicate
+        clear using only prepared topology checks.  A possible hit returns
+        ``False`` and NORMAL runs its original ordered exact predicate to
+        retain the first-conflict distance and provenance.
+        """
+        if not rows:return True
+        # GEOS represents every quadrant with 16 chords by default.  Inflate
+        # the probe radius by sec(pi/64), making every chord lie outside the
+        # requested Euclidean-distance circle instead of inside it.
+        chord_scale=1./math.cos(math.pi/64.)
+        for _,body,axle in rows:
+            for shape,margin in ((body,body_margin),
+                                 (axle,reference_margin)):
+                radius=(float(margin)+1e-9)*chord_scale
+                cached=getattr(shape,'prepared_buffer',None)
+                if callable(cached):
+                    probe,prepared=cached(radius)
+                else:
+                    probe=shape.buffer(radius);prepared=prep(probe)
+                if any(prepared.intersects(obstacle)
+                        for obstacle in self.tree.query(probe)):
+                    return False
+        return True
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
         timing={};started=time.perf_counter();mark=started
         value=self.provider();scene=value.get('observation_scene',{});source=scene.get('source_ns')

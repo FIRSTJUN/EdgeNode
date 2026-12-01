@@ -2,6 +2,7 @@
 from functools import lru_cache
 from types import FunctionType
 from shapely.geometry import Polygon,LineString
+from shapely.prepared import prep
 from edgenode_normal_experiment.normal_safety import NormalSafetyPlanner
 from edgenode_planning.avoidance_geometry import (
     obstacle_polygons as _obstacle_polygons,
@@ -38,11 +39,15 @@ class BufferedPolygon(Polygon):
         super().__init__(points);object.__setattr__(self,'_d_key',points)
     def buffer(self,distance,*args,**kwargs):
         return super().buffer(distance,*args,**kwargs) if args or kwargs else cached_buffer('polygon',self._d_key,float(distance))
+    def prepared_buffer(self,distance):
+        return cached_prepared_buffer('polygon',self._d_key,float(distance))
 class BufferedLine(LineString):
     def __init__(self,points):
         super().__init__(points);object.__setattr__(self,'_d_key',points)
     def buffer(self,distance,*args,**kwargs):
         return super().buffer(distance,*args,**kwargs) if args or kwargs else cached_buffer('line',self._d_key,float(distance))
+    def prepared_buffer(self,distance):
+        return cached_prepared_buffer('line',self._d_key,float(distance))
 @lru_cache(maxsize=8192)
 def cached_polygon(points):return BufferedPolygon(points)
 @lru_cache(maxsize=8192)
@@ -51,6 +56,10 @@ def cached_line(points):return BufferedLine(points)
 def cached_buffer(kind,points,distance):
     if kind=='polygon':return Polygon.buffer(cached_polygon(points),distance)
     return LineString.buffer(cached_line(points),distance)
+@lru_cache(maxsize=8192)
+def cached_prepared_buffer(kind,points,distance):
+    geometry=cached_buffer(kind,points,distance)
+    return geometry,prep(geometry)
 def polygon(points):return cached_polygon(tuple(tuple(float(v) for v in p) for p in points))
 def line(points):return cached_line(tuple(tuple(float(v) for v in p) for p in points))
 @lru_cache(maxsize=8192)
