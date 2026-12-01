@@ -239,6 +239,35 @@ def test_cleared_static_history_stops_without_latching_and_recovers(confirmation
     assert recovered['reason']==''
 
 
+def test_first_provisional_static_conflict_stops_without_latching_for_revalidation():
+    from edgenode_normal_experiment.observation_memory import NormalObservationMemory
+    class MetadataMemory(NormalObservationMemory):
+        def update(self,*args,**kwargs):
+            result=super().update(*args,**kwargs)
+            self.collision_metadata_by_identity={id(track['shape']):dict(
+                solid_source='STATIC_HISTORY',confirmed=track['confirmed'],
+                count=track['count'],clear_frames=track['clear_frames'])
+                for track in self.tracks}
+            return result
+    p=planner();p.occupancy=MetadataMemory();obstacle=box(8.,-1.,2.,4.)
+    hold=p.plan(PATH,[obstacle],(0.,0.,0.),speed_kmh=20.,
+        now_sec=0.,observation_stamp_ns=1)
+    assert not hold['blocked'] and hold['state']=='NORMAL'
+    assert hold['speed_cap_kmh']==0.
+    assert hold['reason']=='NORMAL_STATIC_CLEAR_HOLD'
+    assert hold['failure_context']['zero_speed_required']
+    assert hold['failure_context']['recovery_basis']==\
+        'FRESH_STATIC_CONFIRMATION_OR_RETIREMENT'
+    assert hold['failure_context']['path_conflict']['solid_metadata']==dict(
+        solid_source='STATIC_HISTORY',confirmed=False,count=1,
+        clear_frames=0)
+
+    confirmed=p.plan(PATH,[obstacle],(0.,0.,0.),speed_kmh=20.,
+        now_sec=.1,observation_stamp_ns=2)
+    assert confirmed['blocked']
+    assert confirmed['reason']=='NORMAL_BRAKING_DISTANCE'
+
+
 def test_current_occluder_prevents_retiring_an_unconfirmed_real_object():
     from edgenode_normal_experiment.observation_memory import NormalObservationMemory
     memory=NormalObservationMemory();idx=PolylineIndex(PATH);obj=box(40,-1,2,4);closer=box(20,-1,2,3)

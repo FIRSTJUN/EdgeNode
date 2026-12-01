@@ -47,13 +47,25 @@ class DynamicPlanningNode(Static20PlanningNode):
         self._d_timing_trace=None
         self._d_source_wakeup=None
         self._d_normal_transaction=False;self._d_pending_original=None;self._d_cancel_queued_original=False
-        # The exact-safe SceneMemory caches lowered the measured NORMAL
-        # validation tail below the old 250 ms scheduling floor.  Keeping
-        # that obsolete reservation made already-admitted fresh sources defer
-        # repeatedly even though the full validation now fits.  This budget
-        # only decides whether computation starts: the unchanged final source
-        # gate and staged path/speed publishers still discard any overrun.
-        self._d_plan_costs={'normal':ValidationBudget(.18,.16),'admission':ValidationBudget(.18,.14),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)};self._d_deadline_deferrals=0;self._d_deadline_state={}
+        # NORMAL usually completes well below 200 ms, but live MORAI load can
+        # deschedule the Python owner for another 100--220 ms.  A recent-median
+        # estimate deliberately ignores that tail and previously allowed a
+        # validation to begin with only 357 ms of raw-source life remaining;
+        # the unchanged final gate then discarded the 497 ms transaction and
+        # the prior Planning output expired before the 20 ms retry completed.
+        # Reserve enough ORIGINAL lifetime for that measured scheduling tail.
+        # This changes only whether work starts: the 0.6 s source limit, every
+        # collision/map check and the final publication gate stay unchanged.
+        base_source_reserve=.38
+        self._d_plan_costs={
+            'normal':ValidationBudget(base_source_reserve,
+                base_source_reserve),
+            'admission':ValidationBudget(base_source_reserve,
+                base_source_reserve),
+            'active':ValidationBudget(.20,.22),
+            'follow':ValidationBudget(base_source_reserve,
+                base_source_reserve)}
+        self._d_deadline_deferrals=0;self._d_deadline_state={}
         self._d_follow_before_optional=False;self._d_cancel_events=deque(maxlen=16)
         self._coherent_snapshot={};self._d_health_ns=0
         self._d_identity_hold=IdentityHoldState()

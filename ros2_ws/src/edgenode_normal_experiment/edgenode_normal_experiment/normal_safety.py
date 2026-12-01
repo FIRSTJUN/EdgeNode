@@ -126,25 +126,38 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         if reason:self._boundary_check_mode='normal_safety'
         return reason
     @staticmethod
-    def _cleared_static_history(context):
+    def _revalidatable_static_history(context):
         metadata=(context.get('solid_metadata',{})
             if isinstance(context,dict) else {})
         clear_frames=metadata.get('clear_frames')
+        provisional=(metadata.get('confirmed') is False and
+            metadata.get('count')==1 and clear_frames==0)
+        cleared=(isinstance(clear_frames,int) and clear_frames>=1)
         return bool(metadata.get('solid_source')=='STATIC_HISTORY' and
-            isinstance(clear_frames,int) and clear_frames>=1)
+            (provisional or cleared))
     def _static_clear_hold(self,reference,context,original_reason):
         """Keep the unchanged collision threshold without latching BLOCKED.
 
-        Current raw solids never enter this branch. Static history already
-        absent from a newer unobstructed source remains a zero-speed
-        constraint while its confidence-dependent clear-view proof runs. The
-        next source therefore re-evaluates it instead of inheriting an
-        irreversible false obstacle.
+        Current raw collision geometry remains unchanged in the unified tree.
+        A one-source provisional static owner commands zero but stays
+        revalidatable; the next source must either confirm it or start the
+        original retirement proof. Static history already absent from a newer
+        unobstructed source likewise remains a zero-speed constraint while its
+        confidence-dependent clear-view proof runs. Neither case can become an
+        irreversible false obstacle before that fresh-source decision.
         """
         self.normal_cap=0.;self.reason='NORMAL_STATIC_CLEAR_HOLD'
+        metadata=(context.get('path_conflict',context).get(
+            'solid_metadata',{}) if isinstance(context,dict) else {})
+        provisional=(isinstance(metadata,dict) and
+            metadata.get('confirmed') is False and
+            metadata.get('count')==1 and metadata.get('clear_frames')==0)
         self._failure_context=dict(context,
             original_reason=original_reason,
-            recovery_basis='FRESH_UNOCCLUDED_STATIC_HISTORY_RETIREMENT',
+            recovery_basis=(
+                'FRESH_STATIC_CONFIRMATION_OR_RETIREMENT'
+                if provisional else
+                'FRESH_UNOCCLUDED_STATIC_HISTORY_RETIREMENT'),
             current_raw_safety_unchanged=True,
             zero_speed_required=True)
         self.normal_debug=dict(static_clear_hold=True,
@@ -251,7 +264,7 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             timing['total']=(time.perf_counter()-began)*1000.
             self._failure_context=dict(self._collision_context,
                 body_clearance_m=self._min_clearance)
-            if self._cleared_static_history(self._failure_context):
+            if self._revalidatable_static_history(self._failure_context):
                 return self._static_clear_hold(reference,
                     self._failure_context,
                     'NORMAL_BODY_OR_REFERENCE_COLLISION')
@@ -297,7 +310,8 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             if conflict<=required:
                 timing['total']=(time.perf_counter()-began)*1000.
                 self._failure_context=dict(self._distance_context)
-                if self._cleared_static_history(path_conflict_context):
+                if self._revalidatable_static_history(
+                        path_conflict_context):
                     return self._static_clear_hold(reference,
                         self._failure_context,'NORMAL_BRAKING_DISTANCE')
                 return self._block('NORMAL_BRAKING_DISTANCE')

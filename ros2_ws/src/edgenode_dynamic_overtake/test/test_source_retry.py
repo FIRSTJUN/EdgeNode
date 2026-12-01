@@ -74,7 +74,7 @@ def test_real_owner_budget_deferral_then_new_original_admission_keeps_both_sourc
     assert n._phase_b_plan_timer.timer_period_ns>20_000_000
 
 
-@pytest.mark.parametrize('source_age_s,expect_run',[(.39,True),(.45,False)])
+@pytest.mark.parametrize('source_age_s,expect_run',[(.19,True),(.25,False)])
 def test_static_normal_uses_measured_full_budget_without_follow_substitution(
         monkeypatch,source_age_s,expect_run):
     """NORMAL uses its measured budget; FOLLOW never grants a cheaper pass."""
@@ -99,8 +99,8 @@ def test_static_normal_uses_measured_full_budget_without_follow_substitution(
         drain_d_inputs=lambda:None,_d_deadline_deferrals=0,
         _d_deadline_state={},_d_plan_costs={
             key:ValidationBudget(initial,minimum)
-            for key,initial,minimum in [('normal',.18,.16),
-                ('active',.20,.22),('follow',.14,.12)]})
+            for key,initial,minimum in [('normal',.38,.38),
+                ('active',.20,.22),('follow',.38,.38)]})
     calls=[]
     monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',
         lambda self:None)
