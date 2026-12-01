@@ -272,6 +272,38 @@ def test_scene_pair_join_keeps_unowned_raw_proof_with_one_c3_tree_query():
         'accepted_paired_physical_faces']
 
 
+def test_scene_pair_join_combines_only_compact_complementary_face_fragments():
+    classifier,value,_=paired_face_fixture()
+    first=footprint(8.,9.8,-.1,.1)
+    second=footprint(8.05,9.75,.8,1.)
+    pieces=[first,second]
+    value['observation_scene']['points']=[
+        point for piece in pieces for point in piece]
+    value['tracks'][0]['source_footprints_raw']=pieces
+    filtered=classifier.filter_snapshot(value)
+    proof=filtered['mapped_physical_infrastructure_nontraffic']
+    paired=proof['accepted_paired_physical_faces']
+    assert filtered['tracks']==[]
+    assert len(paired)==2
+    assert all(row['fragment_aggregate_proof'] for row in paired)
+    assert all(row['fragment_count']==2 for row in paired)
+    assert {tuple(row['source_ids']) for row in paired}=={
+        ('C3_FACE_A','C3_FACE_B')}
+    assert proof['raw_collision_point_count']==16
+    assert proof['raw_collision_points_preserved']
+
+
+def test_scene_pair_join_never_combines_vehicle_length_separated_fragments():
+    classifier,value,_=paired_face_fixture()
+    first=footprint(8.,9.8,-.1,.1)
+    second=footprint(10.7,12.5,.8,1.)
+    pieces=[first,second]
+    value['observation_scene']['points']=[
+        point for piece in pieces for point in piece]
+    value['tracks'][0]['source_footprints_raw']=pieces
+    assert classifier.filter_snapshot(value) is value
+
+
 def test_single_face_corner_and_vehicle_length_raw_cannot_use_paired_face_proof():
     classifier,value,piece=paired_face_fixture()
     value['observation_scene']['points']=list(footprint(8.,9.8,-.1,.2))
@@ -935,7 +967,8 @@ def test_new_missed_unknown_needs_two_current_or_recent_multiview_island_pieces(
     update_missed_island(memory, pieces[:1])
     record = memory.vehicles[('session', 9)]
     assert 'mapped_physical_infrastructure_raw_only' not in record
-    assert record['shape'].area > 5.
+    assert record['unclassified_raw_collision_only'] is True
+    assert record['shape'].area < 2.
 
 
 def test_recent_missed_multiview_island_raw_bridges_one_current_piece():
@@ -958,8 +991,8 @@ def test_recent_missed_multiview_island_raw_bridges_one_current_piece():
     stale_snapshot=dict(snapshot,tracks=[stale])
     stale_memory=SceneMemory(lambda:stale_snapshot)
     update_missed_island(stale_memory,pieces[:1],source=next_source)
-    assert 'mapped_physical_infrastructure_raw_only' not in \
-        stale_memory.vehicles[('session',9)]
+    assert ('session',9) not in stale_memory.vehicles
+    assert not stale_memory.geometry.is_empty
 
     compact_classifier,compact_value,_,compact_pieces=island_fixture()
     compact_snapshot,_=missed_island_snapshot(compact_classifier,
@@ -1103,7 +1136,8 @@ def test_current_closed_island_proof_keeps_compact_interior_missed_raw():
     update_missed_island(memory,[boundary_a])
     record=memory.vehicles[('session',9)]
     assert 'mapped_physical_infrastructure_raw_only' not in record
-    assert record['shape'].area>5.
+    assert record['unclassified_raw_collision_only'] is True
+    assert record['shape'].area<2.
 
     # A vehicle-length interior body cannot use the compact-fragment bridge,
     # even with two current exact boundary returns.
@@ -1117,7 +1151,8 @@ def test_current_closed_island_proof_keeps_compact_interior_missed_raw():
     update_missed_island(memory,[boundary_a,boundary_b])
     record=memory.vehicles[('session',9)]
     assert 'mapped_physical_infrastructure_raw_only' not in record
-    assert record['shape'].area>5.
+    assert record['unclassified_raw_collision_only'] is True
+    assert record['shape'].area<2.
 
 
 def test_current_closed_island_proof_keeps_single_compact_cap_raw_only():
@@ -1150,7 +1185,8 @@ def test_current_closed_island_proof_keeps_single_compact_cap_raw_only():
     update_missed_island(memory,[boundary_a,boundary_b])
     record=memory.vehicles[('session',9)]
     assert 'mapped_physical_infrastructure_raw_only' not in record
-    assert record['shape'].area>5.
+    assert record['unclassified_raw_collision_only'] is True
+    assert record['shape'].area<2.
 
     # A cap return cannot use a cached map alone or one current boundary view.
     classifier,value,_,_=island_fixture()
@@ -1160,7 +1196,8 @@ def test_current_closed_island_proof_keeps_single_compact_cap_raw_only():
     update_missed_island(memory,[boundary_a])
     record=memory.vehicles[('session',9)]
     assert 'mapped_physical_infrastructure_raw_only' not in record
-    assert record['shape'].area>5.
+    assert record['unclassified_raw_collision_only'] is True
+    assert record['shape'].area<2.
 
 
 def test_recent_missed_island_needs_boundary_piece_and_keeps_interior_raw():

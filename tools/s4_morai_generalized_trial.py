@@ -688,6 +688,11 @@ finally:
   summary['phases']=[v for i,v in enumerate([r['values'].get('/planning/avoidance_debug',{}).get('stage') for r in rows]) if i==0 or v!=rows[i-1]['values'].get('/planning/avoidance_debug',{}).get('stage')]
  try:
   if not summary.get('stop_confirmed'):raise RuntimeError('restoration requires confirmed stationary Ego')
+  # Restore the node's runtime mission before any actor-pose retry.  Pose
+  # confirmation can fail by a few centimetres even though Ego is safely
+  # stopped; that must not leak a one-link trial suffix into the next run.
+  if original is not None and mission is not None:
+   n.reset();n.set_parameters_remote(dict(mission,enable_drive=False,cruise_speed_kmh=original['cruise_speed_kmh'],sharp_curve_speed_kmh=original['sharp_curve_speed_kmh'],drive_duration_sec=original['drive_duration_sec']));n.spin(.8);n.reset()
   summary['trial_actors_cleanup']=[]
   for actor in spawned_actors:
    actual=call('actor.Actor','GetActorState',actor);reply=call('actor.Actor','DestroyActor',actor)
@@ -710,8 +715,6 @@ finally:
    if abs(error)>=.02 or position_error>=.05:raise RuntimeError('Ego pose restoration not confirmed')
    summary['restore_ego']=restoration
   n.spin(3.)
-  if original is not None and mission is not None:
-   n.reset();n.set_parameters_remote(dict(mission,enable_drive=False,cruise_speed_kmh=original['cruise_speed_kmh'],sharp_curve_speed_kmh=original['sharp_curve_speed_kmh'],drive_duration_sec=original['drive_duration_sec']));n.spin(.8);n.reset()
   summary['final_stop_confirmed']=n.stop()
   if a.verify_actual_actuator:
    summary['final_actual_actuator']=call(

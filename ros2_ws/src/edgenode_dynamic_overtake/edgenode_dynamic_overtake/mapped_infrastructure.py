@@ -87,6 +87,7 @@ class MappedPhysicalInfrastructureFilter:
         self._track_line_support_prepared = ()
         self._line_numeric = ()
         self._island_signature = None
+        self._island_raw_records_ref = None
         self._island_records = ()
         self._island_support = ()
         self._island_support_bounds = ()
@@ -169,6 +170,7 @@ class MappedPhysicalInfrastructureFilter:
                     lengths*lengths,cumulative))
             self._line_numeric=tuple(numeric)
             self._island_signature = None
+            self._island_raw_records_ref = None
             self._closed_island_source_sets=()
             self._closed_island_source_ids=frozenset()
         return self._records
@@ -181,8 +183,9 @@ class MappedPhysicalInfrastructureFilter:
         road = getattr(self.network, 'road_corridor', None)
         raw_records = getattr(road, '_surveyed_negative_islands', ())
         records = tuple(raw_records)
-        signature = (id(road), id(raw_records), len(records), self._signature)
-        if signature == self._island_signature:
+        signature = (id(road), len(records), self._signature)
+        if (raw_records is self._island_raw_records_ref and
+                signature == self._island_signature):
             return self._island_records
         # Fail closed on a malformed replacement instead of retaining source
         # membership cached from the previous immutable artifact.
@@ -204,6 +207,7 @@ class MappedPhysicalInfrastructureFilter:
                 return ()
             result.append((source_ids, shape))
         self._island_signature = signature
+        self._island_raw_records_ref = raw_records
         self._island_records = tuple(result)
         self._island_support = tuple(
             shape.buffer(self.island_support_padding_m + 1e-9)
@@ -273,7 +277,7 @@ class MappedPhysicalInfrastructureFilter:
         return None if length<=1e-9 else (dx/length,dy/length)
 
     def _paired_physical_faces(self, shape, line_indices=None,
-            line_residuals=None):
+            line_residuals=None, line_exact=None):
         """Bind one compact return to two separated pinned C3 faces.
 
         A short curb/guardrail return need not form the four-body continuous
@@ -309,6 +313,7 @@ class MappedPhysicalInfrastructureFilter:
             indices=line_indices
         supplied_residuals=(dict(line_residuals)
             if line_residuals is not None else {})
+        supplied_exact=(dict(line_exact) if line_exact is not None else {})
         nearby=[]
         for index in indices:
             if not 0<=index<len(records):continue
@@ -317,6 +322,7 @@ class MappedPhysicalInfrastructureFilter:
                 if index in supplied_residuals else line.distance(shape))
             if residual<=self.band_m+1e-9:nearby.append(
                 (index,identifier,line,float(residual),
+                 supplied_exact[index] if index in supplied_exact else
                  line.intersects(shape)))
         anchor_band=.5*self.band_m
         self._pinned_islands()
@@ -362,7 +368,7 @@ class MappedPhysicalInfrastructureFilter:
                     for source_ids in closed_island_sources)
                 narrow_anchor=minimum_residual<=anchor_band+1e-9
                 closed_island_band=(same_closed_island and
-                    maximum_residual<=self.band_m+1e-9)
+                    maximum_residual<self.band_m)
                 if ((narrow_anchor or closed_island_band) and
                         distance>separation+1e-9 and dot>=alignment):
                     used_anchor=(self.band_m
@@ -441,7 +447,8 @@ class MappedPhysicalInfrastructureFilter:
                 shape=shapes[position]
                 if not broad.intersects(shape):continue
                 residual=line.distance(shape)
-                if residual<=anchor_margin:
+                if (residual<self.band_m if full_anchor else
+                        residual<=anchor_margin):
                     joined[position][index]=float(residual)
         anchor_contact=np.fromiter((bool(indices) for indices in joined),
             dtype=bool,count=len(joined))
@@ -465,7 +472,7 @@ class MappedPhysicalInfrastructureFilter:
                     if not self._paired_full_support_prepared[index].intersects(
                             shape):continue
                     residual=line.distance(shape)
-                    if residual<=margin:
+                    if residual<self.band_m:
                         joined[position][index]=float(residual)
         result={}
         for shape,indices in zip(shapes,joined):
@@ -474,6 +481,74 @@ class MappedPhysicalInfrastructureFilter:
             paired=self._paired_physical_faces(shape,ordered,
                 tuple((index,indices[index]) for index in ordered))
             if paired is not None:result[id(shape)]=paired
+        # A 3 m world tile or the instantaneous LiDAR view can split the two
+        # observed faces of one short curb/guardrail return into separate raw
+        # polygons.  Requiring either fragment to reach both C3 faces makes
+        # the classification flicker even though the combined current frame
+        # contains the same map evidence.  Join only complementary narrow-
+        # anchor fragments whose *combined* footprint remains shorter than
+        # half a vehicle.  The aggregate is used for proof only: every raw
+        # polygon remains an independent collision solid.
+        anchor_positions=np.flatnonzero(anchor_contact)
+        compact=self.compact_face_limit_m+1e-9
+        for position_value in anchor_positions:
+            position=int(position_value);shape=shapes[position]
+            if id(shape) in result:continue
+            own_ids={records[index][0] for index in joined[position]}
+            if not own_ids:continue
+            a,b,c,d=current_bounds[position]
+            candidates=anchor_positions[
+                (anchor_positions>position)&
+                (current_bounds[anchor_positions,2]>=a-compact)&
+                (current_bounds[anchor_positions,0]<=c+compact)&
+                (current_bounds[anchor_positions,3]>=b-compact)&
+                (current_bounds[anchor_positions,1]<=d+compact)]
+            for other_value in candidates:
+                other=int(other_value)
+                other_ids={records[index][0] for index in joined[other]}
+                # Each fragment must contribute a different mapped face.
+                # This prevents a chain of same-face tiles from manufacturing
+                # a paired-face result.
+                if not (own_ids-other_ids and other_ids-own_ids):continue
+                own_unique=tuple(index for index in joined[position]
+                    if records[index][0] not in other_ids)
+                other_unique=tuple(index for index in joined[other]
+                    if records[index][0] not in own_ids)
+                if (not any(self._line_support_prepared[index].covers(shape)
+                            for index in own_unique) or
+                        not any(self._line_support_prepared[index].covers(
+                            shapes[other]) for index in other_unique)):
+                    continue
+                bounds=current_bounds[[position,other]]
+                if (float(np.max(bounds[:,2])-np.min(bounds[:,0]))>compact or
+                        float(np.max(bounds[:,3])-np.min(bounds[:,1]))>compact):
+                    continue
+                combined=unary_union((shape,shapes[other])).convex_hull
+                if (combined.is_empty or combined.geom_type!='Polygon'):
+                    continue
+                indices=tuple(sorted(set(joined[position])|
+                    set(joined[other])))
+                residuals=tuple((index,min(
+                    joined[position].get(index,math.inf),
+                    joined[other].get(index,math.inf))) for index in indices)
+                exact=tuple((index,
+                    (index in joined[position] and
+                     records[index][1].intersects(shape)) or
+                    (index in joined[other] and
+                     records[index][1].intersects(shapes[other])))
+                    for index in indices)
+                paired=self._paired_physical_faces(combined,indices,
+                    residuals,exact)
+                # Fragment aggregation is intentionally stricter than a
+                # single coherent return: at least one observed fragment must
+                # actually cross its pinned face.  Two merely nearby pieces
+                # at an island cap or an adjacent obstacle cannot cross-bind.
+                if paired is None or paired['exact_face_count']<1:continue
+                paired=dict(paired,fragment_aggregate_proof=True,
+                    fragment_count=2)
+                result[id(shape)]=paired
+                result.setdefault(id(shapes[other]),paired)
+                break
         return result
 
     @staticmethod
