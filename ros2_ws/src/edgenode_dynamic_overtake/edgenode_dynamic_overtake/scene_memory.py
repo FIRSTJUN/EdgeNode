@@ -22,6 +22,29 @@ from .mapped_infrastructure import BASIS as MAPPED_INFRASTRUCTURE_BASIS
 DERIVED_TRACK_FRESHNESS_NS = 600_000_000
 
 
+class LazyCollisionMetadata(dict):
+    """Resolve optional map provenance only for queried current raw solids."""
+    def __init__(self,values,raw_pieces,resolver):
+        super().__init__(values);self._raw_pieces=raw_pieces
+        self._resolver=resolver;self._resolved=set()
+    def get(self,key,default=None):
+        value=super().get(key,default)
+        if (key in self._resolved or not isinstance(value,dict) or
+                value.get('solid_source')!='CURRENT_RAW' or
+                key not in self._raw_pieces or self._resolver is None):
+            return value
+        self._resolved.add(key)
+        try:proof=self._resolver(self._raw_pieces[key])
+        except Exception:proof=None
+        if not isinstance(proof,dict):return value
+        value=dict(value,solid_source='MAPPED_CURRENT_RAW',
+            paired_physical_face_proof=True,
+            single_physical_face_margin_only=True,
+            physical_face_margin_proof=proof)
+        self[key]=value
+        return value
+
+
 def _fresh_derived_track(track, source_ns):
     observed_ns=track.get('observed_ns') if isinstance(track,dict) else None
     if (type(source_ns) is not int or type(observed_ns) is not int or
@@ -84,6 +107,10 @@ class DrivableStaticHistoryFilter:
             shape=Polygon(inflate(piece,padding))
             if self._prepared.intersects(shape):selected.append(piece)
         return selected
+
+    def select_prepared(self,rows):
+        """Select ``(piece, key, padded_shape)`` rows without reinflation."""
+        return [row for row in rows if self._prepared.intersects(row[2])]
 
 
 def _moving_owner(track):
@@ -1012,7 +1039,8 @@ def _mapped_unknown_raw_shape(record, runs, islands, padding,
 
 
 def _mapped_unconditioned_moving_raw_shape(record, islands, padding,
-                                            current_raw=()):
+                                            current_raw=(),
+                                            paired_raw_proof=None):
     """Reduce only a never-road-conditioned moving hypothesis to C3 raw.
 
     A changing pair of roadside LiDAR faces can accumulate statistically
@@ -1022,11 +1050,10 @@ def _mapped_unconditioned_moving_raw_shape(record, islands, padding,
     return belongs to one immutable, non-driving C3 island.
 
     This is deliberately narrower than changing the tracker classification:
-    a current, independently decoded closed-island proof is required, the
-    track must never have received road-motion conditioning, and the exact
-    last raw surfaces remain collision solids.  Line-only evidence is not
-    accepted here, so a real moving body merely aligned with a roadside line
-    cannot use this reduction.
+    the track must never have received road-motion conditioning, and the
+    exact last raw surfaces remain collision solids.  Either an independently
+    decoded closed-island proof or a same-source proof spanning two separated
+    physical C3 faces is required.  One roadside line is never sufficient.
     """
     if (not isinstance(record, dict) or record.get('motion') != 'MOVING' or
             record.get('ever_road_motion_conditioned') is not False):
@@ -1043,6 +1070,26 @@ def _mapped_unconditioned_moving_raw_shape(record, islands, padding,
             last.get('road_motion_conditioned') is not False or
             not isinstance(frames, int) or frames < 5):
         return None
+    if paired_raw_proof is not None:
+        source_ids=paired_raw_proof.get('source_ids') if isinstance(
+            paired_raw_proof,dict) else None
+        count=paired_raw_proof.get('raw_piece_count') if isinstance(
+            paired_raw_proof,dict) else None
+        if (paired_raw_proof.get('evidence_mode')!=
+                'PINNED_C3_PAIRED_UNCONDITIONED_MOVING_RAW' or
+                not isinstance(source_ids,(list,tuple)) or
+                len(source_ids)!=2 or source_ids[0]==source_ids[1] or
+                any(not isinstance(value,str) or not value
+                    for value in source_ids) or
+                not isinstance(count,int) or count<2 or
+                paired_raw_proof.get('track_id')!=last.get('id') or
+                paired_raw_proof.get('source_ns')!=last.get('observed_ns') or
+                paired_raw_proof.get('raw_collision_preserved') is not True or
+                paired_raw_proof.get('c3_physical_hard_gate_preserved') is
+                    not True or
+                paired_raw_proof.get('road_motion_conditioned') is not False):
+            return None
+        return _exact_track_raw_shape(last,padding)
     # Reuse the closed-island geometry proof without weakening its existing
     # UNKNOWN-only public contract.  Classification fields are normalized in
     # a private copy solely for that predicate; the stored tracker evidence
@@ -1462,7 +1509,12 @@ class SceneMemory:
     def update(self,observed,index,ego,rear,padding,*,pose,stamp,now):
         timing={};started=time.perf_counter();mark=started
         value=self.provider();scene=value.get('observation_scene',{});source=scene.get('source_ns')
+        provider_owner=getattr(self.provider,'__self__',None)
+        moving_raw_resolver=getattr(provider_owner,
+            '_unconditioned_moving_paired_raw_proof',None)
         timing['provider']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        def key(piece):
+            return tuple(sorted((float(p[0]),float(p[1])) for p in piece))
         # Planning can validate one admitted sensor transaction more than once
         # before the next source arrives.  Its current raw collision polygons,
         # static history and non-missed vehicle shapes are immutable for that
@@ -1491,10 +1543,22 @@ class SceneMemory:
                 same_source_collision_reused=True,
                 pose_retirement_deferred_conservatively=True)
             return self.geometry
+        # The same padded current polygon used to be rebuilt independently by
+        # the drivable-history filter, DStaticObservationMemory, and the final
+        # collision index.  Construct it once per admitted source and pass the
+        # immutable GEOS object through all three consumers.  This is only an
+        # allocation/cache change: every original current raw solid remains in
+        # the final geometry and every exact predicate uses the same padding.
+        observed_rows=[]
+        observed_shapes_by_key={}
+        for piece in observed:
+            piece_key=key(piece)
+            shape=Polygon(inflate(piece,padding))
+            observed_rows.append((piece,piece_key,shape))
+            observed_shapes_by_key.setdefault(piece_key,shape)
+        timing['current_geometry']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         infrastructure=value.get('mapped_physical_infrastructure_nontraffic',{})
         scene_points=scene.get('points',[]) if isinstance(scene,dict) else []
-        def key(piece):
-            return tuple(sorted((float(p[0]),float(p[1])) for p in piece))
         scene_rows=[]
         if isinstance(scene_points,list) and len(scene_points)%8==0:
             for offset in range(0,len(scene_points),8):
@@ -1578,7 +1642,9 @@ class SceneMemory:
             paired_shapes=[]
             for piece,piece_key in scene_rows:
                 if piece_key not in strong_paired_physical_face_keys:continue
-                try:shape=Polygon(inflate(piece,padding))
+                shape=observed_shapes_by_key.get(piece_key)
+                try:
+                    if shape is None:shape=Polygon(inflate(piece,padding))
                 except (TypeError,ValueError,IndexError):continue
                 if not shape.is_empty and shape.is_valid and shape.area>0.:
                     paired_shapes.append(shape)
@@ -1609,31 +1675,40 @@ class SceneMemory:
         static_covered_keys=set()
         if source is not None and source==value.get('source_stamp_ns'):
             owned={key(piece) for t in value.get('tracks',[]) if t['observed_ns']==source for piece in t.get('source_footprints_raw',[])}
-            unowned=[]
+            unowned_rows=[]
             for piece,piece_key in scene_rows:
                 if (len(piece)==8 and piece_key not in owned and
                         piece_key not in mapped_keys and
                         piece_key not in paired_physical_face_keys):
-                    unowned.append(piece)
-            unfiltered_count=len(unowned)
+                    shape=observed_shapes_by_key.get(piece_key)
+                    if shape is None:
+                        shape=Polygon(inflate(piece,padding))
+                        observed_shapes_by_key[piece_key]=shape
+                    unowned_rows.append((piece,piece_key,shape))
+            unfiltered_count=len(unowned_rows)
             if self.static_history_filter is not None:
-                unowned=self.static_history_filter.select(unowned,padding)
+                unowned_rows=self.static_history_filter.select_prepared(
+                    unowned_rows)
             self._static_history_filter_debug=dict(
                 basis=(self.static_history_filter.BASIS
                     if self.static_history_filter is not None else
                     'UNFILTERED_FAIL_CLOSED'),
                 current_unowned_raw=unfiltered_count,
-                admitted_to_static_history=len(unowned),
+                admitted_to_static_history=len(unowned_rows),
                 current_raw_collision_preserved=True,
                 tracked_vehicle_history_unchanged=True)
             timing['static_partition']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
-            self.static.update(unowned,index,ego,rear,padding,pose=pose,stamp=source,now=now)
+            static_input=([row[2] for row in unowned_rows]
+                if getattr(self.static,'accepts_prepared_shapes',False) else
+                [row[0] for row in unowned_rows])
+            self.static.update(static_input,index,ego,rear,padding,
+                pose=pose,stamp=source,now=now)
             # ``NormalObservationMemory.update`` either unions every current
             # unowned solid into a matched track or appends that same solid as
             # a new track.  This is an exact same-transaction covers proof;
             # retain it by source key so the final collision index need not
             # rediscover the relationship with one STRtree query per solid.
-            static_covered_keys={key(piece) for piece in unowned}
+            static_covered_keys={row[1] for row in unowned_rows}
         timing['static_update']=(time.perf_counter()-mark)*1000.
         timing['static_memory']=(time.perf_counter()-static_started)*1000.;mark=time.perf_counter()
         static_timing=getattr(self.static,'timing_ms',None)
@@ -1856,11 +1931,23 @@ class SceneMemory:
                 ever_road_motion_conditioned=ever_road_motion_conditioned,
                 unclassified_raw_collision_only=raw_collision_only)
             if not track.get('missed'):
+                paired_moving_proof=None
+                if (moving_raw_resolver is not None and
+                        not ever_road_motion_conditioned):
+                    try:
+                        paired_moving_proof=moving_raw_resolver(
+                            track,source,scene_keys)
+                    except Exception:
+                        paired_moving_proof=None
                 mapped_shape=_mapped_unconditioned_moving_raw_shape(
-                    updated,static_islands,padding,mapped_current)
+                    updated,static_islands,padding,mapped_current,
+                    paired_moving_proof)
                 if mapped_shape is not None:
                     shape=mapped_shape;updated['shape']=shape
                     fresh_mapped_unconditioned_proof=True
+                    if paired_moving_proof is not None:
+                        updated['mapped_paired_moving_raw_proof']=\
+                            paired_moving_proof
             if fresh_mapped_proof or fresh_mapped_unconditioned_proof:
                 updated['mapped_physical_infrastructure_raw_only']=True
                 updated['mapped_physical_infrastructure_anchor_shape']=shape
@@ -1880,17 +1967,20 @@ class SceneMemory:
             corners=((x0,y0),(x0,y1),(x1,y0),(x1,y1))
             if all(math.cos(pose[2])*(x-pose[0])+math.sin(pose[2])*(y-pose[1])<-rear-.5 for x,y in corners) and all(index.project(p)<ego-rear-.5 for p in corners):del self.vehicles[name]
         current_collision=list(observed)
-        current_rows=[(piece,key(piece)) for piece in current_collision]
-        current_keys={piece_key for _,piece_key in current_rows}
+        collision_rows=list(observed_rows)
+        current_keys={piece_key for _,piece_key,_ in collision_rows}
         for piece in mapped_current:
             if key(piece) not in current_keys:
                 piece_key=key(piece);current_collision.append(piece)
-                current_rows.append((piece,piece_key));current_keys.add(piece_key)
+                shape=observed_shapes_by_key.get(piece_key)
+                if shape is None:shape=Polygon(inflate(piece,padding))
+                collision_rows.append((piece,piece_key,shape))
+                current_keys.add(piece_key)
         static_shapes=[t['shape'] for t in self.static.tracks]
         vehicle_rows=list(self.vehicles.items())
         vehicle_shapes=[record['shape'] for _,record in vehicle_rows]
-        current_shapes=[(Polygon(inflate(piece,padding)),piece_key)
-                        for piece,piece_key in current_rows]
+        current_shapes=[(shape,piece_key)
+                        for _,piece_key,shape in collision_rows]
         # A retained GEOS geometry is immutable.  Its exact normalized
         # collision parts therefore remain byte-for-byte valid until a
         # matching observation replaces that shape with a new union object.
@@ -1965,6 +2055,10 @@ class SceneMemory:
         vehicle_tree=STRtree(vehicle_shapes) if vehicle_shapes else None
         indexed_current=[]
         indexed_current_metadata=[]
+        current_piece_by_key={piece_key:tuple(tuple(float(value)
+            for value in point[:2]) for point in piece)
+            for piece,piece_key,_ in collision_rows}
+        indexed_current_raw_pieces={}
         for part,piece_key in current_parts:
             covered=piece_key in static_covered_keys
             if not covered:covered=bool(static_tree is not None and any(
@@ -1980,6 +2074,8 @@ class SceneMemory:
                         if piece_key in mapped_keys else 'CURRENT_RAW'),
                     paired_physical_face_proof=(
                         piece_key in paired_physical_face_keys)))
+                indexed_current_raw_pieces[id(part)]=current_piece_by_key[
+                    piece_key]
         # Preserve the original exact parts in the query index.  Live opt40
         # measurement showed that rebuilding their exact unary union every
         # frame costs more than it saves even after 350 solids.  STRtree over
@@ -2000,9 +2096,13 @@ class SceneMemory:
         # Diagnostics only: preserve the exact STRtree order/geometry while
         # allowing a fail-closed stop to name the solid class that triggered
         # it.  No metadata participates in any collision predicate.
-        self.collision_metadata_by_identity={
+        metadata_values={
             id(shape):metadata for shape,metadata in
             zip(indexed_shapes,indexed_metadata)}
+        resolver=getattr(provider_owner,
+            '_single_physical_face_margin_proof',None)
+        self.collision_metadata_by_identity=LazyCollisionMetadata(
+            metadata_values,indexed_current_raw_pieces,resolver)
         timing['retirement_and_index']=(time.perf_counter()-mark)*1000.
         timing['static_index_union']=static_index_union
         timing['static_index_input_solids']=len(static_parts)

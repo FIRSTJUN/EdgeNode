@@ -552,6 +552,149 @@ class MappedPhysicalInfrastructureFilter:
                 break
         return result
 
+    def single_physical_face_margin_proof(self,piece,
+            observation_padding_m=0.):
+        """Prove one compact collision candidate is one pinned C3 face.
+
+        This is deliberately not part of the frame-wide classifier.  NORMAL
+        invokes it lazily only for a raw solid already returned by its exact
+        collision STRtree.  The raw solid and the C3 whole-body gate remain;
+        the proof only avoids applying the generic obstacle reserve on top of
+        the physical-boundary reserve for the same surveyed face.
+        """
+        if (not isinstance(observation_padding_m,(int,float)) or
+                isinstance(observation_padding_m,bool) or
+                not math.isfinite(observation_padding_m) or
+                not 0.<=observation_padding_m<=.25):
+            return None
+        measurement_tolerance=float(observation_padding_m)
+        shape=_shape(piece)
+        records=self._pinned_records()
+        if shape is None or not records:return None
+        # NORMAL's direct obstacle groups can contain a current main-LiDAR
+        # footprint that is absent from the tracker's paired observation
+        # scene.  Reuse the existing stronger two-face proof lazily for that
+        # exact collision solid before considering the single-face fallback.
+        # This preserves the same separation, parallelism, compactness and
+        # registration-band gates used by the full scene classifier.
+        paired=self._paired_physical_faces(shape)
+        if paired is not None:
+            return dict(paired,source_ids=list(paired['source_ids']),
+                paired_evidence_mode=paired['evidence_mode'],
+                observation_registration_tolerance_m=
+                    float(observation_padding_m),
+                raw_margin_only=True,lazy_conflict_only=True,
+                evidence_mode='PINNED_C3_PAIRED_PHYSICAL_LAZY_RAW')
+        rectangle=shape.minimum_rotated_rectangle
+        if rectangle.geom_type!='Polygon':return None
+        coordinates=list(rectangle.exterior.coords)[:4]
+        vectors=[(second[0]-first[0],second[1]-first[1])
+            for first,second in zip(
+                coordinates,coordinates[1:]+coordinates[:1])]
+        edges=[math.hypot(dx,dy) for dx,dy in vectors]
+        if (len(edges)!=4 or max(edges,default=math.inf)>
+                self.compact_face_limit_m+1e-9):return None
+        major=max(range(4),key=edges.__getitem__)
+        if edges[major]<=1e-9:return None
+        direction=(vectors[major][0]/edges[major],
+            vectors[major][1]/edges[major])
+        alignment_limit=math.cos(math.radians(20.))
+        width_limit=.5*self.body_width_m
+        centroid=shape.centroid;vertices=tuple(shape.exterior.coords)[:-1]
+        candidates=[]
+        x0,y0,x1,y1=shape.bounds
+        query=box(x0-measurement_tolerance,y0-measurement_tolerance,
+            x1+measurement_tolerance,y1+measurement_tolerance)
+        for candidate in self._tree.query(query):
+            if hasattr(candidate,'geom_type'):
+                index=self._by_geometry.get(id(candidate))
+                if index is None:continue
+            else:index=int(candidate)
+            identifier,line=records[index]
+            residual=line.distance(shape)
+            if residual>measurement_tolerance+1e-9:continue
+            tangent=self._local_line_tangent(line,line.project(centroid))
+            if tangent is None:continue
+            alignment=abs(direction[0]*tangent[0]+
+                direction[1]*tangent[1])
+            if alignment<alignment_limit:continue
+            maximum=max(Point(point).distance(line) for point in vertices)
+            # The source footprint is deliberately uninflated.  Permit only
+            # the same bounded sensor/map registration allowance that NORMAL
+            # will add to the collision solid.  The exact raw solid, tracking
+            # reserve and whole-body C3 gate remain unchanged.
+            if maximum>width_limit+measurement_tolerance+1e-9:continue
+            candidates.append((maximum,residual,-alignment,identifier,
+                alignment,line.intersects(shape)))
+        if not candidates:return None
+        maximum,residual,negative_alignment,identifier,alignment,exact=min(
+            candidates)
+        return dict(source_ids=[identifier],
+            physical_face_maximum_residual_m=float(maximum),
+            physical_face_width_limit_m=float(width_limit),
+            observation_registration_tolerance_m=measurement_tolerance,
+            physical_face_nearest_residual_m=float(residual),
+            exact_face_intersection=bool(exact),
+            physical_face_alignment_cos=float(alignment),
+            physical_face_alignment_minimum_cos=float(alignment_limit),
+            compact_face_limit_m=float(self.compact_face_limit_m),
+            raw_margin_only=True,
+            evidence_mode='PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_LAZY_RAW')
+
+    def unconditioned_moving_paired_raw_proof(self,track,source,
+            current_piece_keys):
+        """Prove a false moving prior is only two pinned C3 faces.
+
+        Tracking remains authoritative for every road-conditioned actor.  A
+        mature but never road-conditioned hypothesis may instead be generated
+        by view-to-view motion of a fixed guardrail/curb return.  Reduce only
+        that projection, and only when two or more exact same-source raw
+        pieces jointly reach two separated, locally parallel C3 faces.  The
+        current raw solids and whole-body C3 collision gate are retained.
+        """
+        if (not isinstance(track,dict) or
+                track.get('motion')!='MOVING' or
+                track.get('velocity_valid') is not True or
+                track.get('usable') is not True or
+                track.get('missed') is not False or
+                track.get('road_motion_conditioned') is not False or
+                track.get('observed_ns')!=source or
+                track.get('state_source_ns')!=source or
+                not isinstance(track.get('frames'),int) or
+                track['frames']<5 or not isinstance(current_piece_keys,set)):
+            return None
+        pieces=track.get('source_footprints_raw')
+        if not isinstance(pieces,(list,tuple)) or len(pieces)<2:return None
+        shapes=[]
+        for piece in pieces:
+            if _piece_key(piece) not in current_piece_keys:return None
+            shape=_shape(piece)
+            if shape is None:return None
+            shapes.append(shape)
+        combined=unary_union(shapes).convex_hull
+        if combined.is_empty or combined.geom_type!='Polygon':return None
+        paired=self._paired_physical_faces(combined)
+        if paired is None:return None
+        records=self._pinned_records()
+        source_ids=set(paired['source_ids'])
+        lines=[line for identifier,line in records
+            if identifier in source_ids]
+        if len(lines)!=2:return None
+        # Do not let a detached piece borrow the convex hull's map contact.
+        # Each measured component must itself reach one of the same two
+        # immutable registration bands.  Do not require every footprint
+        # vertex to lie in one band: an eight-point convex return spanning the
+        # two faces legitimately contains midpoint vertices in their gap.
+        if any(min(line.distance(shape) for line in lines)>
+                self.band_m+1e-9 for shape in shapes):
+            return None
+        return dict(paired,source_ids=tuple(sorted(source_ids)),
+            source_ns=source,track_id=track.get('id'),
+            raw_piece_count=len(pieces),raw_collision_preserved=True,
+            c3_physical_hard_gate_preserved=True,
+            road_motion_conditioned=False,
+            evidence_mode='PINNED_C3_PAIRED_UNCONDITIONED_MOVING_RAW')
+
     @staticmethod
     def _interval(line, shape):
         values = [line.project(Point(point))

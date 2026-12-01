@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import time
 
 import numpy as np
 import pytest
@@ -10,7 +11,8 @@ from edgenode_dynamic_overtake.mapped_infrastructure import (
 from edgenode_dynamic_overtake.geometry_ops import inflate
 from edgenode_dynamic_overtake.planner import DynamicPlanner
 from edgenode_dynamic_overtake.scene_memory import (
-    SceneMemory, historical_unknowns_resolved_by_current_islands)
+    LazyCollisionMetadata, SceneMemory,
+    historical_unknowns_resolved_by_current_islands)
 from edgenode_planning.hdmap_boundaries import HDMapBoundaries
 from edgenode_planning.lane_geometry import PolylineIndex
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
@@ -305,18 +307,116 @@ def test_scene_pair_join_never_combines_vehicle_length_separated_fragments():
     assert filtered is value
 
 
+def test_single_face_margin_proof_is_lazy_and_keeps_frame_classifier_generic():
+    classifier,value,_=paired_face_fixture()
+    one_face=footprint(8.,9.8,-.1,.2)
+    value['observation_scene']['points']=list(one_face)
+    value['tracks'][0]['source_footprints_raw']=[one_face]
+    assert classifier.filter_snapshot(value) is value
+    proof=classifier.single_physical_face_margin_proof(one_face)
+    assert proof['evidence_mode']==\
+        'PINNED_C3_SINGLE_PHYSICAL_FACE_MARGIN_LAZY_RAW'
+    assert proof['raw_margin_only'] is True
+
+
+def test_single_face_lazy_proof_uses_bounded_registration_tolerance_and_tags_raw():
+    classifier,_,_=paired_face_fixture()
+    # Parallel short raw face is separated from the exact pinned line by the
+    # configured observation padding.  It remains a collision solid; only its
+    # duplicated generic obstacle margin can be reduced to tracking margin.
+    piece=footprint(8.,9.8,.04,.14)
+    assert classifier.single_physical_face_margin_proof(piece) is None
+    proof=classifier.single_physical_face_margin_proof(piece,.1)
+    assert proof['observation_registration_tolerance_m']==pytest.approx(.1)
+    assert proof['physical_face_nearest_residual_m']==pytest.approx(.04)
+    assert proof['exact_face_intersection'] is False
+    metadata=LazyCollisionMetadata(
+        {7:dict(solid_source='CURRENT_RAW',
+            paired_physical_face_proof=False)},
+        {7:piece},lambda raw:classifier.single_physical_face_margin_proof(
+            raw,.1))
+    resolved=metadata.get(7)
+    assert resolved['solid_source']=='MAPPED_CURRENT_RAW'
+    assert resolved['paired_physical_face_proof'] is True
+    assert resolved['single_physical_face_margin_only'] is True
+
+
+def test_lazy_direct_raw_reuses_stronger_paired_face_proof():
+    classifier,_,piece=paired_face_fixture()
+    proof=classifier.single_physical_face_margin_proof(piece,.1)
+    assert proof['evidence_mode']=='PINNED_C3_PAIRED_PHYSICAL_LAZY_RAW'
+    assert proof['paired_evidence_mode']==\
+        'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW'
+    assert proof['source_ids']==['C3_FACE_A','C3_FACE_B']
+    assert proof['raw_margin_only'] is True
+    assert proof['lazy_conflict_only'] is True
+
+
+def test_single_face_registration_tolerance_never_reaches_lane_interior():
+    classifier,_,_=paired_face_fixture()
+    assert classifier.single_physical_face_margin_proof(
+        footprint(8.,9.8,.11,.21),.1) is None
+
+
+def test_unconditioned_moving_pair_reduces_projection_to_current_raw_only():
+    classifier,value,piece=paired_face_fixture()
+    second=footprint(8.1,9.7,.02,.88)
+    source=value['source_stamp_ns']
+    pieces=[piece,second]
+    moving=dict(value['tracks'][0],motion='MOVING',velocity_valid=True,
+        usable=True,missed=False,road_motion_conditioned=False,frames=8,
+        observed_ns=source,state_source_ns=source,
+        source_footprints_raw=pieces,heading_rad=0.,
+        center_xy=(8.9,.45),velocity_xy_mps=(-8.,-5.),
+        covariance=[[9.,0.,0.,0.],[0.,9.,0.,0.],
+                    [0.,0.,9.,0.],[0.,0.,0.,9.]],
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12)
+    value=dict(value,tracks=[moving],observation_scene=dict(
+        source_ns=source,points=[point for raw in pieces for point in raw]))
+    current={'value':value}
+    planner=bare_planner(value,classifier,None)
+    planner._raw_traffic_provider=lambda:current['value']
+    memory=SceneMemory(planner._mapped_traffic_value)
+    memory.update(pieces,PolylineIndex([(0.,0.),(30.,0.)]),0.,1.12,.1,
+        pose=(0.,-5.,0.),stamp=source,now=1.)
+    record=memory.vehicles[('session',12)]
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['mapped_paired_moving_raw_proof']['raw_piece_count']==2
+    assert record['shape'].bounds[2]-record['shape'].bounds[0]<2.1
+    assert record['shape'].bounds[3]-record['shape'].bounds[1]<1.31
+    metadata=tuple(memory.collision_metadata_by_identity.values())
+    assert any(row.get('solid_source')=='MAPPED_VEHICLE_RAW'
+        for row in metadata)
+
+
+def test_unconditioned_moving_pair_never_reduces_road_conditioned_actor():
+    classifier,value,piece=paired_face_fixture()
+    source=value['source_stamp_ns']
+    pieces=[piece,footprint(8.1,9.7,.02,.88)]
+    moving=dict(value['tracks'][0],motion='MOVING',velocity_valid=True,
+        usable=True,missed=False,road_motion_conditioned=True,frames=8,
+        observed_ns=source,state_source_ns=source,
+        source_footprints_raw=pieces)
+    keys={tuple(sorted((float(p[0]),float(p[1])) for p in raw))
+        for raw in pieces}
+    assert classifier.unconditioned_moving_paired_raw_proof(
+        moving,source,keys) is None
+
+
 def test_single_face_transverse_corner_and_vehicle_length_stay_generic():
     classifier,value,_=paired_face_fixture()
     corner=footprint(8.,8.2,-.1,.2)
     value['observation_scene']['points']=list(corner)
     value['tracks'][0]['source_footprints_raw']=[corner]
     assert classifier.filter_snapshot(value) is value
+    assert classifier.single_physical_face_margin_proof(corner) is None
 
     classifier,value,_=paired_face_fixture()
     long_piece=footprint(8.,11.,-.1,1.)
     value['observation_scene']['points']=list(long_piece)
     value['tracks'][0]['source_footprints_raw']=[long_piece]
     assert classifier.filter_snapshot(value) is value
+    assert classifier.single_physical_face_margin_proof(long_piece) is None
 
 
 def test_long_pinned_c3_run_partitions_only_unknown_track_and_keeps_all_raw():
@@ -451,10 +551,40 @@ def bare_planner(value, classifier, record):
     planner._raw_traffic_provider=lambda:value
     planner._mapped_traffic_cache=None
     planner._mapped_physical_filter=classifier
-    planner.normal_guard=SimpleNamespace(
-        occupancy=SimpleNamespace(vehicles={('session',9):record}))
+    planner.normal_guard=SimpleNamespace(occupancy=SimpleNamespace(
+        vehicles=({} if record is None else {('session',9):record})))
     planner.config=SimpleNamespace(observation_padding_m=.1)
     return planner
+
+
+def test_traffic_free_sources_use_raw_safety_between_full_map_refreshes():
+    classifier,value,_,_=island_fixture()
+    source=time.time_ns()
+    value=dict(value,tracks=[],source_stamp_ns=source,
+        observation_scene=dict(value['observation_scene'],source_ns=source))
+    calls=[];original=classifier.filter_snapshot
+    def counted(snapshot,*,require_historical_runs=False):
+        calls.append(snapshot['source_stamp_ns'])
+        return original(snapshot,
+            require_historical_runs=require_historical_runs)
+    classifier.filter_snapshot=counted
+    current=[value]
+    planner=bare_planner(value,classifier,None)
+    planner._raw_traffic_provider=lambda:current[0]
+
+    planner._mapped_traffic_value()
+    current[0]=dict(value,source_stamp_ns=source+100_000_000,
+        observation_scene=dict(value['observation_scene'],
+            source_ns=source+100_000_000))
+    fast=planner._mapped_traffic_value()
+    assert fast is current[0]
+    assert calls==[source]
+    assert planner._last_mapped_filter_timing_ms['early']==\
+        'NO_TRAFFIC_RAW_SAFETY_FAST_PATH'
+    assert planner._retry_mapped_normal_conflict()
+    planner._mapped_traffic_value()
+    assert calls==[source,source+100_000_000]
+    assert planner._mapped_fast_path_key is None
 
 
 def test_historical_island_proof_skips_only_the_redundant_line_scan():

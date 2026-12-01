@@ -813,6 +813,8 @@ class DynamicPlanner(Static20Planner):
         self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
         self._raw_traffic_provider=traffic_provider
         self._mapped_physical_filter=None;self._mapped_traffic_cache=None
+        self._mapped_full_refresh=None;self._mapped_fast_path_key=None
+        self._mapped_force_key=None
         self.traffic_provider=self._mapped_traffic_value;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         self._phase_f_longitudinal_recovery=None
         self._stationary_history_session=None;self._stationary_track_history={}
@@ -872,13 +874,7 @@ class DynamicPlanner(Static20Planner):
         session=value.get('tracker_session_id') if isinstance(value,dict) else None
         cached=getattr(self,'_mapped_traffic_cache',None)
         if cached is not None and cached[0:2]==(session,source):return cached[2]
-        classifier=getattr(self,'_mapped_physical_filter',None)
-        if classifier is None:
-            from .mapped_infrastructure import MappedPhysicalInfrastructureFilter
-            classifier=MappedPhysicalInfrastructureFilter(self.network,self.body,
-                band_m=self.config.tracking_limit_m+
-                    self.config.obstacle_margin_m)
-            self._mapped_physical_filter=classifier
+        classifier=self._mapped_physical_classifier()
         occupancy=getattr(getattr(self,'normal_guard',None),'occupancy',None)
         vehicles=getattr(occupancy,'vehicles',{})
         historical_records=tuple(record for record in vehicles.values()
@@ -887,6 +883,49 @@ class DynamicPlanner(Static20Planner):
             record.get('ever_velocity_valid') is False and
             record.get('ever_classified_actor') is False and
             record.get('mapped_physical_infrastructure_raw_only') is not True)
+        key=(session,source)
+        last=getattr(self,'_mapped_full_refresh',None)
+        force=getattr(self,'_mapped_force_key',None)==key
+        source_age_s=((time.time_ns()-source)/1e9
+            if type(source) is int else math.inf)
+        # Current raw geometry already owns immediate collision safety.  With
+        # no traffic hypothesis or retained UNKNOWN passenger, the map-wide C3
+        # classifier cannot grant motion; it can only deduplicate permanent
+        # infrastructure history.  Refresh that maintenance proof at 2 Hz,
+        # still inside the unchanged 0.6 s freshness envelope, and
+        # run it immediately on any conservative raw conflict.  Traffic,
+        # active/history uncertainty, session changes and source regressions
+        # always keep the original every-source classifier.
+        no_traffic=(isinstance(value,dict) and value.get('ready') is True and
+            type(source) is int and not value.get('tracks') and
+            not historical_records)
+        recent_full=(isinstance(last,tuple) and len(last)==2 and
+            last[0]==session and type(last[1]) is int and
+            0<=source-last[1]<500_000_000)
+        # A maintenance-only C3 refresh must not begin after the current
+        # source has already spent most of its 0.6 s safety lifetime waiting
+        # for CPU.  The raw collision pass remains mandatory and a conflict
+        # still forces this exact source through the full classifier.  The
+        # 180 ms admission point mirrors NORMAL's measured planning reserve,
+        # leaving over 400 ms for the unchanged final freshness gate.
+        maintenance_has_slack=0.<=source_age_s<=.18
+        if (no_traffic and not force and
+                (recent_full or not maintenance_has_slack)):
+            timing=dict(early='NO_TRAFFIC_RAW_SAFETY_FAST_PATH',
+                full_refresh_age_s=((source-last[1])/1e9
+                    if isinstance(last,tuple) and len(last)==2 and
+                    last[0]==session and type(last[1]) is int else None),
+                source_age_s=source_age_s,
+                maintenance_deferred_for_source_slack=(
+                    not recent_full and not maintenance_has_slack),
+                historical_record_count=0,
+                raw_collision_geometry_preserved=True,
+                conflict_forces_same_source_full_refresh=True,
+                total=(time.perf_counter()-began)*1000.)
+            self._last_mapped_filter_timing_ms=timing
+            self._mapped_fast_path_key=key
+            self._mapped_traffic_cache=(session,source,value)
+            return value
         # First run only the current-source classifier.  Most K-City false
         # passenger births sit on a loader-pinned closed C3 island, whose
         # exact current proof can also resolve the retained SceneMemory row.
@@ -938,8 +977,36 @@ class DynamicPlanner(Static20Planner):
         timing['historical_runs_reused']=historical_runs_reused
         timing['total']=(time.perf_counter()-began)*1000.
         self._last_mapped_filter_timing_ms=timing
+        if no_traffic:self._mapped_full_refresh=key
+        self._mapped_fast_path_key=None
+        if force:self._mapped_force_key=None
         self._mapped_traffic_cache=(session,source,filtered)
         return filtered
+    def _mapped_physical_classifier(self):
+        classifier=getattr(self,'_mapped_physical_filter',None)
+        if classifier is None:
+            from .mapped_infrastructure import MappedPhysicalInfrastructureFilter
+            classifier=MappedPhysicalInfrastructureFilter(self.network,self.body,
+                band_m=self.config.tracking_limit_m+
+                    self.config.obstacle_margin_m)
+            self._mapped_physical_filter=classifier
+        return classifier
+    def _single_physical_face_margin_proof(self,piece):
+        return self._mapped_physical_classifier().\
+            single_physical_face_margin_proof(
+                piece,self.config.observation_padding_m)
+    def _unconditioned_moving_paired_raw_proof(self,track,source,
+            current_piece_keys):
+        return self._mapped_physical_classifier().\
+            unconditioned_moving_paired_raw_proof(
+                track,source,current_piece_keys)
+    def _retry_mapped_normal_conflict(self):
+        value=self._raw_traffic_provider()
+        if not isinstance(value,dict):return False
+        key=(value.get('tracker_session_id'),value.get('source_stamp_ns'))
+        if getattr(self,'_mapped_fast_path_key',None)!=key:return False
+        self._mapped_force_key=key;self._mapped_traffic_cache=None
+        return True
     def reset(self):
         self._proposal_generation=getattr(self,'_proposal_generation',0)+1
         pending=getattr(self,'_proposal_future',None)
@@ -952,6 +1019,8 @@ class DynamicPlanner(Static20Planner):
         self._time_uncertainty_reacquisition_active=False
         self._phase_f_longitudinal_recovery=None
         self._mapped_traffic_cache=None
+        self._mapped_full_refresh=None;self._mapped_fast_path_key=None
+        self._mapped_force_key=None
         self._stationary_history_session=None;self._stationary_track_history={}
         if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False),static_history_filter=getattr(self,'_static_history_filter',None))
     def _stationary_continuity(self,value,tracks,stable_ids):

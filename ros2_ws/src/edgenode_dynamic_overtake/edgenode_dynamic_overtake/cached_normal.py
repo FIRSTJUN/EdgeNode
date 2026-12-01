@@ -62,7 +62,26 @@ _namespace=dict(NormalSafetyPlanner.plan.__globals__,Polygon=polygon,
 _plan=FunctionType(NormalSafetyPlanner.plan.__code__,_namespace,'plan',NormalSafetyPlanner.plan.__defaults__,NormalSafetyPlanner.plan.__closure__)
 _plan.__kwdefaults__=NormalSafetyPlanner.plan.__kwdefaults__
 class CachedNormalSafetyPlanner(NormalSafetyPlanner):
-    plan=_plan
+    def plan(self,reference,groups,pose,**kwargs):
+        result=_plan(self,reference,groups,pose,**kwargs)
+        # Traffic-free NORMAL first evaluates the complete current raw scene.
+        # If that conservative pass finds a collision, immediately ask the
+        # provider for the same-source surveyed-infrastructure view and repeat
+        # every unchanged NORMAL gate before publishing anything.  A genuine
+        # obstacle remains in raw collision geometry and blocks both passes.
+        if (not result.get('blocked') or result.get('reason') not in (
+                'NORMAL_BODY_OR_REFERENCE_COLLISION',
+                'NORMAL_BRAKING_DISTANCE')):
+            return result
+        provider=getattr(getattr(self,'occupancy',None),'provider',None)
+        owner=getattr(provider,'__self__',None)
+        retry=getattr(owner,'_retry_mapped_normal_conflict',None)
+        if retry is None or not retry():return result
+        self.state='NORMAL';self.reason='';self._failure_context={}
+        retried=_plan(self,reference,groups,pose,**kwargs)
+        safety=retried.get('phase_a_normal_safety')
+        if isinstance(safety,dict):safety['mapped_conflict_retry']=True
+        return retried
     @classmethod
     def from_existing(cls,original):
         result=cls.__new__(cls);result.__dict__.update(original.__dict__);return result
