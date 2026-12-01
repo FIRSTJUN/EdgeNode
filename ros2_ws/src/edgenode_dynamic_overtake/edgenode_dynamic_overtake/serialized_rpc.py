@@ -1,10 +1,11 @@
-"""D-only RPC admission without overlapping the serialized planning state.
+"""Priority admission without overlapping the serialized planning state.
 
-An executor worker may reserve an RPC while a sensor/plan callback is busy.
-After that callback finishes, new ordinary callbacks yield to the reservation.
-The RPC never runs concurrently with those callbacks. Two executor workers are
-required: one finishes the ordinary callback while the other waits for it.
-No callback is interrupted and no input/source/watchdog timestamp is changed.
+An executor worker may reserve an RPC or the sensor watchdog while a plan
+callback is busy. After that callback finishes, new ordinary callbacks yield
+to the reservation. Priority work never runs concurrently with planner state.
+Two executor workers are required: one finishes the ordinary callback while
+the other waits for it. No callback is interrupted and no sensor deadline is
+changed.
 """
 import threading
 import time
@@ -107,13 +108,21 @@ def install(node):
     admission = SerializedAdmission()
     ordinary = SerializedGroup(admission)
     rpc = SerializedGroup(admission, rpc=True)
-    services = set(node.services)
+    priority = set(node.services)
+    watchdog = getattr(node, 'sensor_watchdog_timer', None)
+    if watchdog is not None:
+        # The 20 Hz plan timer is usually ready again before a 70--300 ms
+        # NORMAL transaction finishes. Without a reservation, Humble may keep
+        # selecting it and starve the 50 ms freshness watchdog indefinitely.
+        # Use the same serialized next-turn gate as RPC: no concurrent state
+        # mutation, but one watchdog turn is guaranteed between long plans.
+        priority.add(watchdog)
     for category in ('subscriptions', 'timers', 'clients', 'services',
                      'guards', 'waitables'):
         for entity in getattr(node, category):
             if entity.callback_group is not original:
                 continue
-            group = rpc if entity in services else ordinary
+            group = rpc if entity in priority else ordinary
             group.add_entity(entity)
             entity.callback_group = group
     # Future default-group entities join the same serialized state admission.

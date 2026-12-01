@@ -11,7 +11,7 @@ def generate_launch_description():
         LaunchConfiguration('support_cpu_affinity'),
         "' if '",LaunchConfiguration('support_cpu_affinity'),"' else ''"])
     reference_options={'d_original_reference_depth':ParameterValue(LaunchConfiguration('coordinated_reference_depth'),value_type=int)}
-    detector_options=dict(reference_options,d_native_support_bounds=ParameterValue(LaunchConfiguration('native_support_bounds'),value_type=bool),d_native_ground_neighbors=ParameterValue(LaunchConfiguration('native_ground_neighbors'),value_type=bool),d_exact_point_filter=ParameterValue(LaunchConfiguration('exact_point_filter'),value_type=bool),d_bounded_past_pose_support=ParameterValue(LaunchConfiguration('bounded_past_pose_support'),value_type=bool))
+    detector_options=dict(reference_options,d_native_support_bounds=ParameterValue(LaunchConfiguration('native_support_bounds'),value_type=bool),d_native_ground_neighbors=ParameterValue(LaunchConfiguration('native_ground_neighbors'),value_type=bool),d_exact_point_filter=ParameterValue(LaunchConfiguration('exact_point_filter'),value_type=bool),d_bounded_past_pose_support=ParameterValue(LaunchConfiguration('bounded_past_pose_support'),value_type=bool),publish_detailed_diagnostics=False)
     fallback_env=dict(env,FASTRTPS_DEFAULT_PROFILES_FILE=LaunchConfiguration('fallback_transport_profile_file'))
     return LaunchDescription([
         DeclareLaunchArgument('enable_drive',default_value='false'),
@@ -31,6 +31,10 @@ def generate_launch_description():
         DeclareLaunchArgument('support_cpu_affinity',default_value='',
             choices=['','0-3,8-10,12-15']),
         DeclareLaunchArgument('perception_input_scheduling',default_value='independent',choices=['independent','serialized_drain','serialized_drain_fast_ground']),
+        DeclareLaunchArgument('main_source_ingress',
+            default_value='COORDINATED_ORIGINAL_CDR_V1',
+            choices=['COORDINATED_ORIGINAL_CDR_V1',
+                'DIRECT_ORIGINAL_POINTCLOUD2_V1']),
         DeclareLaunchArgument('coordinated_reference_depth',default_value='1',choices=['1','2']),
         DeclareLaunchArgument('native_support_bounds',default_value='false',choices=['false','true']),
         DeclareLaunchArgument('native_ground_neighbors',default_value='false',choices=['false','true']),
@@ -57,7 +61,7 @@ def generate_launch_description():
         DeclareLaunchArgument('fallback_transport_profile_file',default_value=EnvironmentVariable('EDGENODE_D_FALLBACK_DDS_PROFILE',default_value=EnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE',default_value=''))),
         Node(package='edgenode_static20_experiment',executable='static20_localization_node',prefix=support_prefix,parameters=['/workspace/config/s4_d/localization_source_time.yaml'],additional_env=env,output='screen',condition=UnlessCondition(LaunchConfiguration('use_source_gps_velocity'))),
         Node(package='edgenode_dynamic_overtake',executable='source_gps_localization_node',prefix=support_prefix,parameters=['/workspace/config/s4_d/localization_source_time.yaml',{'d_localization_trace_file':LaunchConfiguration('localization_trace_file')}],additional_env=env,output='screen',condition=IfCondition(LaunchConfiguration('use_source_gps_velocity'))),
-        Node(package='edgenode_dynamic_overtake',executable=PythonExpression(["'serialized_main_perception_node' if ('",LaunchConfiguration('bounded_past_pose_support'),"' == 'true' or '",LaunchConfiguration('perception_input_scheduling'),"' in ['serialized_drain','serialized_drain_fast_ground']) else 'coordinated_main_perception_node'"]),name='lidar_obstacle_node',prefix=support_prefix,parameters=['/workspace/config/s4_d/perception.yaml',detector_options],additional_env=env,output='screen'),
+        Node(package='edgenode_dynamic_overtake',executable=PythonExpression(["'throughput_main_perception_node' if '",LaunchConfiguration('perception_input_scheduling'),"' == 'serialized_drain_fast_ground' else 'serialized_main_perception_node' if ('",LaunchConfiguration('bounded_past_pose_support'),"' == 'true' or '",LaunchConfiguration('perception_input_scheduling'),"' == 'serialized_drain') else 'coordinated_main_perception_node'"]),name='lidar_obstacle_node',prefix=support_prefix,parameters=['/workspace/config/s4_d/perception.yaml',detector_options,{'d_source_ingress':LaunchConfiguration('main_source_ingress')}],additional_env=env,output='screen'),
         Node(package='edgenode_dynamic_overtake',executable='three_view_cloud_coordinator_node',prefix=support_prefix,parameters=[reference_options],additional_env=env,output='screen'),
         Node(package='edgenode_dynamic_overtake',executable='imu_source_transport_node',prefix=support_prefix,additional_env=env,output='screen'),
         Node(package='edgenode_dynamic_overtake',executable=PythonExpression(["'throughput_roof_perception_node' if '",LaunchConfiguration('perception_input_scheduling'),"' == 'serialized_drain_fast_ground' else 'serialized_roof_perception_node' if ('",LaunchConfiguration('bounded_past_pose_support'),"' == 'true' or '",LaunchConfiguration('perception_input_scheduling'),"' == 'serialized_drain') else 'fixed_roof_perception_node'"]),name='rear_lidar_obstacle_node',prefix=support_prefix,parameters=['/workspace/config/s4_d/perception_rear.yaml',detector_options],remappings=[('/dynamic_overtake/rear_raw_cloud','/dynamic_overtake/paired_roof_raw_cloud'),('/perception/lidar_frame','/perception/rear_lidar_frame'),('/perception/lidar_diagnostics','/perception/rear_lidar_diagnostics')],additional_env=env,output='screen'),

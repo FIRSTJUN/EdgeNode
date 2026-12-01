@@ -74,7 +74,13 @@ def generate_launch_description():
             default_value='0-3,8-10,12-15'),
         DeclareLaunchArgument('perception_input_scheduling',
             default_value='serialized_drain_fast_ground'),
-        DeclareLaunchArgument('coordinated_reference_depth', default_value='2'),
+        # NORMAL collision safety consumes the original main PointCloud2
+        # directly.  Three-view tracking still joins exact source stamps in
+        # RoadTrackingNode, so a slow roof/rear acknowledgement cannot stall
+        # the always-on main safety stream.
+        DeclareLaunchArgument('main_source_ingress',
+            default_value='DIRECT_ORIGINAL_POINTCLOUD2_V1'),
+        DeclareLaunchArgument('coordinated_reference_depth', default_value='1'),
         DeclareLaunchArgument('native_support_bounds', default_value='true'),
         DeclareLaunchArgument('native_ground_neighbors', default_value='true'),
         DeclareLaunchArgument('exact_point_filter', default_value='true'),
@@ -111,6 +117,7 @@ def generate_launch_description():
         'planning_callback_scheduling', 'planning_cpu_affinity',
         'support_cpu_affinity',
         'perception_input_scheduling',
+        'main_source_ingress',
         'coordinated_reference_depth', 'native_support_bounds',
         'native_ground_neighbors', 'exact_point_filter',
         'bounded_past_pose_support',

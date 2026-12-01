@@ -85,6 +85,11 @@ class LidarObstacleNode(Node):
             ('gravity_ground_compensation',False),
             ('time_aligned_obstacles',False),
             ('publish_debug_clouds',False),
+            # Full per-cluster vertices are useful for an explicit detector
+            # investigation, but serializing hundreds of them on all three
+            # integrated LiDAR workers contends with the next sensor frame.
+            # Keep the compact timing/count health record independently.
+            ('publish_detailed_diagnostics',True),
             ('source_pair_wait_sec',.15),
             ('source_pose_max_gap_sec',.2),
         ):
@@ -98,6 +103,8 @@ class LidarObstacleNode(Node):
         self._gravity_ground=self.get_parameter('gravity_ground_compensation').value
         self._time_aligned=self.get_parameter('time_aligned_obstacles').value
         self._debug_clouds=self.get_parameter('publish_debug_clouds').value
+        self._detailed_diagnostics=self.get_parameter(
+            'publish_detailed_diagnostics').value
         pair_wait=self.get_parameter('source_pair_wait_sec').value
         if isinstance(pair_wait,bool) or not math.isfinite(pair_wait) or not 0<pair_wait<=.3:
             raise ValueError('source_pair_wait_sec must be in (0, .3]')
@@ -307,7 +314,7 @@ class LidarObstacleNode(Node):
             self.publish_xy_cloud(self.cluster_points_pub,msg.header.stamp,
                 np.concatenate(cluster_points) if cluster_points else np.empty((0,3)),frame_pose)
         finite=xyz[np.isfinite(xyz).all(axis=1)]
-        self.diagnostics_pub.publish(String(data=json.dumps(dict(
+        diagnostics=dict(
             source_stamp_ns=stamp_ns,raw_point_count=len(xyz),cluster_count=len(clusters),
             max_return_distance_m=float(np.max(np.linalg.norm(finite[:,:2],axis=1))) if len(finite) else 0.,
             max_cluster_distance_m=max((math.hypot(*c.center_xyz[:2]) for c in clusters),default=0.),
@@ -319,14 +326,19 @@ class LidarObstacleNode(Node):
                 'clipped_octagon' if self.config.clipped_footprints else 'rectangle'),
             implementation_sha256=self._implementation_sha256,
             native_geometry=self.config.native_geometry,
-            clusters=[dict(center_sensor_xyz=c.center_xyz,point_count=c.point_count,
-                footprint_sensor_xy=c.footprint_xy()) for c in clusters],
             ground_filter=cluster_stats,
             imu_pair_delta_ms=abs(attitude[0]-stamp_ns)/1e6 if attitude is not None else None,
             world_pose_stamp_ns=stamp_ns if alignment is not None else self.pose_source_stamp_ns,
             pose_bracket_span_ms=alignment['span_ms'] if alignment is not None else None,
             pose_nearest_delta_ms=alignment['nearest_delta_ms'] if alignment is not None else None,
-            processing_ms=(time.perf_counter()-started)*1000.),allow_nan=False)))
+            processing_ms=(time.perf_counter()-started)*1000.,
+            detailed_clusters_published=self._detailed_diagnostics)
+        if self._detailed_diagnostics:
+            diagnostics['clusters']=[dict(center_sensor_xyz=c.center_xyz,
+                point_count=c.point_count,footprint_sensor_xy=c.footprint_xy())
+                for c in clusters]
+        self.diagnostics_pub.publish(String(data=json.dumps(
+            diagnostics,allow_nan=False)))
         self.sensor_status.finish(len(clusters), footprint_digest('map', stamp_ns,
             [(p.position.x, p.position.y) for p in obstacles.poses]),
             self.get_clock().now().nanoseconds)

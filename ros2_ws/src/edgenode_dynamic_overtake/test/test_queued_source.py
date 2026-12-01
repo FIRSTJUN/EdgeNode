@@ -96,7 +96,9 @@ def owner(monkeypatch,message):
                           sensor_status_sub=SimpleNamespace(handle=handle,msg_type=String,raw=False),
                           sensor_guard=SimpleNamespace(matched=[dict(source_stamp_ns=OLD,session_id='session')]),
                           d_snapshot_wire_format='json',sensor_frame_callback=received.append,
-                          stop_for_sensor=received.append)
+                          stop_for_sensor=received.append,
+                          get_clock=lambda:SimpleNamespace(
+                              now=lambda:SimpleNamespace(nanoseconds=NOW)))
     value._take_latest_d_raw_sensor_frame=lambda:\
         DynamicPlanningNode._take_latest_d_raw_sensor_frame(value)
     return value,handle,received
@@ -294,6 +296,25 @@ def test_taken_fault_or_out_of_order_is_delivered_and_original_stop_is_retained(
     else:
         assert received==[message]
     assert handle.takes==1 and value._d_pending_original is None
+
+
+def test_directly_admitted_fresh_frame_discards_expired_work_without_false_hold(monkeypatch):
+    message=String(data=json.dumps(frame()));value,handle,received=owner(
+        monkeypatch,message)
+    admitted=[False]
+    monkeypatch.setattr(
+        'edgenode_dynamic_overtake.queued_source.contiguous_original',
+        lambda *args,**kwargs:False)
+    monkeypatch.setattr(PlanningNode,'sensor_reason',
+        lambda self,now:'' if admitted[0] else 'SENSOR_INPUT_TIMEOUT')
+    def admit(actual):
+        received.append(actual);admitted[0]=True
+    value.sensor_frame_callback=admit
+    with pytest.raises(PlanningTransactionDeferred,
+            match='D_EXPIRED_NORMAL_CANCEL_AFTER_DIRECT_ADMISSION'):
+        DynamicPlanningNode.sensor_reason(value,NOW)
+    assert received==[message] and handle.takes==1
+    assert value._d_pending_original is None
 
 
 def test_empty_queue_still_stops_expired_source(monkeypatch):

@@ -59,7 +59,10 @@ def test_drivable_history_filter_keeps_latest_raw_safety_but_not_offroad_history
     assert memory.tree.query(Polygon(piece))
     assert memory.debug['static_history_filter']==dict(
         basis='D_DRIVABLE_STATIC_HISTORY_V1',current_unowned_raw=1,
+        current_drivable_raw=0,
         admitted_to_static_history=0,current_raw_collision_preserved=True,
+        c3_physical_hard_gate_preserved=True,
+        mapped_physical_face_clear_retired=0,
         tracked_vehicle_history_unchanged=True)
 
     source['value']=dict(source_stamp_ns=2,tracker_session_id='session',

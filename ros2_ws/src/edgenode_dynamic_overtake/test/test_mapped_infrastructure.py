@@ -338,7 +338,7 @@ def test_lazy_single_face_proof_accepts_normalized_convex_hull():
     assert resolved['paired_physical_face_proof'] is True
 
 
-def test_lazy_single_face_proof_survives_same_source_static_deduplication():
+def test_lazy_single_face_proof_retires_only_after_three_clear_views():
     classifier,_,_=paired_face_fixture()
     piece=footprint(8.,9.8,-.1,.2)
     value=dict(ready=True,source_stamp_ns=SOURCE,
@@ -354,8 +354,6 @@ def test_lazy_single_face_proof_survives_same_source_static_deduplication():
     memory.update((piece,),index,0.,1.12,.1,
         pose=(0.,-5.,0.),stamp=SOURCE,now=1.)
 
-    assert len(memory.static.tracks)==1
-    assert memory.static.tracks[0]['count']==1
     candidates=memory.tree.query(Polygon(inflate(piece,.1)))
     resolved=[memory.collision_metadata_by_identity.get(id(candidate))
         for candidate in candidates]
@@ -364,9 +362,36 @@ def test_lazy_single_face_proof_survives_same_source_static_deduplication():
         row.get('solid_source')=='MAPPED_CURRENT_RAW')
     assert proof['paired_physical_face_proof'] is True
     assert proof['single_physical_face_margin_only'] is True
-    assert proof['static_track_index']==0
-    assert proof['confirmed'] is False
-    assert proof['count']==1
+    assert proof['solid_source']=='MAPPED_CURRENT_RAW'
+
+    second_source=SOURCE+100_000_000
+    value['source_stamp_ns']=second_source
+    value['observation_scene']=dict(source_ns=second_source,
+        points=list(piece))
+    memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,-5.,0.),stamp=second_source,now=1.1)
+
+    assert len(memory.static.tracks)==1
+    assert memory.static.tracks[0]['count']==2
+    assert memory.static.tracks[0]['confirmed'] is True
+    history=memory.debug['static_history_filter']
+    assert history['admitted_to_static_history']==1
+    assert history['mapped_physical_face_clear_retired']==0
+    assert history['current_raw_collision_preserved'] is True
+    assert history['c3_physical_hard_gate_preserved'] is True
+
+    # A single dropout and a second fresh clear view retain the history. Only
+    # the third unobstructed source after 0.6 s may use the pinned-map proof.
+    for step,now in ((1,1.3),(2,1.5),(3,1.8)):
+        source=second_source+step*100_000_000
+        value['source_stamp_ns']=source
+        value['observation_scene']=dict(source_ns=source,points=[])
+        memory.update((),index,0.,1.12,.1,
+            pose=(0.,-5.,0.),stamp=source,now=now)
+        if step<3:assert len(memory.static.tracks)==1
+    assert memory.geometry.is_empty
+    assert memory.debug['static_history_filter'][
+        'mapped_physical_face_clear_retired']==1
 
 
 def test_single_face_lazy_proof_uses_bounded_registration_tolerance_and_tags_raw():

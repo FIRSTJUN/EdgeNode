@@ -113,10 +113,13 @@ def test_live_two_worker_executor_services_rpc_without_overlapping_state():
         try:responses+=1;response.success=True;return response
         finally:leave()
     timer=server.create_timer(.001,tick)
+    watchdog=server.create_timer(.02,tick)
+    server.sensor_watchdog_timer=watchdog
     service=server.create_service(Trigger,'/d84_serialized_rpc_test',serve)
     admission=install(server)
     assert timer.callback_group.admission is admission
-    assert not timer.callback_group.rpc and service.callback_group.rpc
+    assert not timer.callback_group.rpc
+    assert watchdog.callback_group.rpc and service.callback_group.rpc
     assert all(s.callback_group.rpc for s in server.services)
     executor=MultiThreadedExecutor(num_threads=2,context=context)
     client_executor=SingleThreadedExecutor(context=context)

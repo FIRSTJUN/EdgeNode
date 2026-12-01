@@ -1499,7 +1499,7 @@ def _mapped_missed_unknown_raw_shape(track, previous, runs, islands,
 class SceneMemory:
     def __init__(self,provider,*,cached_observation_properties=False,
             static_history_filter=None):
-        self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={};self.timing_ms={};self._coalesced_missed_aliases={};self._unknown_alias_edges={};self._proved_pinned_islands={};self._collision_parts={};self.static_history_filter=static_history_filter;self._static_history_filter_debug={}
+        self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={};self.timing_ms={};self._coalesced_missed_aliases={};self._unknown_alias_edges={};self._proved_pinned_islands={};self._collision_parts={};self._static_raw_shapes={};self.static_history_filter=static_history_filter;self._static_history_filter_debug={}
         if cached_observation_properties:
             from .observation_properties import CachedObservationProperties
             self.static=CachedObservationProperties()
@@ -1690,13 +1690,23 @@ class SceneMemory:
             if self.static_history_filter is not None:
                 unowned_rows=self.static_history_filter.select_prepared(
                     unowned_rows)
+            drivable_count=len(unowned_rows)
+            # Retain the exact raw footprint beside each immutable prepared
+            # shape.  This lets the rare clear-history path ask the pinned C3
+            # resolver later without scanning every current source polygon.
+            raw_shapes=getattr(self,'_static_raw_shapes',{})
+            for piece,_,shape in unowned_rows:
+                raw_shapes[id(shape)]=(shape,tuple(tuple(float(value)
+                    for value in point[:2]) for point in piece))
             self._static_history_filter_debug=dict(
                 basis=(self.static_history_filter.BASIS
                     if self.static_history_filter is not None else
                     'UNFILTERED_FAIL_CLOSED'),
                 current_unowned_raw=unfiltered_count,
+                current_drivable_raw=drivable_count,
                 admitted_to_static_history=len(unowned_rows),
                 current_raw_collision_preserved=True,
+                c3_physical_hard_gate_preserved=True,
                 tracked_vehicle_history_unchanged=True)
             timing['static_partition']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
             static_input=([row[2] for row in unowned_rows]
@@ -1704,6 +1714,66 @@ class SceneMemory:
                 [row[0] for row in unowned_rows])
             self.static.update(static_input,index,ego,rear,padding,
                 pose=pose,stamp=source,now=now)
+            # Confirmed road-edge tiles used to survive twelve clear frames.
+            # Once three distinct fresh, unobstructed views have already
+            # removed a tile for at least 0.6 s, pay for a map proof only for
+            # that small clear set.  Retire it early only when every recent
+            # measured footprint independently resolves to the same pinned
+            # C3 face(s).  Current raw, tracked actors, occluded history and
+            # all unproved geometry retain the original behavior.
+            single_face_resolver=getattr(provider_owner,
+                '_single_physical_face_margin_proof',None)
+            mapped_clear_retired=0
+            if single_face_resolver is not None:
+                retained=[]
+                for record in self.static.tracks:
+                    clear_frames=record.get('clear_frames',0)
+                    last_seen=record.get('last_seen')
+                    recent=tuple(record.get('recent_shapes',()))
+                    eligible=(isinstance(clear_frames,int) and
+                        clear_frames>=self.static.PROVISIONAL_RETIRE_CLEAR_FRAMES and
+                        isinstance(last_seen,(int,float)) and
+                        not isinstance(last_seen,bool) and
+                        now-last_seen>=self.static.PROVISIONAL_RETIRE_AGE_SEC and
+                        bool(recent))
+                    proofs=[]
+                    if eligible:
+                        for shape in recent:
+                            raw=raw_shapes.get(id(shape))
+                            if raw is None or raw[0] is not shape:
+                                proofs=[];break
+                            try:proof=single_face_resolver(raw[1])
+                            except Exception:proof=None
+                            if (not isinstance(proof,dict) or
+                                    proof.get('raw_margin_only') is not True or
+                                    not proof.get('source_ids') or
+                                    (proof.get('exact_face_intersection') is not True and
+                                     proof.get('paired_evidence_mode') is None)):
+                                proofs=[];break
+                            proofs.append(proof)
+                    identities={tuple(sorted(proof['source_ids']))
+                        for proof in proofs}
+                    if proofs and len(proofs)==len(recent) and len(identities)==1:
+                        mapped_clear_retired+=1
+                    else:retained.append(record)
+                if mapped_clear_retired:
+                    self.static.tracks=retained
+                    shapes=[record['shape'] for record in retained]
+                    self.static.tree=STRtree(shapes)
+                    self.static.geometry=GeometryCollection(shapes)
+                    self.static.debug=dict(
+                        confirmed=sum(record.get('confirmed') is True
+                            for record in retained),
+                        provisional=sum(record.get('confirmed') is not True
+                            for record in retained),
+                        source_sequence=self.static.sequence)
+            active_raw_shapes={id(shape):shape for record in self.static.tracks
+                for shape in record.get('recent_shapes',())}
+            self._static_raw_shapes={identity:row for identity,row in
+                raw_shapes.items() if identity in active_raw_shapes and
+                row[0] is active_raw_shapes[identity]}
+            self._static_history_filter_debug[
+                'mapped_physical_face_clear_retired']=mapped_clear_retired
             # ``NormalObservationMemory.update`` either unions every current
             # unowned solid into a matched track or appends that same solid as
             # a new track.  This is an exact same-transaction covers proof;

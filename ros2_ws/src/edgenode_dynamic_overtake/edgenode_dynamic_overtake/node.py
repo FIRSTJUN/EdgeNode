@@ -592,11 +592,19 @@ class DynamicPlanningNode(Static20PlanningNode):
             self._d_pending_original=message
             raise PlanningTransactionDeferred('D_EXPIRED_NORMAL_CANCEL_FOR_QUEUED_ORIGINAL')
         # Never swallow a taken fault, stale current frame, or out-of-order
-        # source. The original callback checks the real message and the
-        # expired transaction still returns its original STOP reason.
+        # source.  Admit it through the original guard, then judge that real
+        # frame again.  If it is actually fresh, the old calculation is still
+        # discarded: returning the pre-admission timeout here would otherwise
+        # latch SENSOR_HOLD while stop_for_sensor() records the newly admitted
+        # (fresh) frame, producing an internally contradictory false stop.
         self._d_normal_transaction=False
         self.sensor_frame_callback(message)
-        return reason
+        admitted_reason=PlanningNode.sensor_reason(
+            self,self.get_clock().now().nanoseconds)
+        if not admitted_reason:
+            raise PlanningTransactionDeferred(
+                'D_EXPIRED_NORMAL_CANCEL_AFTER_DIRECT_ADMISSION')
+        return admitted_reason
     def _queue_raw_sensor_frame(self,msg):
         received_ns=self.get_clock().now().nanoseconds
         with self._d_raw_sensor_inbox_lock:
