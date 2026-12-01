@@ -178,6 +178,32 @@ def test_never_classified_short_miss_retains_exact_raw_not_passenger_prior():
     assert np.allclose(retained['shape'].bounds,(19.75,1.9,20.65,2.65))
 
 
+def test_first_seen_unclassified_short_miss_uses_carried_exact_raw():
+    source={'value':None}
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    piece=[(20.,2.),(20.4,2.),(20.55,2.15),(20.55,2.4),
+        (20.4,2.55),(20.,2.55),(19.85,2.4),(19.85,2.15)]
+    observed=1_000_000_000
+    source_stamp=observed+50_000_000
+    missed=dict(id=7,observed_ns=observed,state_source_ns=source_stamp,
+        source_footprints_raw=[piece],missed=True,motion='UNKNOWN',
+        center_xy=(20.2,2.2),velocity_xy_mps=(0.,0.),heading_rad=0.,
+        covariance=np.diag((.04,.04,9.,9.)).tolist(),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        road_motion_conditioned=False,velocity_valid=False,usable=False,
+        age_s=.05,frames=1)
+    source['value']=dict(source_stamp_ns=source_stamp,
+        tracker_session_id='session',tracks=[missed],
+        observation_scene=dict(source_ns=source_stamp,points=[]))
+    memory.update((),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=source_stamp,now=1.05)
+    retained=memory.vehicles[('session',7)]
+    assert retained['unclassified_raw_collision_only'] is True
+    assert np.allclose(retained['shape'].bounds,(19.75,1.9,20.65,2.65))
+
+
 def test_stale_derived_vehicle_cannot_reenter_collision_memory_but_current_raw_remains():
     source={'value':None}
     memory=SceneMemory(lambda:source['value'],

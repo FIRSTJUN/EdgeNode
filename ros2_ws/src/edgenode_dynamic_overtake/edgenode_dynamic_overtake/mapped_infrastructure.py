@@ -247,7 +247,7 @@ class MappedPhysicalInfrastructureFilter:
         length=math.hypot(dx,dy)
         return None if length<=1e-9 else (dx/length,dy/length)
 
-    def _paired_physical_faces(self, shape):
+    def _paired_physical_faces(self, shape, line_indices=None):
         """Bind one compact return crossing two separated pinned C3 faces.
 
         A short curb/guardrail return need not form the four-body continuous
@@ -261,6 +261,29 @@ class MappedPhysicalInfrastructureFilter:
         physical-boundary representation so NORMAL can use the unchanged
         tracking margin while the original C3 whole-body gate remains active.
         """
+        records=self._pinned_records()
+        if not records or self._tree is None:return None
+        if line_indices is None:
+            indices=[]
+            for candidate in self._tree.query(shape):
+                if hasattr(candidate,'geom_type'):
+                    index=self._by_geometry.get(id(candidate))
+                    if index is None:continue
+                else:index=int(candidate)
+                indices.append(index)
+        else:
+            indices=line_indices
+        intersecting=[]
+        for index in indices:
+            if not 0<=index<len(records):continue
+            identifier,line=records[index]
+            if line.intersects(shape):intersecting.append(
+                (index,identifier,line))
+        if len({identifier for _,identifier,_ in intersecting})<2:
+            return None
+        # Minimum rotated rectangles are materially more expensive than the
+        # STRtree/intersects broad phase.  Build one only after two distinct
+        # physical faces have survived the exact join.
         rectangle=shape.minimum_rotated_rectangle
         if rectangle.geom_type!='Polygon':return None
         coordinates=list(rectangle.exterior.coords)[:4]
@@ -269,16 +292,8 @@ class MappedPhysicalInfrastructureFilter:
         if (len(edges)!=4 or max(edges,default=math.inf)>
                 self.compact_face_limit_m+1e-9):
             return None
-        records=self._pinned_records()
-        if not records or self._tree is None:return None
         candidates=[];centroid=shape.centroid
-        for candidate in self._tree.query(shape):
-            if hasattr(candidate,'geom_type'):
-                index=self._by_geometry.get(id(candidate))
-                if index is None:continue
-            else:index=int(candidate)
-            identifier,line=records[index]
-            if not line.intersects(shape):continue
+        for index,identifier,line in intersecting:
             station=line.project(centroid)
             point=line.interpolate(station)
             tangent=self._local_line_tangent(line,station)
@@ -298,6 +313,53 @@ class MappedPhysicalInfrastructureFilter:
                         evidence_mode=
                             'PINNED_C3_PAIRED_PHYSICAL_FACES_CURRENT_RAW')
         return None
+
+    def _paired_physical_faces_for_scene(self,current_pieces,current_bounds):
+        """Exact scene/C3 spatial join with one C3-tree query per source.
+
+        Repeating ``self._tree.query`` for every raw polygon dominated dense
+        normal-driving frames.  The relation is symmetric: first select the
+        pinned lines whose envelopes touch the complete current scene, then
+        query one current-shape tree for each local line.  The final
+        ``line.intersects(shape)`` and paired-face predicates are unchanged.
+        """
+        records=self._pinned_records()
+        if (not current_pieces or not records or self._tree is None or
+                current_bounds.size==0):
+            return {}
+        shapes=[row[2] for row in current_pieces]
+        current_tree=STRtree(shapes)
+        by_identity={}
+        for position,shape in enumerate(shapes):
+            by_identity.setdefault(id(shape),[]).append(position)
+        scene_box=box(float(np.min(current_bounds[:,0])),
+            float(np.min(current_bounds[:,1])),
+            float(np.max(current_bounds[:,2])),
+            float(np.max(current_bounds[:,3])))
+        local_indices=set()
+        for candidate in self._tree.query(scene_box):
+            if hasattr(candidate,'geom_type'):
+                index=self._by_geometry.get(id(candidate))
+                if index is None:continue
+            else:index=int(candidate)
+            if 0<=index<len(records):local_indices.add(index)
+        joined=[set() for _ in shapes]
+        for index in sorted(local_indices):
+            line=records[index][1]
+            for candidate in current_tree.query(line):
+                if hasattr(candidate,'geom_type'):
+                    positions=by_identity.get(id(candidate),())
+                else:
+                    position=int(candidate)
+                    positions=((position,) if 0<=position<len(shapes) else ())
+                for position in positions:
+                    if line.intersects(shapes[position]):joined[position].add(index)
+        result={}
+        for shape,indices in zip(shapes,joined):
+            if len(indices)<2:continue
+            paired=self._paired_physical_faces(shape,tuple(sorted(indices)))
+            if paired is not None:result[id(shape)]=paired
+        return result
 
     @staticmethod
     def _interval(line, shape):
@@ -792,10 +854,14 @@ class MappedPhysicalInfrastructureFilter:
         timing['raw_islands']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         timing['raw_islands_detail']=dict(
             getattr(self,'_raw_islands_timing_ms',{}))
-        paired_faces=[];paired_by_shape_identity={}
+        track_islands=[
+            self._track_island(shapes) if shapes is not None else None
+            for _,shapes in track_rows]
+        paired_by_shape_identity=self._paired_physical_faces_for_scene(
+            current_pieces,current_bounds)
+        paired_faces=[]
         for _,piece,shape,piece_key in current_pieces:
-            paired=self._paired_physical_faces(shape)
-            paired_by_shape_identity[id(shape)]=paired
+            paired=paired_by_shape_identity.get(id(shape))
             if paired is None:continue
             paired_faces.append(dict(paired,
                 source_ids=list(paired['source_ids']),footprint=[
@@ -811,10 +877,8 @@ class MappedPhysicalInfrastructureFilter:
         # change the excluded-track result and are not decoded by SceneMemory
         # (there is no active line source id).  Current raw collision geometry
         # and the exact island covers/distance predicates remain unchanged.
-        track_islands=[];track_paired_faces=[];unresolved_current_unknown=False
-        for _,shapes in track_rows:
-            island = self._track_island(shapes) if shapes is not None else None
-            track_islands.append(island)
+        track_paired_faces=[];unresolved_current_unknown=False
+        for (_,shapes),island in zip(track_rows,track_islands):
             paired=None
             if shapes is not None and island is None:
                 # ``_current_track_shapes`` returns the exact objects decoded

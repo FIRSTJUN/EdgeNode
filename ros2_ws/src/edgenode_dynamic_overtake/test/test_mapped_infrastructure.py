@@ -169,6 +169,28 @@ def test_paired_face_proof_retires_prior_generic_static_duplicate():
     assert not any(row['solid_source']=='STATIC_HISTORY' for row in metadata)
 
 
+def test_scene_pair_join_keeps_unowned_raw_proof_with_one_c3_tree_query():
+    classifier,value,piece=paired_face_fixture()
+    noise=[footprint(40.+index,40.4+index,5.,5.2)
+           for index in range(100)]
+    value['observation_scene']['points']=[
+        point for current in (piece,*noise) for point in current]
+    value['tracks']=[]
+    classifier._pinned_records()
+    original=classifier._tree
+    calls=[]
+    class MeasuredTree:
+        def query(self,shape):
+            calls.append(shape)
+            return original.query(shape)
+    classifier._tree=MeasuredTree()
+    filtered=classifier.filter_snapshot(value)
+    assert filtered['tracks']==[]
+    assert len(calls)==1
+    assert filtered['mapped_physical_infrastructure_nontraffic'][
+        'accepted_paired_physical_faces']
+
+
 def test_single_face_corner_and_vehicle_length_raw_cannot_use_paired_face_proof():
     classifier,value,piece=paired_face_fixture()
     value['observation_scene']['points']=list(footprint(8.,9.8,-.1,.2))

@@ -1131,37 +1131,47 @@ def _retained_unclassified_missed_raw_shape(track, previous, padding):
     for the same 0.6 s derived-track freshness window, while leaving every
     classified/velocity-valid vehicle on the existing covariance projection.
 
-    A missed row cannot establish this state by itself: the same SceneMemory
-    identity must already contain the measured raw-only record and the carried
-    source footprint must remain inside it.
+    Planning can legitimately skip the track's one measured callback and see
+    its first row only after the tracker marks it missed.  The missed row still
+    carries that exact measured source footprint, age and source timestamps.
+    Those intrinsic fields may establish raw-only collision state; requiring a
+    pre-existing SceneMemory polygon otherwise falls through to the synthetic
+    passenger prior solely because of callback scheduling.  A prior record, if
+    present, must still be the same never-classified state and can never be
+    downgraded from a classified/velocity-valid actor.
     """
     if (not isinstance(track, dict) or not isinstance(previous, dict) or
-            previous.get('unclassified_raw_collision_only') is not True or
-            previous.get('motion') != 'UNKNOWN' or
-            previous.get('ever_velocity_valid') is not False or
-            previous.get('ever_classified_actor') is not False or
             track.get('motion') != 'UNKNOWN' or
             track.get('missed') is not True or
             track.get('usable') is not False or
             track.get('velocity_valid') is not False):
+        return None
+    if previous and (
+            previous.get('unclassified_raw_collision_only') is not True or
+            previous.get('motion') != 'UNKNOWN' or
+            previous.get('ever_velocity_valid') is not False or
+            previous.get('ever_classified_actor') is not False):
         return None
     observed = track.get('observed_ns')
     state_source = track.get('state_source_ns')
     previous_observed = previous.get('observed_ns')
     age = track.get('age_s')
     if (type(observed) is not int or type(state_source) is not int or
-            type(previous_observed) is not int or
-            not 0 <= observed - previous_observed <= DERIVED_TRACK_FRESHNESS_NS or
             not 0 <= state_source - observed <= DERIVED_TRACK_FRESHNESS_NS or
             isinstance(age, bool) or not isinstance(age, (int, float)) or
             not math.isfinite(age) or not 0. <= age <= .6):
         return None
+    if previous and (type(previous_observed) is not int or
+            not 0 <= observed - previous_observed <=
+                DERIVED_TRACK_FRESHNESS_NS):
+        return None
     raw = _exact_track_raw_shape(track, padding)
     shape = previous.get('shape')
-    if (raw is None or shape is None or shape.is_empty or not shape.is_valid or
-            not shape.buffer(1e-9).covers(raw)):
-        return None
-    return shape
+    if raw is None:return None
+    if (shape is not None and not shape.is_empty and shape.is_valid and
+            shape.buffer(1e-9).covers(raw)):
+        return shape
+    return raw
 
 
 def _continues_mapped_unknown_raw(track, previous, shape, source,
