@@ -134,8 +134,16 @@ def test_possible_batch_hit_falls_back_to_original_first_conflict_context():
     result = planner.plan(fixture['PATH'],
         (fixture['box'](8., -1., 2., 4.),), (0., 0., 0.),
         speed_kmh=60., now_sec=0., observation_stamp_ns=1)
-    assert result['blocked']
-    assert result['reason'] == 'NORMAL_BRAKING_DISTANCE'
+    assert not result['blocked']
+    assert result['points'] == fixture['PATH']
+    assert result['speed_cap_kmh'] == 0.
+    assert result['reason'] == 'NORMAL_CURRENT_RAW_REVALIDATION_HOLD'
     conflict = result['failure_context']['path_conflict']
     assert conflict['phase'] == 'PATH_SWEEP'
     assert conflict['segment_index'] >= 0
+    assert conflict['solid_metadata']['solid_source'] == 'CURRENT_RAW'
+    assert result['failure_context']['original_reason'] == \
+        'NORMAL_BRAKING_DISTANCE'
+    assert result['failure_context']['next_fresh_source_required'] is True
+    assert result['failure_context']['zero_speed_required'] is True
+    assert result['failure_context']['terminal_latch'] is False

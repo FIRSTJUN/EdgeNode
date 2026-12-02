@@ -71,6 +71,45 @@ _namespace=dict(NormalSafetyPlanner.plan.__globals__,Polygon=polygon,
 _plan=FunctionType(NormalSafetyPlanner.plan.__code__,_namespace,'plan',NormalSafetyPlanner.plan.__defaults__,NormalSafetyPlanner.plan.__closure__)
 _plan.__kwdefaults__=NormalSafetyPlanner.plan.__kwdefaults__
 class CachedNormalSafetyPlanner(NormalSafetyPlanner):
+    def _current_raw_braking_hold(self,reference,result):
+        """Keep a fresh raw lookahead stop revalidatable in the integrated FSM.
+
+        Phase A's standalone planner deliberately latches every braking-distance
+        failure.  In the integrated planner that prevents a one-source raw return
+        from clearing, and also prevents a persistent obstacle from reaching the
+        existing static/dynamic response FSM.  The current command remains zero;
+        only a later fresh source may clear or classify the obstacle.
+        """
+        if (not result.get('blocked') or
+                result.get('reason')!='NORMAL_BRAKING_DISTANCE'):
+            return None
+        failure=result.get('failure_context')
+        if not isinstance(failure,dict):return None
+        conflict=failure.get('path_conflict')
+        metadata=(conflict.get('solid_metadata')
+            if isinstance(conflict,dict) else None)
+        source=(metadata.get('solid_source')
+            if isinstance(metadata,dict) else None)
+        if source not in (
+                'CURRENT_RAW','MAPPED_CURRENT_RAW','PENDING_STATIC_RAW'):
+            return None
+        self.state='NORMAL'
+        self.normal_cap=0.
+        self.reason='NORMAL_CURRENT_RAW_REVALIDATION_HOLD'
+        self._failure_context=dict(failure,
+            original_reason='NORMAL_BRAKING_DISTANCE',
+            recovery_basis='NEXT_FRESH_SOURCE_OR_CONFIRMED_STATIC_RESPONSE',
+            current_raw_safety_unchanged=True,
+            next_fresh_source_required=True,
+            zero_speed_required=True,
+            terminal_latch=False)
+        self.normal_debug=dict(getattr(self,'normal_debug',{}),
+            current_raw_revalidation_hold=True,
+            current_raw_source=source,
+            speed_cap_kmh=0.,
+            failure_context=dict(self._failure_context))
+        return self._result(reference)
+
     def plan(self,reference,groups,pose,**kwargs):
         result=_plan(self,reference,groups,pose,**kwargs)
         # Traffic-free NORMAL first evaluates the complete current raw scene.
@@ -85,12 +124,13 @@ class CachedNormalSafetyPlanner(NormalSafetyPlanner):
         provider=getattr(getattr(self,'occupancy',None),'provider',None)
         owner=getattr(provider,'__self__',None)
         retry=getattr(owner,'_retry_mapped_normal_conflict',None)
-        if retry is None or not retry():return result
-        self.state='NORMAL';self.reason='';self._failure_context={}
-        retried=_plan(self,reference,groups,pose,**kwargs)
-        safety=retried.get('phase_a_normal_safety')
-        if isinstance(safety,dict):safety['mapped_conflict_retry']=True
-        return retried
+        if retry is not None and retry():
+            self.state='NORMAL';self.reason='';self._failure_context={}
+            result=_plan(self,reference,groups,pose,**kwargs)
+            safety=result.get('phase_a_normal_safety')
+            if isinstance(safety,dict):safety['mapped_conflict_retry']=True
+        hold=self._current_raw_braking_hold(reference,result)
+        return result if hold is None else hold
     @classmethod
     def from_existing(cls,original):
         result=cls.__new__(cls);result.__dict__.update(original.__dict__);return result

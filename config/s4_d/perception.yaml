@@ -29,7 +29,11 @@ lidar_obstacle_node:
     publish_debug_clouds: false
     roi_max_x: 100.0
     roi_max_y: 40.0
-    roi_min_x: -60.0
+    # Phase-A/main safety owns Ego and the forward route.  The dedicated rear
+    # detector below the integrated launch already owns -60..-3 m traffic;
+    # feeding that same tail through main joins unrelated road returns into
+    # the forward safety component and duplicates clustering work.
+    roi_min_x: -8.0
     roi_min_y: -40.0
     self_mask_half_width_y: 0.8
     self_mask_max_x: 2.0
