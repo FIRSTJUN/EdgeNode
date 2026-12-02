@@ -19,25 +19,36 @@ class CloudCoordinator(Node):
         self.create_subscription(String,'/dynamic_overtake/rear_raw_cloud',self.roof,5)
         for kind,topic in [('main','/perception/lidar_frame'),('roof','/perception/roof_front_lidar_frame')]:
             self.create_subscription(String,topic,lambda msg,k=kind:self.ack(k,msg),5)
-        self.create_timer(.005,self.tick);self.create_timer(.2,self.status)
+        # Source and detector acknowledgements are the only events which can
+        # make a new exact pair dispatchable.  Dispatch from those callbacks;
+        # retain a low-rate timer only to advance the unchanged 350 ms failure
+        # deadline when an acknowledgement never arrives.  The former 5 ms
+        # polling loop consumed a core fraction while no pair state changed.
+        self.create_timer(.05,self.tick);self.create_timer(.2,self.status)
     def main(self,raw):
-        try:self.schedule.add('main',source_stamp(raw),raw)
+        try:self.schedule.add('main',source_stamp(raw),raw);self.tick()
         except (ValueError,TypeError):self.errors+=1
     def roof(self,msg):
         try:
-            value=json.loads(msg.data);self.schedule.add('roof',value['source_ns'],value)
+            value=json.loads(msg.data);self.schedule.add('roof',value['source_ns'],value);self.tick()
         except (ValueError,KeyError,TypeError):self.errors+=1
     def ack(self,kind,msg):
         try:
-            status=json.loads(msg.data)['status'];self.schedule.acknowledge(kind,status['source_stamp_ns'],status['state'].startswith('READY_'))
+            status=json.loads(msg.data)['status'];self.schedule.acknowledge(kind,status['source_stamp_ns'],status['state'].startswith('READY_'));self.tick()
         except (ValueError,KeyError,TypeError):self.errors+=1
     def tick(self):
         pair=self.schedule.take(self.get_clock().now().nanoseconds)
         if pair is None:return
         stamp,raw,roof=pair
         try:
-            main=self.files.write(raw,stamp)
-            self.main_pub.publish(String(data=json.dumps(main,separators=(',',':'))))
+            # F consumes the original main PointCloud2 directly.  Keep its raw
+            # sample in the epoch join, but do not hash and write a second CDR
+            # copy when no coordinated-main detector subscribes.  D/E's
+            # coordinated ingress still sees a subscriber and retains the
+            # byte-identical file/reference transport.
+            if self.main_pub.get_subscription_count():
+                main=self.files.write(raw,stamp)
+                self.main_pub.publish(String(data=json.dumps(main,separators=(',',':'))))
             self.roof_pub.publish(String(data=json.dumps(roof,separators=(',',':'))));self.sent+=1
         except (ValueError,OSError,TypeError):self.errors+=1
     def status(self):

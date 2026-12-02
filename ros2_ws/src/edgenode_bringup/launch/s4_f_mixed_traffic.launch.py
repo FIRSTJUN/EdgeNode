@@ -68,6 +68,8 @@ def generate_launch_description():
             default_value='serialized_priority_rpc'),
         DeclareLaunchArgument('obstacle_worker_cpu_isolation',
             default_value='true'),
+        DeclareLaunchArgument('rear_evidence_on_demand',
+            default_value='true'),
         # Fixed 16-core MORAI host measurement: Planning owns 4--7, MORAI's
         # saturated main thread remains on 11, and the remaining ROS nodes use
         # the disjoint support set below.
@@ -118,6 +120,7 @@ def generate_launch_description():
         'use_source_gps_velocity', 'localization_trace_file',
         'planning_callback_scheduling', 'planning_cpu_affinity',
         'obstacle_worker_cpu_isolation',
+        'rear_evidence_on_demand',
         'support_cpu_affinity',
         'perception_input_scheduling',
         'main_source_ingress',

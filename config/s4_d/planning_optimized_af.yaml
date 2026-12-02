@@ -132,7 +132,12 @@
     obstacle_points_per_cluster: 8
     obstacle_topic: /planning/obstacles
     phase_b_normal_tracking_clearance_enabled: true
-    planning_period_sec: 0.02
+    # Phase A qualified the complete NORMAL planner at 10 Hz.  The integrated
+    # stack had reduced this to 20 ms, but a measured 65 ms NORMAL transaction
+    # then ran almost continuously and competed with sensor delivery.  Keep
+    # the independent 20 Hz sensor watchdog unchanged; only the full route,
+    # collision and speed transaction returns to the proved 10 Hz cadence.
+    planning_period_sec: 0.1
     recommended_speed_topic: /planning/recommended_speed
     route_link_occurrence: -1
     route_node_ids:

@@ -99,6 +99,14 @@ class DynamicPlanningNode(Static20PlanningNode):
         self._coherent_snapshot={};self._d_health_ns=0
         self._d_identity_hold=IdentityHoldState()
         self.traffic={};self.rear={};self.rear_history=RearHistory();self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
+        # Rear ray files are permission evidence for lateral admission, not
+        # NORMAL forward-collision input.  Keep only their latest immutable
+        # references in the ROS callback.  Decoding/sorting up to two complete
+        # clouds is queued on the isolated obstacle worker only when prepared
+        # overtake geometry (or an active overtake) actually needs that proof.
+        self._d_rear_wire=None;self._d_rear_wire_published_ns=0
+        self._d_rear_decode_future=None;self._d_rear_decode_source_ns=None
+        self._d_rear_decode_completed=0
         self._d_tracking_hold=TrackingHoldState()
         super().__init__();old=self.avoidance_planner;old.close()
         self.declare_parameter('phase_d_obstacle_worker_cpu_isolation',False,
@@ -230,6 +238,8 @@ class DynamicPlanningNode(Static20PlanningNode):
             self.tracked_frame_callback,1)
         self.d_tracks_sub=self.create_subscription(String,'/dynamic_overtake/tracking_health',self.tracks,1)
         self.d_rear_sub=self.create_subscription(String,'/dynamic_overtake/rear_scene',self.rear_scene,QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
+        self._d_rear_request_pub=self.create_publisher(String,
+            '/dynamic_overtake/rear_evidence_request',1)
         wakeup=self.get_parameter('phase_d_source_ready_wakeup').value
         if type(wakeup)is not bool:raise ValueError('D_SOURCE_READY_WAKEUP_REQUIRES_BOOLEAN')
         if wakeup:
@@ -478,6 +488,9 @@ class DynamicPlanningNode(Static20PlanningNode):
             # considered only by the following full plan.
             self.target_speed_pub.publish(Float32(data=0.))
         now=self.get_clock().now().nanoseconds;planner=self.avoidance_planner
+        self._advance_rear_decode(
+            getattr(planner,'dynamic',None) is not None or
+            getattr(planner,'_proposal_future',None) is not None)
         phase=validation_phase(planner);costs=self._d_plan_costs[phase]
         dynamic=(getattr(planner,'dynamic',None) is not None or any(t.get('motion') in ('MOVING','UNKNOWN') for t in self.traffic.get('tracks',[])));follow_fallback=False;completed=False
         forced_follow=phase!='active' and getattr(self,'_d_follow_before_optional',False)
@@ -962,14 +975,53 @@ class DynamicPlanningNode(Static20PlanningNode):
                     hold_zero=getattr(self,'_publish_tracking_hold_zero',None)
                     if hold_zero is not None:hold_zero(value,'health')
             except (ValueError,TypeError):self.traffic={}
+    def _advance_rear_decode(self,required):
+        """Collect or queue optional lateral-permission evidence.
+
+        No result grants motion here.  ``DynamicPlanner._rear_proof`` still
+        applies every source-age, pose, road and ray predicate in the owner
+        process.  Missing, delayed or failed worker output therefore remains
+        fail-closed while NORMAL's main-LiDAR collision path stays live.
+        """
+        self._d_rear_request_pub.publish(String(data=json.dumps(dict(
+            published_ns=self.get_clock().now().nanoseconds,
+            required=bool(required)),separators=(',',':'))))
+        future=self._d_rear_decode_future
+        if future is not None and future.done():
+            try:
+                decoded=future.result()
+                if (decoded.get('evidence_published_ns',0)>
+                        self.rear.get('evidence_published_ns',0)):
+                    self.rear=decoded
+                    self.rear_history.update(decoded['rear_sensors'],
+                        self.get_clock().now().nanoseconds,
+                        self.traffic.get('tracker_session_id'))
+                    self._d_rear_decode_completed+=1
+            except Exception:
+                self.rear_errors+=1;self.rear={}
+            self._d_rear_decode_future=None
+            future=None
+        if not required or future is not None:return
+        value=self._d_rear_wire
+        published=(value or {}).get('published_ns',0)
+        if (not value or published<=0 or
+                published==self._d_rear_decode_source_ns):return
+        executor=getattr(self.avoidance_planner,'_proposal_executor',None)
+        if executor is None:return
+        self._d_rear_decode_source_ns=published
+        try:self._d_rear_decode_future=executor.submit(decode_scene,value)
+        except Exception:
+            self.rear_errors+=1;self.rear={}
+
     def rear_scene(self,msg):
         with self._d_input_lock:
             try:
                 value=json.loads(msg.data)
                 if value.get('implementation_sha256')!=implementation_sha256():raise ValueError('rear worker fingerprint mismatch')
-                if value.get('published_ns',0)>self.rear.get('evidence_published_ns',0):
-                    self.rear=decode_scene(value)
-                    self.rear_history.update(self.rear['rear_sensors'],self.get_clock().now().nanoseconds,self.traffic.get('tracker_session_id'))
+                published=value.get('published_ns',0)
+                if published>self._d_rear_wire_published_ns:
+                    self._d_rear_wire=value
+                    self._d_rear_wire_published_ns=published
             except (ValueError,TypeError,KeyError,OSError):self.rear_errors+=1;self.rear={}
     def coverage(self):
         value=dict(self.rear);now=self.get_clock().now().nanoseconds;ns=value.get('evidence_published_ns');fresh=type(ns)is int and -.05<=(now-ns)/1e9<=.6
@@ -992,7 +1044,7 @@ class DynamicPlanningNode(Static20PlanningNode):
             bounds_backend=BASIS
         coverage=self.coverage();rear={k:v for k,v in coverage.items() if k not in ('rear_sensors','auxiliary_groups')}
         rear['sensors']=[{k:v for k,v in row.items() if k!='ray'}|dict(source_ns=row['ray'].source_ns) for row in coverage['rear_sensors']];rear['current_rear_footprints']=len(coverage['auxiliary_groups'])
-        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,obstacle_execution=self._d_obstacle_execution,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_ready_wakeup=self._d_source_wakeup.snapshot() if self._d_source_wakeup is not None else None,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),active_minimum_source_slack_sec=getattr(self,'_d_active_minimum_source_slack_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),identity_hold=self._d_identity_hold.snapshot(),tracking_hold=self._d_tracking_hold.snapshot(),kinematic_time_hold=self.avoidance_planner.time_uncertainty_hold_snapshot(),bounded_past_pose=self._d_bounded_past_pose_contract,follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,timing_trace_file=self._d_timing_trace.path if self._d_timing_trace is not None else '',timing_trace_error=self._d_timing_trace.error if self._d_timing_trace is not None else None,observation_memory_backend=memory_backend,observation_bounds_backend=bounds_backend,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,prediction_time_basis=prediction_basis,actor_api_used=False))))
+        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,obstacle_execution=self._d_obstacle_execution,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,rear_decode=dict(on_demand=True,pending_published_ns=self._d_rear_wire_published_ns,inflight=self._d_rear_decode_future is not None,completed=self._d_rear_decode_completed),d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_ready_wakeup=self._d_source_wakeup.snapshot() if self._d_source_wakeup is not None else None,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),active_minimum_source_slack_sec=getattr(self,'_d_active_minimum_source_slack_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),identity_hold=self._d_identity_hold.snapshot(),tracking_hold=self._d_tracking_hold.snapshot(),kinematic_time_hold=self.avoidance_planner.time_uncertainty_hold_snapshot(),bounded_past_pose=self._d_bounded_past_pose_contract,follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,timing_trace_file=self._d_timing_trace.path if self._d_timing_trace is not None else '',timing_trace_error=self._d_timing_trace.error if self._d_timing_trace is not None else None,observation_memory_backend=memory_backend,observation_bounds_backend=bounds_backend,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,prediction_time_basis=prediction_basis,actor_api_used=False))))
 
 def main(args=None):
     import faulthandler,signal

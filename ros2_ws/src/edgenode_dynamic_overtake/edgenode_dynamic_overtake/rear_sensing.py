@@ -9,6 +9,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile,ReliabilityPolicy,qos_profile_sensor_data
+from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import PointCloud2,Imu
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String
@@ -20,7 +21,7 @@ from .auxiliary_frame import AuxiliaryAdmission
 from .ray_transport import RayFiles,read as read_ray_file,verify_inline
 from .provenance import implementation_sha256
 from .fixed_sensor_calibration import sensor_profiles,SNAPSHOT,SNAPSHOT_SHA256
-from .raw_cloud_transport import read_cloud
+from .raw_cloud_transport import read_cloud,source_stamp
 from .imu_transport import attach
 from rcl_interfaces.msg import ParameterDescriptor
 
@@ -43,16 +44,52 @@ class RearSensingNode(Node):
         self.declare_parameter('sensor_snapshot_file',str(SNAPSHOT),ParameterDescriptor(read_only=True))
         self.declare_parameter('sensor_snapshot_sha256',SNAPSHOT_SHA256,ParameterDescriptor(read_only=True))
         self.sensor_profiles=sensor_profiles(self.get_parameter('sensor_snapshot_file').value,self.get_parameter('sensor_snapshot_sha256').value);self.frame_faults={}
+        self.on_demand=self.declare_parameter('d_rear_evidence_on_demand',False,
+            ParameterDescriptor(read_only=True)).value
+        if type(self.on_demand)is not bool:raise ValueError('D_REAR_EVIDENCE_ON_DEMAND_REQUIRES_BOOLEAN')
+        self.request_required=not self.on_demand;self.request_received_ns=None;self.request_published_ns=None
+        self.main_raw_latest=None;self.roof_reference_latest=None
         self.ray_files=RayFiles()
         self.archive_pub=self.create_publisher(String,'/dynamic_overtake/rear_ray_evidence',QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
         self.pub=self.create_publisher(String,'/dynamic_overtake/rear_scene',QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
         self.create_subscription(Imu,'/Imu',self.imu,QoSProfile(depth=50,reliability=ReliabilityPolicy.BEST_EFFORT))
         self._d_imu_subscription=attach(self,self.imu)
-        self.create_subscription(PointCloud2,'/lidar/points',lambda msg:self.cloud('main',msg),QoSProfile(depth=5,reliability=ReliabilityPolicy.BEST_EFFORT))
+        main_qos=QoSProfile(depth=5,reliability=ReliabilityPolicy.BEST_EFFORT)
+        if self.on_demand:
+            self.create_subscription(PointCloud2,'/lidar/points',self.main_raw,
+                main_qos,raw=True)
+        else:
+            self.create_subscription(PointCloud2,'/lidar/points',
+                lambda msg:self.cloud('main',msg),main_qos)
         self.create_subscription(String,'/dynamic_overtake/rear_raw_cloud',self.roof_reference,5)
+        if self.on_demand:
+            self.create_subscription(String,'/dynamic_overtake/rear_evidence_request',self.request,1)
         self.aux_sub=self.create_subscription(String,'/perception/rear_lidar_frame',self.rear_frame,1)
         self.create_timer(.02,self.process);self.create_timer(.1,self.publish)
+    def request(self,msg):
+        try:
+            value=json.loads(msg.data);now=self.get_clock().now().nanoseconds
+            published=value['published_ns'];required=value['required']
+            if (type(published)is not int or type(required)is not bool or
+                    not -.05<=(now-published)/1e9<=.6):raise ValueError('stale rear evidence request')
+            self.request_required=required;self.request_received_ns=now;self.request_published_ns=published
+            if not required:self.frames.clear()
+        except (ValueError,TypeError,KeyError):
+            self.errors+=1
+    def evidence_active(self,now):
+        if not getattr(self,'on_demand',False):return True
+        received=getattr(self,'request_received_ns',None);published=getattr(self,'request_published_ns',None)
+        return bool(getattr(self,'request_required',False) and
+            type(received)is int and 0<=now-received<=600_000_000 and
+            type(published)is int and -.05<=(now-published)/1e9<=.6)
+    def main_raw(self,raw):
+        try:
+            ns=source_stamp(raw);now=self.get_clock().now().nanoseconds
+            if not -.05<=(now-ns)/1e9<=.6:return
+            current=getattr(self,'main_raw_latest',None)
+            if current is None or ns>current[0]:self.main_raw_latest=(ns,raw)
+        except (ValueError,TypeError):self.errors+=1
     def odom(self,msg):
         if msg.header.frame_id.lstrip('/')!='map':return
         p=msg.pose.pose.position;q=msg.pose.pose.orientation;ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
@@ -72,14 +109,41 @@ class RearSensingNode(Node):
         if not -.05<=(self.get_clock().now().nanoseconds-ns)/1e9<=.6:return
         if ns<=self.frames.get(kind,{}).get('source_ns',0):return
         # Keep recent unmatched frames: IMU/odometry can arrive after XYZ.
+        if getattr(self,'on_demand',False) and not self.evidence_active(
+                self.get_clock().now().nanoseconds):
+            for key in [key for key in self.pending if key[0]==kind]:del self.pending[key]
         self.pending[(kind,ns)]=msg
     def roof_reference(self,msg):
-        try:self.cloud('roof',read_cloud(json.loads(msg.data)))
+        try:
+            reference=json.loads(msg.data)
+            if getattr(self,'on_demand',False):
+                ns=reference['source_ns'];now=self.get_clock().now().nanoseconds
+                if type(ns)is not int or not -.05<=(now-ns)/1e9<=.6:return
+                current=getattr(self,'roof_reference_latest',None)
+                if current is None or ns>current['source_ns']:
+                    self.roof_reference_latest=reference
+                return
+            self.cloud('roof',read_cloud(reference))
         except (ValueError,TypeError,KeyError,OSError):self.errors+=1
     def rear_frame(self,msg):
         if self.auxiliary.accept(msg.data,self.get_clock().now().nanoseconds):self.publish(archive=False,drain=False)
     def process(self):
         now=self.get_clock().now().nanoseconds
+        if not self.evidence_active(now):
+            self.frames.clear()
+            latest={}
+            for (kind,ns),msg in self.pending.items():
+                if ns>latest.get(kind,(0,None))[0]:latest[kind]=(ns,msg)
+            self.pending={(kind,ns):msg for kind,(ns,msg) in latest.items()}
+            return
+        if getattr(self,'on_demand',False):
+            main=getattr(self,'main_raw_latest',None);self.main_raw_latest=None
+            roof=getattr(self,'roof_reference_latest',None);self.roof_reference_latest=None
+            try:
+                if main is not None:
+                    self.cloud('main',deserialize_message(main[1],PointCloud2))
+                if roof is not None:self.cloud('roof',read_cloud(roof))
+            except (ValueError,TypeError,KeyError,OSError):self.errors+=1
         for (kind,ns),msg in sorted(list(self.pending.items()),key=lambda row:row[0][1]):
             if not -.05<=(now-ns)/1e9<=.6:del self.pending[(kind,ns)];continue
             pose=self.ego.sample(ns);att=min(self.attitudes,key=lambda row:abs(row[0]-ns)) if self.attitudes else None
@@ -100,11 +164,13 @@ class RearSensingNode(Node):
         if drain:
             with self.aux_sub.handle:taken=self.aux_sub.handle.take_message(self.aux_sub.msg_type,self.aux_sub.raw)
             if taken is not None:self.auxiliary.accept(taken[0].data,self.get_clock().now().nanoseconds)
-        now=self.get_clock().now().nanoseconds;sensors=[v for v in self.frames.values() if -.05<=(now-v['source_ns'])/1e9<=.6]
+        now=self.get_clock().now().nanoseconds;active=self.evidence_active(now)
+        sensors=([v for v in self.frames.values() if -.05<=(now-v['source_ns'])/1e9<=.6]
+            if active else [])
         auxiliary=self.auxiliary.snapshot(now);ns=auxiliary['source_ns']
-        ready=bool(auxiliary['ready'] and any(row['name']=='d_roof_hdl64' for row in sensors));groups=auxiliary['groups']
+        ready=bool(active and auxiliary['ready'] and any(row['name']=='d_roof_hdl64' for row in sensors));groups=auxiliary['groups'] if active else []
         faults=getattr(self,'frame_faults',{})
-        value=dict(implementation_sha256=implementation_sha256(),actor_api_used=False,published_ns=now,sensors=sensors,auxiliary_ready=ready and not faults,auxiliary_source_ns=ns,auxiliary_reason=auxiliary['reason'],auxiliary_status_state=auxiliary['status_state'],auxiliary_groups=groups,errors=self.errors,pending_frames=len(self.pending),fixed_sensor_snapshot_sha256=SNAPSHOT_SHA256,fixed_sensor_faults=faults)
+        value=dict(implementation_sha256=implementation_sha256(),actor_api_used=False,published_ns=now,sensors=sensors,auxiliary_ready=ready and not faults,auxiliary_source_ns=ns,auxiliary_reason=(auxiliary['reason'] if active else 'D_REAR_EVIDENCE_NOT_REQUESTED'),auxiliary_status_state=auxiliary['status_state'],auxiliary_groups=groups,errors=self.errors,pending_frames=len(self.pending),on_demand=getattr(self,'on_demand',False),request_active=active,fixed_sensor_snapshot_sha256=SNAPSHOT_SHA256,fixed_sensor_faults=faults)
         small=dict(value,sensors=[{k:v for k,v in row.items() if k!='xyz_f64_le'} for row in sensors])
         self.pub.publish(String(data=json.dumps(small,allow_nan=False,separators=(',',':'))))
         if archive and self.archive_pub.get_subscription_count():self.archive_pub.publish(String(data=json.dumps(value,allow_nan=False,separators=(',',':'))))

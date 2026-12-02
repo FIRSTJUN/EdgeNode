@@ -314,6 +314,52 @@ def test_rear_cloud_waits_for_later_source_pose_and_attitude_without_inventing_a
     restored=decode_scene(dict(sensors=[row],auxiliary_ready=True));ray=restored['rear_sensors'][0]['ray']
     assert ray.source_ns==ns and np.array_equal(ray.xyz,np.array([[-10.,3.,-2.],[-20.,6.,-4.]])[np.argsort(np.arctan2([3.,6.],[-10.,-20.]))])
 
+def test_on_demand_rear_ray_processing_requires_a_fresh_positive_request():
+    import json
+    from std_msgs.msg import String
+    from edgenode_dynamic_overtake.rear_sensing import RearSensingNode
+    worker=RearSensingNode.__new__(RearSensingNode);now=[2_000_000_000]
+    worker.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now[0]))
+    worker.on_demand=True;worker.request_required=False
+    worker.request_received_ns=None;worker.request_published_ns=None
+    worker.pending={('roof',1_900_000_000):object()};worker.frames={'roof':dict(source_ns=1_900_000_000)};worker.errors=0
+    worker.process()
+    assert not worker.frames and worker.pending and not worker.evidence_active(now[0])
+    worker.request(String(data=json.dumps(dict(published_ns=now[0],required=True))))
+    assert worker.evidence_active(now[0])
+    now[0]+=600_000_001
+    assert not worker.evidence_active(now[0])
+    worker.request(String(data=json.dumps(dict(published_ns=now[0],required=False))))
+    assert not worker.evidence_active(now[0]) and not worker.frames
+
+def test_on_demand_main_cdr_is_deserialized_only_after_a_fresh_request():
+    import json
+    from collections import deque
+    from rclpy.serialization import serialize_message
+    from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
+    from std_msgs.msg import Header,String
+    from edgenode_dynamic_tracking.ego_history import EgoHistory
+    from edgenode_dynamic_overtake.rear_sensing import RearSensingNode
+    worker=RearSensingNode.__new__(RearSensingNode);ns=2_000_000_000
+    worker.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=ns+100_000_000))
+    worker.on_demand=True;worker.request_required=False
+    worker.request_received_ns=None;worker.request_published_ns=None
+    worker.main_raw_latest=None;worker.roof_reference_latest=None
+    worker.ego=EgoHistory();worker.attitudes=deque();worker.pending={};worker.frames={}
+    worker.frame_faults={};worker.errors=0
+    h=Header();h.stamp.sec=2;h.frame_id='/map'
+    raw=serialize_message(create_cloud_xyz32(h,[[-10.,0.,-1.],[-20.,1.,-2.]]))
+    worker.main_raw(raw);worker.process()
+    assert worker.main_raw_latest is not None and not worker.pending and not worker.frames
+    worker.ego.add(ns-20_000_000,(10.,20.,0.),5.)
+    worker.ego.add(ns+20_000_000,(10.2,20.,0.),5.)
+    worker.attitudes.append((ns,0.,0.))
+    worker.request(String(data=json.dumps(dict(
+        published_ns=ns+100_000_000,required=True))))
+    worker.process()
+    assert worker.main_raw_latest is None and not worker.pending
+    assert worker.frames['main']['source_ns']==ns and worker.errors==0
+
 def test_speed_envelope_also_rejects_a_rear_vehicle_which_only_conflicts_at_lower_ego_speed():
     body=sonata_geometry();points=[(float(i),0.,0.) for i in range(81)];track=lead()
     track.update(center_xy=(-8.,0.),velocity_xy_mps=(15/3.6,0.),covariance=np.eye(4).tolist(),road_motion_conditioned=True)
@@ -424,15 +470,26 @@ def test_late_lane_position_is_safe_infeasibility_and_native_tail_covers_timed_h
 
 def test_queued_rear_admission_precedes_planning_and_late_old_callback_cannot_roll_source_back(monkeypatch):
     import json,threading
+    from concurrent.futures import Future
     from std_msgs.msg import String
     import edgenode_dynamic_overtake.node as module
     node=module.DynamicPlanningNode.__new__(module.DynamicPlanningNode)
     node._d_input_lock=threading.RLock();node._d_drained=0;node.traffic={'source_stamp_ns':1_900_000_000,'tracker_session_id':'test'};node.rear={};node.rear_history=module.RearHistory();node.rear_errors=0
+    node._d_rear_wire=None;node._d_rear_wire_published_ns=0
+    node._d_rear_decode_future=None;node._d_rear_decode_source_ns=None
+    node._d_rear_decode_completed=0
     now=2_000_000_000
     node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now))
     monkeypatch.setattr(module,'implementation_sha256',lambda:'test')
     def scene(pub,source):return String(data=json.dumps(dict(implementation_sha256='test',published_ns=pub,auxiliary_source_ns=source,auxiliary_ready=True)))
     monkeypatch.setattr(module,'decode_scene',lambda v:dict(evidence_published_ns=v['published_ns'],auxiliary_source_ns=v['auxiliary_source_ns'],auxiliary_ready=True,auxiliary_groups=[],rear_sensors=[dict(name='d_roof_hdl64',ray=RaySupport([[-10.,0.,-2.]],v['auxiliary_source_ns']))]))
+    class Executor:
+        def __init__(self):self.values=[]
+        def submit(self,fn,value):
+            self.values.append(value);future=Future();future.set_result(fn(value));return future
+    executor=Executor();node.avoidance_planner=SimpleNamespace(_proposal_executor=executor)
+    requests=[];node._d_rear_request_pub=SimpleNamespace(
+        publish=lambda msg:requests.append(json.loads(msg.data)))
     class Handle:
         def __init__(self,msg):self.msg=msg
         def __enter__(self):return self
@@ -441,9 +498,17 @@ def test_queued_rear_admission_precedes_planning_and_late_old_callback_cannot_ro
     old=scene(now-300_000_000,now-700_000_000);new=scene(now-10_000_000,now-100_000_000)
     node.rear_scene(old);assert not node.coverage()['auxiliary_ready']
     node.d_rear_sub=SimpleNamespace(handle=Handle(new),msg_type=String,raw=False)
-    node.drain_d_inputs();assert node.coverage()['auxiliary_ready'] and node._d_drained==1
+    node.drain_d_inputs();node._advance_rear_decode(False)
+    assert not node.coverage()['auxiliary_ready'] and not executor.values
+    node._advance_rear_decode(True);node._advance_rear_decode(True)
+    assert node.coverage()['auxiliary_ready'] and node._d_drained==1
+    assert executor.values==[json.loads(new.data)]
     node.rear_scene(old);assert node.rear['auxiliary_source_ns']==now-100_000_000
-    node.rear_scene(scene(now,now-700_000_000));assert not node.coverage()['auxiliary_ready']
+    node.rear_scene(scene(now,now-700_000_000))
+    node._advance_rear_decode(True);node._advance_rear_decode(True)
+    assert not node.coverage()['auxiliary_ready']
+    assert requests[0]['required'] is False and any(
+        request['required'] is True for request in requests[1:])
 
 
 def test_lane_clearance_uses_more_space_without_shrinking_vehicle_or_uncertainty():
