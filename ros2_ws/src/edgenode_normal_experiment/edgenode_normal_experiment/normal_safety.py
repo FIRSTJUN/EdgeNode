@@ -14,6 +14,8 @@ from edgenode_planning.static_obstacle_planner import StaticObstaclePlanner
 from edgenode_planning.avoidance_geometry import obstacle_polygons,inflate,swept_body
 from edgenode_planning.lane_geometry import PolylineIndex,sample
 from edgenode_planning.lattice_path import poses
+from edgenode_planning.normal_occlusion import \
+    PHASE_A_NORMAL_VISIBILITY_AUTHORITY
 from .provenance import implementation_sha256
 from .observation_memory import NormalObservationMemory
 
@@ -101,7 +103,8 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         result=super()._result(path,speed_cap=None)
         result.update(active=self.state=='BLOCKED',speed_cap_kmh=0. if self.state=='BLOCKED' else self.normal_cap,
             selected_strategy='NORMAL_SAFETY_ONLY',static_avoidance_method='NONE_PHASE_A',
-            phase_a_implementation_sha256=implementation_sha256(),phase_a_normal_safety=self.normal_debug)
+            phase_a_implementation_sha256=implementation_sha256(),phase_a_normal_safety=self.normal_debug,
+            phase_a_normal_visibility_authority=PHASE_A_NORMAL_VISIBILITY_AUTHORITY)
         return result
     def needs_validation_stop(self,reference,groups):
         # This NORMAL adapter checks the admitted frame synchronously before
@@ -338,6 +341,7 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         self._path_obstacle_count=int(conflict is not None)
         required=speed/3.6*self.config.reaction_time_s+(speed/3.6)**2/(2*self.config.deceleration_mps2)
         self._distance_context=dict(scope='NORMAL_ONLY_NO_LATERAL_MANEUVER',available_distance_m=conflict,required_stopping_m=required,speed_kmh=speed,body_clearance_m=self._min_clearance,path_conflict=path_conflict_context)
+        path_conflict_cap=None
         if conflict is not None:
             if conflict<=required:
                 timing['total']=(time.perf_counter()-began)*1000.
@@ -348,7 +352,8 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
                         self._failure_context,'NORMAL_BRAKING_DISTANCE')
                 return self._block('NORMAL_BRAKING_DISTANCE')
             available=max(0.,conflict-2.);a=self.config.deceleration_mps2;reaction=1.1
-            self.normal_cap=3.6*(math.sqrt((a*reaction)**2+2*a*available)-a*reaction)
+            path_conflict_cap=3.6*(math.sqrt((a*reaction)**2+2*a*available)-a*reaction)
+            self.normal_cap=path_conflict_cap
         # Same strict 2D full-body occlusion model, now against the exact SAME
         # retained observations used by collision safety. No fresh-looking age.
         source=(pose[0]+1.19*math.cos(pose[2]),pose[1]+1.19*math.sin(pose[2]))
@@ -364,11 +369,12 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
                 yield distance,shape
         visibility=_first_visibility_occlusion(
             tree,source,visibility_samples())
+        visibility_cap=None
         if visibility is not None:
             a=self.config.deceleration_mps2;reaction=1.7 # original 1.1 + unchanged worst-case .6 source age
-            cap=3.6*(math.sqrt((a*reaction)**2+2*a*max(0.,visibility-1.))-a*reaction)
-            self.normal_cap=cap if self.normal_cap is None else min(self.normal_cap,cap)
+            visibility_cap=3.6*(math.sqrt((a*reaction)**2+2*a*max(0.,visibility-1.))-a*reaction)
+            self.normal_cap=visibility_cap if self.normal_cap is None else min(self.normal_cap,visibility_cap)
         timing['visibility']=(time.perf_counter()-mark)*1000.
         timing['total']=(time.perf_counter()-began)*1000.
-        self.normal_debug=dict(lateral_planning_enabled=False,occupancy='CURRENT_PLUS_CONFIRMED_STATIC',observation_memory=self.occupancy.debug,memory_cells=len(self.occupancy.cells),first_conflict_distance_m=conflict,visible_distance_m=visibility,speed_cap_kmh=self.normal_cap,elapsed_ms=(time.perf_counter()-began)*1000)
+        self.normal_debug=dict(lateral_planning_enabled=False,occupancy='CURRENT_PLUS_CONFIRMED_STATIC',observation_memory=self.occupancy.debug,memory_cells=len(self.occupancy.cells),first_conflict_distance_m=conflict,path_conflict_speed_cap_kmh=path_conflict_cap,visible_distance_m=visibility,visibility_speed_cap_kmh=visibility_cap,speed_cap_kmh=self.normal_cap,elapsed_ms=(time.perf_counter()-began)*1000)
         return self._result(reference)

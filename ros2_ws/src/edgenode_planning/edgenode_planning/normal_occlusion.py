@@ -9,6 +9,41 @@ from .avoidance_geometry import obstacle_polygons,inflate,intersects,polygon_bou
 from .lane_geometry import arc,sample,PolylineIndex
 
 
+PHASE_A_NORMAL_VISIBILITY_AUTHORITY = \
+    'PHASE_A_CURRENT_PLUS_CONFIRMED_STATIC_EXACT_V1'
+
+
+def phase_a_normal_occlusion_state(result):
+    """Reuse Phase A's stricter visibility result when its contract is explicit.
+
+    A missing or different contract deliberately falls back to the legacy raw
+    occlusion calculation.  Once the exact contract is advertised, malformed
+    evidence is rejected instead of silently weakening the speed bound.
+    """
+    if not isinstance(result,dict) or result.get('state')!='NORMAL':return None
+    if result.get('phase_a_normal_visibility_authority') != \
+            PHASE_A_NORMAL_VISIBILITY_AUTHORITY:return None
+    debug=result.get('phase_a_normal_safety')
+    if not isinstance(debug,dict):raise ValueError('invalid Phase A visibility evidence')
+    values={name:debug.get(name) for name in (
+        'visibility_speed_cap_kmh','path_conflict_speed_cap_kmh',
+        'visible_distance_m','first_conflict_distance_m')}
+    for name,value in values.items():
+        if value is not None and (isinstance(value,bool) or
+                not isinstance(value,(int,float)) or
+                not math.isfinite(value) or value<0.):
+            raise ValueError('invalid Phase A '+name)
+    cap=values['visibility_speed_cap_kmh']
+    return dict(limited=cap is not None,speed_cap_kmh=cap,
+        reason=('PHASE_A_VISIBILITY_LIMIT' if cap is not None else
+            'PHASE_A_VISIBILITY_CLEAR'),
+        authority=PHASE_A_NORMAL_VISIBILITY_AUTHORITY,
+        visible_distance_m=values['visible_distance_m'],
+        path_conflict_distance_m=values['first_conflict_distance_m'],
+        path_conflict_speed_cap_kmh=values['path_conflict_speed_cap_kmh'],
+        normal_safety_speed_cap_kmh=debug.get('speed_cap_kmh'))
+
+
 def occlusion_limit(reference,groups,pose,body,*,deceleration_mps2,source_age_s,
                     sensor_forward_m,tracking_margin_m=.15,response_time_s=1.1,spacing_m=2.,native_geometry=False):
     values=(*pose,deceleration_mps2,source_age_s,sensor_forward_m,tracking_margin_m,response_time_s,spacing_m)

@@ -22,6 +22,22 @@ def _finite_number(value):
         return False
 
 
+def release_limited_speed(requested_kmh,previous_kmh,elapsed_s,
+                          acceleration_mps2):
+    """Apply only an upward target slew; every lower safety cap is immediate."""
+    values=(requested_kmh,elapsed_s,acceleration_mps2)
+    if (not all(_finite_number(value) for value in values) or
+            requested_kmh<0. or elapsed_s<0. or acceleration_mps2<0.):
+        return None
+    if previous_kmh is None or acceleration_mps2==0.:
+        return float(requested_kmh)
+    if not _finite_number(previous_kmh) or previous_kmh<0.:
+        return None
+    if requested_kmh<=previous_kmh:return float(requested_kmh)
+    return min(float(requested_kmh),float(previous_kmh)+
+        3.6*float(acceleration_mps2)*float(elapsed_s))
+
+
 def _distance_median(curvatures, positions, path_length, window_m):
     """Median by metres of support, so dense vertices do not outweigh a road.
 

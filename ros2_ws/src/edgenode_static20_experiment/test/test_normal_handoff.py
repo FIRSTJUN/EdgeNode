@@ -19,6 +19,7 @@ def test_clear_normal_path_keeps_phase_a_guard_and_never_invokes_lateral_plannin
         result=p.plan(PATH,[],(0.,0.,0.),speed_kmh=60.,now_sec=0.,observation_stamp_ns=1)
         assert not result['blocked'] and not result['active'] and result['points']==PATH
         assert result['phase_a_normal_guard_implementation_sha256'] and result['phase_b_implementation_sha256']
+        assert result['phase_a_normal_visibility_authority']
     finally:p.close()
 
 

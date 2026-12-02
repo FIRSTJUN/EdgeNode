@@ -632,6 +632,20 @@ def bare_planner(value, classifier, record):
     return planner
 
 
+def test_planning_transaction_reuses_exact_mapped_snapshot_without_second_provider_take():
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    pinned=dict(source_stamp_ns=123,tracker_session_id='session')
+    planner._planning_transaction_value=pinned
+    planner._raw_traffic_provider=lambda:(_ for _ in ()).throw(
+        AssertionError('transaction performed a second provider take'))
+    planner._last_mapped_filter_timing_ms={}
+    assert planner._mapped_traffic_value() is pinned
+    assert planner._last_mapped_filter_timing_ms[
+        'transaction_snapshot_reused'] is True
+    assert planner._last_mapped_filter_timing_ms[
+        'transaction_source_ns']==123
+
+
 def test_traffic_free_sources_classify_only_on_current_corridor_demand():
     classifier,value,_,_=island_fixture()
     source=time.time_ns()

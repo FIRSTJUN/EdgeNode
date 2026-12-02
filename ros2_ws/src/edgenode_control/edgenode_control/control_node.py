@@ -16,6 +16,16 @@ def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def directionally_consistent_pedal(pedal: float,speed_error_kmh: float,
+                                   deadband_kmh: float):
+    """Let D damp a pedal demand, but never reverse its physical direction."""
+    if (not all(math.isfinite(value) for value in
+            (pedal,speed_error_kmh,deadband_kmh)) or deadband_kmh<0.):
+        return None
+    if abs(speed_error_kmh)<=deadband_kmh:return 0.
+    return max(0.,pedal) if speed_error_kmh>0. else min(0.,pedal)
+
+
 class PID:
     def __init__(self, kp: float, ki: float, kd: float, integral_limit: float):
         self.kp = kp
@@ -25,14 +35,18 @@ class PID:
         self.integral = 0.0
         self.prev_error = None
         self.prev_measurement = None
+        self.prev_measurement_stamp_ns = None
+        self.measurement_derivative = 0.0
 
     def reset(self):
         self.integral = 0.0
         self.prev_error = None
         self.prev_measurement = None
+        self.prev_measurement_stamp_ns = None
+        self.measurement_derivative = 0.0
 
     def update(self, error: float, dt: float, output_limits=None,
-               measurement=None) -> float:
+               measurement=None,measurement_stamp_ns=None) -> float:
         if dt <= 1e-6:
             dt = 1e-3
 
@@ -48,9 +62,30 @@ class PID:
             # differentiating that step produced a full brake/accelerator
             # reversal even while measured speed was continuous.  Explicit
             # zero-speed safety commands still bypass the PID below.
-            if self.prev_measurement is not None:
-                derivative = -(measurement - self.prev_measurement) / dt
-            self.prev_measurement = measurement
+            if measurement_stamp_ns is None:
+                if self.prev_measurement is not None:
+                    derivative = -(measurement - self.prev_measurement) / dt
+                self.prev_measurement = measurement
+            elif (type(measurement_stamp_ns) is not int or
+                    measurement_stamp_ns<0):
+                return math.nan
+            elif self.prev_measurement_stamp_ns is None:
+                self.prev_measurement=measurement
+                self.prev_measurement_stamp_ns=measurement_stamp_ns
+                self.measurement_derivative=0.
+            elif measurement_stamp_ns>self.prev_measurement_stamp_ns:
+                measurement_dt=(measurement_stamp_ns-
+                    self.prev_measurement_stamp_ns)/1e9
+                self.measurement_derivative=-(measurement-
+                    self.prev_measurement)/measurement_dt
+                self.prev_measurement=measurement
+                self.prev_measurement_stamp_ns=measurement_stamp_ns
+            elif measurement_stamp_ns<self.prev_measurement_stamp_ns:
+                # Relocation/source-clock reset starts a new derivative epoch.
+                self.prev_measurement=measurement
+                self.prev_measurement_stamp_ns=measurement_stamp_ns
+                self.measurement_derivative=0.
+            derivative=self.measurement_derivative
         self.prev_error = error
         output=self.kp*error+self.ki*proposed+self.kd*derivative
         if output_limits is not None:
@@ -105,6 +140,7 @@ class ControlNode(Node):
             ('speed_ki', 0.015),
             ('speed_kd', 0.02),
             ('speed_integral_limit', 12.0),
+            ('speed_error_deadband_kmh', 0.5),
             ('max_accel_cmd', 0.60),
             ('max_brake_cmd', 0.80),
         ]:
@@ -136,6 +172,7 @@ class ControlNode(Node):
         self.local_path_stamp_ns = None
         self.localization_stamp_ns = None
         self.status_stamp_ns = None
+        self.speed_measurement_stamp_ns = None
         self.last_control_ns = self.get_clock().now().nanoseconds
 
         self.pure_pursuit = PurePursuit(
@@ -228,6 +265,7 @@ class ControlNode(Node):
         self.latest_pose = (position.x, position.y, yaw)
 
     def status_cb(self, msg: EgoVehicleStatus):
+        received_ns=self.now_ns()
         vx = float(msg.velocity.x)
         vy = float(msg.velocity.y)
         vz = float(msg.velocity.z)
@@ -239,7 +277,12 @@ class ControlNode(Node):
                 or sign not in (-1.,1.) or abs(angle)>self.get_parameter('max_wheel_angle_rad').value+1e-6):
             self.measured_curvature=math.nan
         else:self.measured_curvature=math.tan(angle/sign)/wheelbase
-        self.status_stamp_ns = self.now_ns()
+        header=getattr(msg,'header',None);stamp=getattr(header,'stamp',None)
+        source_ns=(int(getattr(stamp,'sec',0))*1_000_000_000+
+            int(getattr(stamp,'nanosec',0))) if stamp is not None else 0
+        self.speed_measurement_stamp_ns=(source_ns
+            if source_ns>0 else received_ns)
+        self.status_stamp_ns = received_ns
 
     def control_loop(self):
         now = self.now_ns()
@@ -347,9 +390,15 @@ class ControlNode(Node):
             max_brake = float(self.get_parameter('max_brake_cmd').value)
             pedal = self.speed_pid.update(speed_error, dt,
                 output_limits=(-max_brake,max_accel),
-                measurement=self.current_speed_kmh)
-            if not math.isfinite(pedal):
+                measurement=self.current_speed_kmh,
+                measurement_stamp_ns=self.speed_measurement_stamp_ns)
+            deadband=float(self.get_parameter(
+                'speed_error_deadband_kmh').value)
+            pedal=directionally_consistent_pedal(
+                pedal,speed_error,deadband)
+            if pedal is None:
                 self.publish_safe_stop();self.speed_pid.reset();return
+            if abs(speed_error)<=deadband:self.speed_pid.integral=0.
 
             accel = clamp(pedal, 0.0, max_accel)
             brake = clamp(-pedal, 0.0, max_brake)

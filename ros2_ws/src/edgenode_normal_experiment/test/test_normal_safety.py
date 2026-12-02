@@ -87,6 +87,8 @@ def test_normal_clear_road_keeps_original_path_and_never_activates_lateral_mode(
     assert not result['blocked'] and not result['active'] and result['points']==PATH
     assert result['entry_commits']==result['return_commits']==result['generated_transition_count']==0
     assert result['static_avoidance_method']=='NONE_PHASE_A'
+    assert result['phase_a_normal_visibility_authority']
+    assert result['phase_a_normal_safety']['visibility_speed_cap_kmh'] is None
 
 def test_real_blocker_creates_safe_speed_cap_without_lateral_motion():
     p=planner();result=p.plan(PATH,[box(55,-1,2,4)],(0.,0.,0.),speed_kmh=30.,now_sec=0.)

@@ -19,7 +19,7 @@ from visualization_msgs.msg import MarkerArray
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.local_path_planner import LocalPathPlanner
 from edgenode_planning.map_matcher import MapMatcher
-from edgenode_planning.speed_planner import SpeedPlanner
+from edgenode_planning.speed_planner import SpeedPlanner,release_limited_speed
 
 
 def _finite_number(value):
@@ -197,11 +197,17 @@ class PlanningNode(Node):
             curvature_hysteresis=self.get_parameter('speed_curvature_hysteresis').value,
         )
         for name, value in (('speed_anticipatory_enabled', False),
-                ('speed_deceleration_mps2', 2.), ('speed_reaction_time_s', .6)):
+                ('speed_deceleration_mps2', 2.), ('speed_reaction_time_s', .6),
+                ('speed_recovery_acceleration_mps2',0.)):
             self.declare_parameter(name, value, ParameterDescriptor(read_only=True))
         self.speed_planner.anticipatory = self.get_parameter('speed_anticipatory_enabled').value
         self.speed_planner.braking_deceleration_mps2 = self.get_parameter('speed_deceleration_mps2').value
         self.speed_planner.reaction_time_s = self.get_parameter('speed_reaction_time_s').value
+        self._speed_recovery_acceleration_mps2=float(self.get_parameter(
+            'speed_recovery_acceleration_mps2').value)
+        if (not math.isfinite(self._speed_recovery_acceleration_mps2) or
+                self._speed_recovery_acceleration_mps2<0.):
+            raise ValueError('speed recovery acceleration must be finite and nonnegative')
         self.declare_parameter('normal_physical_lateral_acceleration_mps2',0.,ParameterDescriptor(read_only=True))
         self.speed_planner.physical_lateral_acceleration_mps2=self.get_parameter(
             'normal_physical_lateral_acceleration_mps2').value
@@ -388,6 +394,8 @@ class PlanningNode(Node):
                                                           self.reset_avoidance)
 
         self._previous_speed_mode = None
+        self._speed_recovery_target_kmh=None
+        self._speed_recovery_stamp_s=None
         self._mission_routing_enabled=True
         self._relocation=None;self._relocation_stamps=set();self._last_reset_event=None
         self._reset_history=[];self._route_error=''
@@ -1201,6 +1209,8 @@ class PlanningNode(Node):
             self._progress_index = None
             self._progress_arc_m = None
             self._previous_speed_mode = None
+            self._speed_recovery_target_kmh=None
+            self._speed_recovery_stamp_s=None
             self._validation_pending_stamp_ns=None
             self._validation_fresh_stamps.clear()
 
@@ -1513,20 +1523,26 @@ class PlanningNode(Node):
                             speed_max_curvature = speed_result['max_curvature']
                             if (getattr(self,'_normal_occlusion_enabled',False) and
                                     avoidance_result.get('state')=='NORMAL'):
-                                from .normal_occlusion import occlusion_limit
-                                guard=getattr(self,'sensor_guard',None)
-                                matched=guard.matched if guard is not None else None
-                                age=max(0.,(now_ns-matched[0]['source_stamp_ns'])/1e9) if matched else .6
+                                from .normal_occlusion import (occlusion_limit,
+                                    phase_a_normal_occlusion_state)
                                 try:
                                     occlusion_started=time.monotonic()
-                                    self._normal_occlusion_state=occlusion_limit(active_local_points,
-                                        self.latest_obstacle_groups,(x,y,yaw),self.avoidance_planner.body,
-                                        deceleration_mps2=self.avoidance_planner.config.deceleration_mps2,
-                                        source_age_s=age,
-                                        tracking_margin_m=(self.avoidance_planner.config.tracking_limit_m+
-                                            self.avoidance_planner.config.obstacle_margin_m),
-                                        native_geometry=self.avoidance_planner.config.native_obstacle_geometry,
-                                        sensor_forward_m=self.get_parameter('normal_occlusion_sensor_forward_m').value)
+                                    unified=phase_a_normal_occlusion_state(
+                                        avoidance_result)
+                                    if unified is not None:
+                                        self._normal_occlusion_state=unified
+                                    else:
+                                        guard=getattr(self,'sensor_guard',None)
+                                        matched=guard.matched if guard is not None else None
+                                        age=max(0.,(now_ns-matched[0]['source_stamp_ns'])/1e9) if matched else .6
+                                        self._normal_occlusion_state=occlusion_limit(active_local_points,
+                                            self.latest_obstacle_groups,(x,y,yaw),self.avoidance_planner.body,
+                                            deceleration_mps2=self.avoidance_planner.config.deceleration_mps2,
+                                            source_age_s=age,
+                                            tracking_margin_m=(self.avoidance_planner.config.tracking_limit_m+
+                                                self.avoidance_planner.config.obstacle_margin_m),
+                                            native_geometry=self.avoidance_planner.config.native_obstacle_geometry,
+                                            sensor_forward_m=self.get_parameter('normal_occlusion_sensor_forward_m').value)
                                     occlusion_elapsed=(time.monotonic()-occlusion_started)*1000.
                                     visibility_cap=self._normal_occlusion_state['speed_cap_kmh']
                                     if visibility_cap is not None:recommended_speed=min(recommended_speed,visibility_cap)
@@ -1635,6 +1651,37 @@ class PlanningNode(Node):
             target_speed.data = min(requested_target_speed,cap) if cap is not None else requested_target_speed
         else:
             target_speed.data = 0.0
+        raw_target_speed=float(target_speed.data)
+        recovery_limited=False
+        if not enable_drive:
+            self._speed_recovery_target_kmh=None
+            self._speed_recovery_stamp_s=None
+        else:
+            previous=getattr(self,'_speed_recovery_target_kmh',None)
+            previous_stamp=getattr(self,'_speed_recovery_stamp_s',None)
+            elapsed=(max(0.,plan_started-previous_stamp)
+                if previous_stamp is not None else 0.)
+            recovery_acceleration=getattr(
+                self,'_speed_recovery_acceleration_mps2',0.)
+            released=release_limited_speed(raw_target_speed,previous,elapsed,
+                recovery_acceleration)
+            if released is None:
+                target_speed.data=0.
+                self._speed_recovery_target_kmh=0.
+            else:
+                target_speed.data=float(released)
+                self._speed_recovery_target_kmh=float(released)
+                recovery_limited=released<raw_target_speed-1e-9
+            self._speed_recovery_stamp_s=plan_started
+        if isinstance(speed_result,dict):
+            recovery_acceleration=getattr(
+                self,'_speed_recovery_acceleration_mps2',0.)
+            speed_result.update(
+                composed_target_before_recovery_kmh=raw_target_speed,
+                published_target_speed_kmh=float(target_speed.data),
+                speed_recovery_limited=recovery_limited,
+                speed_recovery_acceleration_mps2=
+                    recovery_acceleration)
 
         defer_normal_control_extras = bool(
             defer_normal_avoidance_publish and not avoidance_publish_completed)

@@ -815,6 +815,7 @@ class DynamicPlanner(Static20Planner):
         self._mapped_physical_filter=None;self._mapped_traffic_cache=None
         self._mapped_full_refresh=None;self._mapped_fast_path_key=None
         self._mapped_force_key=None
+        self._planning_transaction_value=None
         self.traffic_provider=self._mapped_traffic_value;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         self._phase_f_longitudinal_recovery=None
         self._stationary_history_session=None;self._stationary_track_history={}
@@ -865,10 +866,19 @@ class DynamicPlanner(Static20Planner):
         super().close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
-        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_static_history_filter']=None
+        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_static_history_filter']=None;state['_planning_transaction_value']=None
         return state
     def _mapped_traffic_value(self):
         began=time.perf_counter()
+        pinned=getattr(self,'_planning_transaction_value',None)
+        if pinned is not None:
+            timing=dict(getattr(self,'_last_mapped_filter_timing_ms',{}))
+            timing.update(transaction_snapshot_reused=True,
+                transaction_source_ns=pinned.get('source_stamp_ns')
+                    if isinstance(pinned,dict) else None,
+                transaction_provider_ms=(time.perf_counter()-began)*1000.)
+            self._last_mapped_filter_timing_ms=timing
+            return pinned
         value=self._raw_traffic_provider()
         source=value.get('source_stamp_ns') if isinstance(value,dict) else None
         session=value.get('tracker_session_id') if isinstance(value,dict) else None
@@ -1054,6 +1064,7 @@ class DynamicPlanner(Static20Planner):
         self._mapped_traffic_cache=None
         self._mapped_full_refresh=None;self._mapped_fast_path_key=None
         self._mapped_force_key=None
+        self._planning_transaction_value=None
         self._stationary_history_session=None;self._stationary_track_history={}
         if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False),static_history_filter=getattr(self,'_static_history_filter',None))
     def _stationary_continuity(self,value,tracks,stable_ids):
@@ -1480,6 +1491,11 @@ class DynamicPlanner(Static20Planner):
         self.dynamic_debug.update(decision='FOLLOW',reason=reason,following_speed_kmh=cap)
         self.state='NORMAL';self._last_pose=pose
         result=self._result(reference,speed_cap=cap);result['active']=False
+        result['phase_a_normal_safety']=normal.get(
+            'phase_a_normal_safety',{})
+        authority=normal.get('phase_a_normal_visibility_authority')
+        if authority is not None:
+            result['phase_a_normal_visibility_authority']=authority
         return result
     def _forward_uncertainty(self,value,memory,pose,reference=None):
         forward=np.array((math.cos(pose[2]),math.sin(pose[2])))
@@ -2423,11 +2439,13 @@ class DynamicPlanner(Static20Planner):
         # geometry worker and later used by Control. D/E continue receiving
         # their unchanged 20 m value; F receives its configured 25 m value.
         self._control_horizon_m=float(horizon)
+        self._planning_transaction_value=None
         try:return self._plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
         except Exception:
             import traceback
             traceback.print_exc()
             raise
+        finally:self._planning_transaction_value=None
     def _plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
         if self.state=='BLOCKED':return self._result()
         self.dynamic_debug=dict(getattr(self,'dynamic_debug',{}))
@@ -2442,6 +2460,14 @@ class DynamicPlanner(Static20Planner):
         rear_sources=[dict(name=row['name'],source_ns=row['ray'].source_ns,sha256=row.get('ray_content_sha256')) for row in coverage.get('rear_sensors',[])]
         value=self.traffic_provider()
         value=self._prepare_mapped_normal_view(reference,groups,value)
+        # Bind every safety consumer in this transaction to the exact mapped
+        # tracking snapshot admitted above. Taking the latest mailbox again
+        # inside SceneMemory can mix newer tracks with already captured raw
+        # groups, defeat same-source geometry reuse and extend the serialized
+        # callback. The outer ``plan`` finally block releases this pin before
+        # the next transaction; all freshness and final publication gates stay
+        # unchanged.
+        self._planning_transaction_value=value
         now=time.time_ns();source=value.get('source_stamp_ns');age=(now-source)/1e9 if type(source)is int else math.inf
         valid=bool(value.get('ready') and -.05<=age<=.6 and kwargs.get('observation_valid',False))
         if not valid:

@@ -26,6 +26,7 @@
     normal_max_front_steer_normalized: 1.0
     normal_prediction_time_sec: 0.1
     speed_integral_limit: 12.0
+    speed_error_deadband_kmh: 0.5
     speed_kd: 0.02
     speed_ki: 0.015
     speed_kp: 0.14

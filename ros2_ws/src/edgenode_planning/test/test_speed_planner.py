@@ -3,13 +3,21 @@
 import math
 import unittest
 
-from edgenode_planning.speed_planner import SpeedPlanner
+from edgenode_planning.speed_planner import SpeedPlanner,release_limited_speed
 
 
 def circular_path(radius, step_rad=0.1, point_count=6):
     return [[radius * math.sin(index * step_rad),
              radius * (1.0 - math.cos(index * step_rad)), index]
             for index in range(point_count)]
+
+
+def test_speed_recovery_limit_never_delays_a_lower_safety_target():
+    assert release_limited_speed(20.,50.,.1,2.)==20.
+    assert release_limited_speed(60.,20.,.5,2.)==23.6
+    assert release_limited_speed(60.,None,0.,2.)==60.
+    assert release_limited_speed(60.,20.,.5,0.)==60.
+    assert release_limited_speed(60.,20.,-.1,2.) is None
 
 
 def curvature_profile_path(profile):

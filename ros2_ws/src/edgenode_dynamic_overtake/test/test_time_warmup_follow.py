@@ -234,7 +234,8 @@ def follow_owner(*, mixed=True, normal_cap=64.6, available_distance=74.0):
             scope='NORMAL_ONLY_NO_LATERAL_MANEUVER'),
         plan=lambda *args, **kwargs: dict(
             blocked=False, speed_cap_kmh=normal_cap,
-            phase_a_normal_safety={}))
+            phase_a_normal_safety=dict(visibility_speed_cap_kmh=None),
+            phase_a_normal_visibility_authority='PHASE_A_TEST_AUTHORITY'))
     planner.dynamic_debug = {}
     planner.state = 'NORMAL'
     planner._result = lambda path, speed_cap=None: dict(
@@ -252,6 +253,7 @@ def test_phase_f_time_warmup_keeps_raw_conflict_in_normal_braking_only():
 
     assert result['speed_cap_kmh'] == pytest.approx(3.1265674746)
     assert 'phase_f_known_lead_follow' not in planner.dynamic_debug
+    assert result['phase_a_normal_visibility_authority']=='PHASE_A_TEST_AUTHORITY'
 
 
 def test_phase_f_behind_only_traffic_keeps_normal_longitudinal_speed():

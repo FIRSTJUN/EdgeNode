@@ -183,6 +183,7 @@
     speed_mode_topic: /planning/speed_mode
     speed_preview_distance_m: 80.0
     speed_reaction_time_s: 0.6
+    speed_recovery_acceleration_mps2: 2.0
     state_topic: /planning/state
     static_avoidance_method: lane_candidates
     surveyed_road_file: /workspace/local_data/s4_final_completion_20261118/surveyed-roads-v37.json

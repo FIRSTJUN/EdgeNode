@@ -1,7 +1,8 @@
 import math
 import pytest
 from shapely.geometry import LineString,Polygon
-from edgenode_planning.normal_occlusion import occlusion_limit
+from edgenode_planning.normal_occlusion import (occlusion_limit,
+    phase_a_normal_occlusion_state,PHASE_A_NORMAL_VISIBILITY_AUTHORITY)
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
 
 
@@ -38,6 +39,33 @@ def test_finite_goal_endpoint_is_not_treated_as_an_occluder_or_extended():
 
 def test_invalid_age_is_rejected_instead_of_relabelled_fresh():
     with pytest.raises(ValueError):limit([(0.,0.,0.),(80.,0.,0.)],[],age=-1.)
+
+
+def test_explicit_phase_a_visibility_authority_reuses_the_stricter_result():
+    result=dict(state='NORMAL',
+        phase_a_normal_visibility_authority=PHASE_A_NORMAL_VISIBILITY_AUTHORITY,
+        phase_a_normal_safety=dict(visibility_speed_cap_kmh=31.5,
+            path_conflict_speed_cap_kmh=42.,visible_distance_m=18.,
+            first_conflict_distance_m=30.,speed_cap_kmh=31.5))
+    state=phase_a_normal_occlusion_state(result)
+    assert state['speed_cap_kmh']==31.5
+    assert state['reason']=='PHASE_A_VISIBILITY_LIMIT'
+    assert state['path_conflict_speed_cap_kmh']==42.
+
+
+@pytest.mark.parametrize('authority',[None,'UNKNOWN_MODEL'])
+def test_missing_or_different_phase_a_authority_keeps_the_legacy_fallback(authority):
+    result=dict(state='NORMAL',phase_a_normal_safety={})
+    if authority is not None:
+        result['phase_a_normal_visibility_authority']=authority
+    assert phase_a_normal_occlusion_state(result) is None
+
+
+def test_malformed_authoritative_phase_a_visibility_evidence_is_rejected():
+    result=dict(state='NORMAL',
+        phase_a_normal_visibility_authority=PHASE_A_NORMAL_VISIBILITY_AUTHORITY,
+        phase_a_normal_safety=dict(visibility_speed_cap_kmh=float('nan')))
+    with pytest.raises(ValueError):phase_a_normal_occlusion_state(result)
 
 
 @pytest.mark.parametrize('radius',[20.,30.,60.])

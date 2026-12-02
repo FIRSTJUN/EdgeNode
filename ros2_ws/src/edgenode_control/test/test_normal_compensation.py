@@ -4,7 +4,7 @@ import math
 import pytest
 from std_msgs.msg import String
 
-from edgenode_control.control_node import PID
+from edgenode_control.control_node import PID,directionally_consistent_pedal
 from edgenode_control.pure_pursuit import PurePursuit
 import test_control_node as control_tests
 
@@ -48,6 +48,36 @@ def test_measurement_derivative_does_not_kick_on_target_step():
     proportional_integral=pid.kp*-2.+pid.ki*pid.integral
     assert stepped==pytest.approx(proportional_integral)
     assert -.8<stepped<0.
+
+
+def test_measurement_derivative_uses_source_interval_and_holds_between_samples():
+    pid=PID(0.,0.,1.,12.)
+    assert pid.update(0.,.033,measurement=30.,measurement_stamp_ns=1_000_000_000)==0.
+    sampled=pid.update(0.,.033,measurement=31.,measurement_stamp_ns=1_100_000_000)
+    repeated=pid.update(0.,.033,measurement=31.,measurement_stamp_ns=1_100_000_000)
+    assert sampled==pytest.approx(-10.)
+    assert repeated==sampled
+
+
+def test_measurement_source_clock_reset_starts_a_new_derivative_epoch():
+    pid=PID(0.,0.,1.,12.)
+    pid.update(0.,.033,measurement=30.,measurement_stamp_ns=2_000_000_000)
+    assert pid.update(0.,.033,measurement=31.,measurement_stamp_ns=2_100_000_000)==pytest.approx(-10.)
+    assert pid.update(0.,.033,measurement=40.,measurement_stamp_ns=1_000_000_000)==0.
+
+
+@pytest.mark.parametrize(('pedal','error','expected'),[
+    (-.8,1.,0.),(.6,-1.,0.),(.4,1.,.4),(-.3,-1.,-.3),
+    (.6,.5,0.),(-.8,-.5,0.)])
+def test_derivative_damping_never_reverses_pedal_direction(
+        pedal,error,expected):
+    assert directionally_consistent_pedal(pedal,error,.5)==expected
+
+
+@pytest.mark.parametrize(('pedal','error','deadband'),[
+    (math.nan,1.,.5),(0.,math.inf,.5),(0.,1.,-.1)])
+def test_invalid_pedal_direction_input_fails_closed(pedal,error,deadband):
+    assert directionally_consistent_pedal(pedal,error,deadband) is None
 
 
 @pytest.fixture

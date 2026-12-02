@@ -92,6 +92,9 @@ class Static20Planner(LaneCandidatePlanner):
             clearance_m=normal['clearance_m'],
             boundary_contact_reason=normal['boundary_contact_reason'],
             boundary_check_mode=normal['boundary_check_mode'])
+        authority=normal.get('phase_a_normal_visibility_authority')
+        if authority is not None:
+            result['phase_a_normal_visibility_authority']=authority
         return result
     def _preparation_source_confirmed(self,guard,groups,kwargs):
         """Confirm a NORMAL path candidate before entering the B/E planner.
@@ -177,6 +180,9 @@ class Static20Planner(LaneCandidatePlanner):
                 if cap is not None:result['speed_cap_kmh']=cap if previous is None else min(cap,previous)
                 result['phase_a_normal_guard_implementation_sha256']=normal['phase_a_implementation_sha256']
                 result['phase_a_normal_safety']=normal['phase_a_normal_safety']
+                authority=normal.get('phase_a_normal_visibility_authority')
+                if authority is not None:
+                    result['phase_a_normal_visibility_authority']=authority
             # NORMAL may confirm an obstruction just outside the speed-based
             # detection trigger, then temporarily lose its current LiDAR face.
             # Preserve that TWO-SOURCE-FRAME proof until preparation begins;
