@@ -24,9 +24,11 @@ def matched_approach_prefix(guide,pose,curvature,station,advance):
 
 
 class EntrySearch:
-    def __init__(self, executor=None, *, budget_s=0.):
+    def __init__(self, executor=None, *, budget_s=0., shutdown_executor=True):
         if not math.isfinite(budget_s) or budget_s<0:raise ValueError('invalid search budget')
+        if type(shutdown_executor)is not bool:raise ValueError('invalid executor ownership')
         self.budget_s=budget_s
+        self._shutdown_executor=bool(shutdown_executor)
         self._executor=executor if executor is not None else ProcessPoolExecutor(
             max_workers=1,mp_context=get_context('spawn'))
         self._warmup=self._executor.submit(os.getpid) if executor is None else None
@@ -52,8 +54,10 @@ class EntrySearch:
         self._future_has_approach=False
         if reset_episode:self._episode_context=self._episode_started=None
 
-    def close(self):
-        self.cancel();self._executor.shutdown(wait=False,cancel_futures=True)
+    def close(self, *, wait=False):
+        self.cancel()
+        if self._shutdown_executor:
+            self._executor.shutdown(wait=wait,cancel_futures=True)
 
     @staticmethod
     def _search(snapshot, arguments):

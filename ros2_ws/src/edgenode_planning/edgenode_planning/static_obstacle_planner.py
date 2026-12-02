@@ -738,7 +738,14 @@ class StaticObstaclePlanner:
         lookahead=calculate_lookahead_distance(cfg.avoid_speed_kmh,cfg.lookahead_min_m,
             cfg.lookahead_max_m,cfg.lookahead_preview_time_sec)
         preparation=lookahead+velocity*cfg.command_delay_s
-        search_advance=max(4.,velocity*2.) if cfg.continuous_lane_follow else 0.
+        # Entry geometry is solved in an isolated process.  Reserve enough of
+        # the already-validated normal guide for the first result as well as
+        # later measured runtimes; a fixed two-second reserve let the vehicle
+        # consume the prefix before a safe result could be adopted.
+        initial_search_horizon=max(3.,cfg.normal_detection_latency_s+
+            cfg.command_delay_s+cfg.reaction_time_s)
+        search_advance=(max(4.,velocity*initial_search_horizon)
+            if cfg.continuous_lane_follow else 0.)
         self._entry_distance_basis=dict(source='map_kinematic_estimate' if lengths else 'conservative_fallback',
             transition_m=length,preparation_m=preparation,pairs=details,
             search_advance_m=search_advance,

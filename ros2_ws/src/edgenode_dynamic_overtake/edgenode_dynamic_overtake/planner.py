@@ -5,7 +5,8 @@ from multiprocessing import get_context
 from copy import copy
 import os
 from shapely.errors import ShapelyError
-from shapely.geometry import LineString
+from shapely.geometry import LineString,Polygon
+from shapely.ops import unary_union
 from .preparation import initialize,prepare_current
 import numpy as np
 from edgenode_static20_experiment.static20_planner import Static20Planner
@@ -613,6 +614,54 @@ def stationary_fragment_partition(tracks,*,phase_e_fragment_bridge=False):
         raw_obstacle_geometry_preserved=True)
 
 
+def committed_static_traffic_envelope(hazards,support_tolerance_m=.6):
+    """Freeze one bounded traffic-ownership envelope at static ENTRY.
+
+    This envelope never grants collision clearance.  The original LiDAR
+    solids continue through every body/path check; it only prevents a new
+    tracker ID for a visible face wholly inside the already committed static
+    body from being treated as a second moving vehicle.
+    """
+    if (isinstance(support_tolerance_m,bool) or
+            not isinstance(support_tolerance_m,(int,float)) or
+            not math.isfinite(support_tolerance_m) or
+            not 0.<=support_tolerance_m<=.6):
+        return None
+    shapes=[]
+    for hazard in hazards:
+        try:
+            points=[(float(point[0]),float(point[1])) for point in hazard]
+        except (TypeError,ValueError,IndexError):
+            return None
+        if (len(points)<3 or not all(math.isfinite(value)
+                for point in points for value in point)):
+            return None
+        shape=Polygon(points)
+        if shape.is_empty or not shape.is_valid or shape.area<=0.:return None
+        shapes.append(shape)
+    if not shapes:return None
+    try:envelope=unary_union(shapes).buffer(float(support_tolerance_m))
+    except (TypeError,ValueError,ShapelyError):return None
+    return envelope if not envelope.is_empty and envelope.is_valid else None
+
+
+def committed_static_track_is_owned(track,envelope,source_ns):
+    """Accept only fresh raw geometry completely inside the frozen body."""
+    if (envelope is None or not isinstance(track,dict) or
+            track.get('motion') not in ('UNKNOWN','MOVING') or
+            type(track.get('id')) is not int or type(source_ns) is not int):
+        return False
+    age=track.get('age_s');observed=track.get('observed_ns')
+    if (isinstance(age,bool) or not isinstance(age,(int,float)) or
+            not math.isfinite(age) or not 0.<=age<=.6 or
+            type(observed) is not int or not 0<=source_ns-observed<=600_000_000):
+        return False
+    shape=_exact_track_raw_shape(track,0.)
+    if shape is None:return False
+    try:return bool(envelope.covers(shape))
+    except (AttributeError,TypeError,ValueError,ShapelyError):return False
+
+
 def stationary_body_envelopes(tracks,admitted_ids):
     """Build only bounded E static-body occupancy; never replace raw solids.
 
@@ -746,8 +795,13 @@ def stationary_identity_continuity(tracks,history,tracker_session_id,
         output.append(row)
     return output
 
+
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,prediction_time_basis=SOURCE_CLOCK,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,native_lane_clearance_headroom_m=0.,stationary_body_envelope_enabled=False,measured_steering_recovery_tolerance_rad=0.,early_road_offset_entry=False,minimum_road_offset_transition_m=0.,road_offset_proof_speed_cap_kmh=0.,maximum_rear_traffic_speed_kmh=30.,mixed_traffic_normal_enabled=False,dynamic_avoid_speed_kmh=None,entry_command_speed_kmh=0.,**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,prediction_time_basis=SOURCE_CLOCK,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,native_lane_clearance_headroom_m=0.,stationary_body_envelope_enabled=False,measured_steering_recovery_tolerance_rad=0.,early_road_offset_entry=False,minimum_road_offset_transition_m=0.,road_offset_proof_speed_cap_kmh=0.,maximum_rear_traffic_speed_kmh=30.,mixed_traffic_normal_enabled=False,dynamic_avoid_speed_kmh=None,entry_command_speed_kmh=0.,obstacle_worker_cpu_affinity=(),**kwargs):
+        self.obstacle_worker_cpu_affinity=tuple(obstacle_worker_cpu_affinity)
+        if any(type(cpu)is not int or cpu<0
+                for cpu in self.obstacle_worker_cpu_affinity):
+            raise ValueError('D obstacle worker affinity invalid')
         if prediction_time_basis not in (SOURCE_CLOCK,*PHYSICAL_BASES):raise ValueError('Unsupported D prediction time basis')
         if prediction_time_basis in PHYSICAL_BASES and not reported_time_enabled:raise ValueError('Physical future requires reported-time current state')
         self.prediction_time_basis=prediction_time_basis
@@ -820,6 +874,9 @@ class DynamicPlanner(Static20Planner):
         self._phase_f_longitudinal_recovery=None
         self._stationary_history_session=None;self._stationary_track_history={}
         self._d_path_corridor=None
+        self._committed_static_traffic_envelope=None
+        self._committed_static_traffic_session=None
+        self._committed_static_alias_sources={}
         super().__init__(*args,**kwargs)
         dynamic_speed=(self.config.avoid_speed_kmh if
             dynamic_avoid_speed_kmh is None else dynamic_avoid_speed_kmh)
@@ -842,16 +899,23 @@ class DynamicPlanner(Static20Planner):
             DrivableStaticHistoryFilter(road,
                 self.config.obstacle_margin_m+
                 self.config.tracking_limit_m+
-                self.config.observation_padding_m))
+                self.config.observation_padding_m,
+                worker_cpu_affinity=self.obstacle_worker_cpu_affinity))
         self.normal_guard.occupancy=SceneMemory(self.traffic_provider,
             cached_observation_properties=self.cached_observation_properties,
             static_history_filter=self._static_history_filter)
-        self._proposal_executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=initialize,initargs=(copy(self),));self._proposal_warmup=self._proposal_executor.submit(os.getpid)
+        static_support=(self._static_history_filter._support.wkb
+            if self._static_history_filter is not None else None)
+        self._proposal_executor=ProcessPoolExecutor(max_workers=1,
+            mp_context=get_context('spawn'),initializer=initialize,
+            initargs=(copy(self),self.obstacle_worker_cpu_affinity,
+                static_support))
+        self._proposal_warmup=self._proposal_executor.submit(os.getpid)
         if self._static_history_filter is not None:
             # Current raw occupancy remains in the owner process.  Only the
             # expensive surveyed-road predicate used to maintain temporal
             # static history runs independently of fresh safety output.
-            self._static_history_filter.start_async()
+            self._static_history_filter.start_async(self._proposal_executor)
     def _actual_curvature_admissible(self,actual_curvature):
         if super()._actual_curvature_admissible(actual_curvature):return True
         tolerance=self.measured_steering_recovery_tolerance_rad
@@ -873,7 +937,7 @@ class DynamicPlanner(Static20Planner):
             self._static_history_filter.close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
-        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_static_history_filter']=None;state['_planning_transaction_value']=None
+        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_static_history_filter']=None;state['_planning_transaction_value']=None;state['_committed_static_traffic_envelope']=None;state['_committed_static_traffic_session']=None;state['_committed_static_alias_sources']={}
         return state
     def _mapped_traffic_value(self):
         began=time.perf_counter()
@@ -1105,8 +1169,142 @@ class DynamicPlanner(Static20Planner):
         self._mapped_full_refresh=None;self._mapped_fast_path_key=None
         self._mapped_force_key=None
         self._planning_transaction_value=None
+        self._committed_static_traffic_envelope=None
+        self._committed_static_traffic_session=None
+        self._committed_static_alias_sources={}
         self._stationary_history_session=None;self._stationary_track_history={}
-        if getattr(self,'normal_guard',None) is not None:self.normal_guard.occupancy=SceneMemory(self.traffic_provider,cached_observation_properties=getattr(self,'cached_observation_properties',False),static_history_filter=getattr(self,'_static_history_filter',None))
+        if getattr(self,'normal_guard',None) is not None:
+            self.normal_guard.occupancy=SceneMemory(self.traffic_provider,
+                cached_observation_properties=getattr(
+                    self,'cached_observation_properties',False),
+                static_history_filter=getattr(
+                    self,'_static_history_filter',None))
+
+    def _run_static_plan(self,reference,groups,pose,value,route_waypoints,kwargs):
+        """Run B/E and freeze its obstacle body only when ENTRY commits."""
+        previous=self.state
+        result=super().plan(reference,groups,pose,
+            route_waypoints=route_waypoints,**kwargs)
+        committed=('AVOID_ENTRY','AVOID_HOLD','RETURN')
+        if self.dynamic is None and self.state in committed:
+            if (previous not in committed or
+                    self._committed_static_traffic_envelope is None):
+                self._committed_static_traffic_envelope=\
+                    committed_static_traffic_envelope(self._hazards)
+                self._committed_static_traffic_session=\
+                    value.get('tracker_session_id')
+                self._committed_static_alias_sources={}
+        elif self.dynamic is None:
+            self._committed_static_traffic_envelope=None
+            self._committed_static_traffic_session=None
+            self._committed_static_alias_sources={}
+        return result
+
+    def _committed_static_owned_ids(self,tracks,value):
+        """Return bounded aliases without removing any collision geometry."""
+        envelope=getattr(self,'_committed_static_traffic_envelope',None)
+        session=value.get('tracker_session_id');source=value.get('source_stamp_ns')
+        if (self.dynamic is not None or
+                self.state not in ('AVOID_ENTRY','AVOID_HOLD','RETURN') or
+                envelope is None or session!=getattr(
+                    self,'_committed_static_traffic_session',None) or
+                type(source) is not int):
+            return set()
+        aliases=getattr(self,'_committed_static_alias_sources',None)
+        if not isinstance(aliases,dict):
+            aliases={};self._committed_static_alias_sources=aliases
+        current_ids=set();owned=set()
+        for track in tracks:
+            identity=track.get('id')
+            if type(identity) is not int:continue
+            current_ids.add(identity)
+            if track.get('motion') not in ('UNKNOWN','MOVING'):continue
+            if committed_static_track_is_owned(track,envelope,source):
+                observed=track.get('observed_ns')
+                aliases[identity]=observed
+                owned.add(identity)
+            else:
+                # A current face outside (or without valid fresh geometry)
+                # revokes ownership immediately; a real mover cannot inherit
+                # the grace period of an earlier in-envelope fragment.
+                aliases.pop(identity,None)
+        for identity,observed in tuple(aliases.items()):
+            if (type(observed) is not int or
+                    not 0<=source-observed<=600_000_000):
+                aliases.pop(identity,None)
+            elif identity not in current_ids:
+                owned.add(identity)
+        if owned:
+            self.dynamic_debug['committed_static_track_ownership']=dict(
+                track_ids=sorted(owned),tracker_session_id=session,
+                source_ns=source,basis='RAW_FOOTPRINT_COVERED_BY_FROZEN_ENTRY_BODY',
+                support_tolerance_m=.6,
+                current_raw_collision_safety_preserved=True)
+        return owned
+
+    def _committed_static_retained_owned_ids(self,records,value):
+        """Match only fresh retained shapes inside the frozen static body."""
+        envelope=getattr(self,'_committed_static_traffic_envelope',None)
+        session=value.get('tracker_session_id');source=value.get('source_stamp_ns')
+        if (self.dynamic is not None or
+                self.state not in ('AVOID_ENTRY','AVOID_HOLD','RETURN') or
+                envelope is None or session!=getattr(
+                    self,'_committed_static_traffic_session',None) or
+                type(source) is not int):
+            return set()
+        owned=set()
+        for name,record in records:
+            if (not isinstance(name,tuple) or len(name)!=2 or
+                    name[0]!=session or type(name[1]) is not int or
+                    record.get('motion') not in ('UNKNOWN','MOVING')):
+                continue
+            observed=record.get('observed_ns');shape=record.get('shape')
+            if (type(observed) is not int or
+                    not 0<=source-observed<=600_000_000 or
+                    shape is None):
+                continue
+            try:
+                if (not shape.is_empty and shape.is_valid and
+                        envelope.covers(shape)):
+                    owned.add(name[1])
+            except (AttributeError,TypeError,ValueError,ShapelyError):
+                continue
+        return owned
+
+    def _committed_static_stale_unknown_ids(self,tracks,value):
+        """Retire expired traffic labels already contained by static ENTRY.
+
+        This never makes stale tracking fresh and never removes its raw
+        collision solid.  It only prevents the tracker's bounded 0.6--1.2 s
+        missed-row retention from being interpreted as a new traffic actor
+        after the 0.6 s freshness contract has already expired.
+        """
+        envelope=getattr(self,'_committed_static_traffic_envelope',None)
+        session=value.get('tracker_session_id');source=value.get('source_stamp_ns')
+        if (self.dynamic is not None or
+                self.state not in ('AVOID_ENTRY','AVOID_HOLD','RETURN') or
+                envelope is None or session!=getattr(
+                    self,'_committed_static_traffic_session',None) or
+                type(source) is not int):
+            return set()
+        retired=set()
+        for track in tracks:
+            age=track.get('age_s');identity=track.get('id')
+            if (track.get('motion')!='UNKNOWN' or
+                    track.get('missed') is not True or
+                    track.get('usable') is not False or
+                    track.get('velocity_valid') is not False or
+                    type(identity) is not int or isinstance(age,bool) or
+                    not isinstance(age,(int,float)) or not math.isfinite(age) or
+                    not .6<age<=1.2):
+                continue
+            shape=_exact_track_raw_shape(track,0.)
+            if shape is None:continue
+            try:
+                if envelope.covers(shape):retired.add(identity)
+            except (AttributeError,TypeError,ValueError,ShapelyError):
+                continue
+        return retired
     def _stationary_continuity(self,value,tracks,stable_ids):
         session=value.get('tracker_session_id');source=value.get('source_stamp_ns')
         if getattr(self,'_stationary_history_session',None)!=session:
@@ -2561,6 +2759,17 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug.update(
                 coalesced_moving_same_body_split_ids=sorted(moving_split_ids),
                 moving_split_raw_obstacles_preserved=True)
+        stale_static_unknown_ids=self._committed_static_stale_unknown_ids(
+            tracks,value)
+        if stale_static_unknown_ids:
+            tracks=[track for track in tracks
+                if track.get('id') not in stale_static_unknown_ids]
+            self.dynamic_debug=dict(getattr(self,'dynamic_debug',{}))
+            self.dynamic_debug.update(
+                retired_stale_committed_static_unknown_ids=sorted(
+                    stale_static_unknown_ids),
+                stale_tracking_not_revalidated=True,
+                current_raw_collision_safety_preserved=True)
         stationary_body_envelope_enabled=getattr(
             self,'stationary_body_envelope_enabled',False)
         fragment_partition=stationary_fragment_partition(tracks,
@@ -2573,16 +2782,32 @@ class DynamicPlanner(Static20Planner):
                 continuity_unknown=continuity_unknown,
                 unresolved_unknown=[row for row in fragment_partition['unresolved_unknown']
                     if row['id'] not in continuity_ids])
-        current_moving=any(t.get('motion')=='MOVING' for t in tracks)
+        memory=getattr(getattr(self,'normal_guard',None),'occupancy',None)
+        retained_records=tuple((name,record) for name,record in
+            getattr(memory,'vehicles',{}).items()
+            if record.get('mapped_physical_infrastructure_raw_only') is not True)
+        committed_static_owned_ids=(self._committed_static_owned_ids(
+            tracks,value)|self._committed_static_retained_owned_ids(
+                retained_records,value))
+        if committed_static_owned_ids:
+            fragment_partition=dict(fragment_partition,
+                committed_static_owned_track_ids=sorted(
+                    committed_static_owned_ids),
+                unresolved_unknown=[row for row in
+                    fragment_partition['unresolved_unknown']
+                    if row['id'] not in committed_static_owned_ids],
+                raw_obstacle_geometry_preserved=True)
+        current_moving=any(t.get('motion')=='MOVING' and
+            t.get('id') not in committed_static_owned_ids for t in tracks)
         current_unknown=bool(fragment_partition['unresolved_unknown'])
         traffic_risk=current_moving or current_unknown
-        memory=getattr(getattr(self,'normal_guard',None),'occupancy',None)
-        retained_values=(v for v in getattr(memory,'vehicles',{}).values()
-            if v.get('mapped_physical_infrastructure_raw_only') is not True)
-        retained_moving=any(v.get('motion')=='MOVING' for v in retained_values)
-        retained_values=(v for v in getattr(memory,'vehicles',{}).values()
-            if v.get('mapped_physical_infrastructure_raw_only') is not True)
-        retained_unknown=any(v.get('motion')=='UNKNOWN' for v in retained_values)
+        retained_values=tuple(record for _,record in retained_records)
+        retained_moving=any(record.get('motion')=='MOVING' and
+            name[1] not in committed_static_owned_ids
+            for name,record in retained_records)
+        retained_unknown=any(record.get('motion')=='UNKNOWN' and
+            name[1] not in committed_static_owned_ids
+            for name,record in retained_records)
         stable_static_dispatch=bool(fragment_partition['stable_ids'] or
             fragment_partition['recent_missed_static_owner_ids'] or
             fragment_partition['stationary_hypothesis_ids'] or
@@ -2606,8 +2831,8 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug['stationary_fragment_dispatch']=fragment_partition
         if self.dynamic is None and self.state!='NORMAL':
             if not (traffic_risk or retained_mover):
-                result=super().plan(reference,groups,pose,
-                    route_waypoints=route_waypoints,**static_kwargs)
+                result=self._run_static_plan(reference,groups,pose,value,
+                    route_waypoints,static_kwargs)
                 self.dynamic_debug=dict(result.get('dynamic_debug',{}))
                 self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
                     getattr(self.normal_guard.occupancy,'timing_ms',{}))
@@ -2617,7 +2842,72 @@ class DynamicPlanner(Static20Planner):
                     getattr(self,'_last_mapped_filter_timing_ms',{}))
                 result['dynamic_debug']=self.dynamic_debug
                 return result
-            if self.state!='DETECT':return self.stop('D_TRAFFIC_DURING_COMMITTED_STATIC_MANEUVER')
+            if self.state!='DETECT':
+                envelope=getattr(self,'_committed_static_traffic_envelope',None)
+                current=[]
+                for track in tracks:
+                    if track.get('motion') not in ('UNKNOWN','MOVING'):continue
+                    shape=_exact_track_raw_shape(track,0.)
+                    current.append(dict(id=track.get('id'),
+                        motion=track.get('motion'),missed=track.get('missed'),
+                        age_s=track.get('age_s'),observed_ns=track.get('observed_ns'),
+                        raw_bounds=(tuple(float(x) for x in shape.bounds)
+                            if shape is not None else None),
+                        frozen_body_covers_raw=(bool(envelope.covers(shape))
+                            if envelope is not None and shape is not None else False)))
+                retained=[dict(track_id=name[1],tracker_session_id=name[0],
+                    motion=row.get('motion'),source_ns=row.get('source_ns'),
+                    observed_ns=row.get('observed_ns'),
+                    frozen_body_covers_shape=(bool(envelope.covers(
+                        row.get('shape'))) if envelope is not None and
+                        row.get('shape') is not None else False))
+                    for name,row in retained_records
+                    if row.get('motion') in ('UNKNOWN','MOVING')]
+                self.dynamic_debug['committed_static_traffic_stop']=dict(
+                    stage=self.state,current_moving=current_moving,
+                    current_unknown=current_unknown,
+                    retained_moving=retained_moving,
+                    retained_unknown=retained_unknown,
+                    owned_track_ids=sorted(committed_static_owned_ids),
+                    frozen_body_available=envelope is not None,
+                    frozen_body_bounds=(tuple(float(x) for x in envelope.bounds)
+                        if envelope is not None else None),
+                    current_tracks=current,retained_tracks=retained,
+                    current_raw_collision_safety_preserved=True)
+                return self.stop('D_TRAFFIC_DURING_COMMITTED_STATIC_MANEUVER')
+            # A one-source UNKNOWN ownership change must not destroy an
+            # isolated entry search that is already computing.  Keep lateral
+            # authority closed and run the normal raw-obstacle safety path;
+            # a confirmed current/retained MOVING track still cancels the
+            # static search immediately below.  No stale path is published:
+            # the worker result remains private until a later fresh source
+            # re-enters super().plan and passes its full live validation.
+            unconfirmed_only=(not current_moving and not retained_moving and
+                (current_unknown or retained_unknown))
+            if unconfirmed_only:
+                ahead=self._forward_uncertainty(value,memory,pose,reference)
+                pending_state=self.state
+                result=self._follow(reference,groups,pose,kwargs,
+                    reason=('D_UNKNOWN_DURING_STATIC_SEARCH'
+                        if ahead else 'D_UNKNOWN_BEHIND_STATIC_SEARCH'),
+                    native_clear=not ahead,
+                    normal_clear=(not ahead and getattr(
+                        self,'mixed_traffic_normal_enabled',False)))
+                if result.get('blocked'):return result
+                self.state=pending_state
+                proof=dict(
+                    basis='ISOLATED_ENTRY_FUTURE_WITH_LATERAL_AUTHORITY_CLOSED',
+                    current_source_unknown=current_unknown,
+                    retained_unknown=retained_unknown,
+                    current_moving=False,retained_moving=False,
+                    forward_uncertainty=ahead,
+                    current_raw_collision_safety_preserved=True,
+                    future_result_not_published=True)
+                self.dynamic_debug['static_entry_search_preserved']=proof
+                result.update(state=pending_state,stage='DETECT',active=False,
+                    dynamic_debug=self.dynamic_debug,
+                    static_entry_search_preserved=proof)
+                return result
             # Cancel only uncommitted static search; retain the normal guard,
             # its exact static history and last observed vehicle solids.
             completed=self.dynamic_completed;LaneCandidatePlanner.reset(self);self.dynamic_completed=completed
@@ -2669,8 +2959,8 @@ class DynamicPlanner(Static20Planner):
                             raw_obstacle_geometry_preserved=True)
                     self.dynamic_debug['phase_f_adjacent_traffic']=adjacent
                     if adjacent['proven']:
-                        return super().plan(reference,groups,pose,
-                            route_waypoints=route_waypoints,**static_kwargs)
+                        return self._run_static_plan(reference,groups,pose,
+                            value,route_waypoints,static_kwargs)
                     ahead=self._forward_uncertainty(
                         value,memory,pose,reference)
                     normal_clear=(not ahead and getattr(
@@ -2680,8 +2970,8 @@ class DynamicPlanner(Static20Planner):
                             if ahead else 'D_TRAFFIC_BEHIND_KEEP_NATIVE'),
                         native_clear=not ahead,
                         normal_clear=normal_clear)
-                result=super().plan(reference,groups,pose,
-                    route_waypoints=route_waypoints,**static_kwargs)
+                result=self._run_static_plan(reference,groups,pose,value,
+                    route_waypoints,static_kwargs)
                 self.dynamic_debug=dict(result.get('dynamic_debug',{}))
                 self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
                     getattr(self.normal_guard.occupancy,'timing_ms',{}))

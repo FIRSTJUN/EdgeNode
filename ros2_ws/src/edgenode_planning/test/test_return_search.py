@@ -10,6 +10,15 @@ from edgenode_planning.static_obstacle_planner import StaticObstaclePlanner
 from test_static_obstacle_planner import setup, enter, acquire, plan
 
 
+def test_shared_obstacle_executor_is_not_shutdown_by_return_search():
+    class Shared:
+        def __init__(self):self.shutdown_calls=[]
+        def shutdown(self,**kwargs):self.shutdown_calls.append(kwargs)
+    executor=Shared();search=ReturnSearch(executor,shutdown_executor=False)
+    search.close()
+    assert executor.shutdown_calls==[]
+
+
 def test_return_search_waits_for_measured_stop():
     p,point,obstacle=setup();enter(p,point,obstacle);acquire(p,point,3.5)
     assert plan(p,point,[],s=45.,offset=3.5,now=5.)['state']=='RETURN'

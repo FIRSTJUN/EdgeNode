@@ -1,8 +1,11 @@
 import pytest
+from shapely.geometry import Polygon
 
 from edgenode_dynamic_overtake.planner import (
     stationary_fragment_partition,stationary_identity_snapshot,
-    stationary_identity_continuity,stationary_body_envelopes)
+    stationary_identity_continuity,stationary_body_envelopes,
+    committed_static_traffic_envelope,committed_static_track_is_owned,
+    DynamicPlanner)
 
 
 def track(identity,motion,center,**extra):
@@ -168,6 +171,93 @@ def test_mature_static_id_has_bounded_unknown_continuity():
     assert stationary_identity_continuity([unknown],history,'session')==[
         {'id':1,'last_static_source_ns':1_000_000_000,
          'unknown_source_ns':1_200_000_000,'grace_s':.2}]
+
+
+def test_committed_static_body_owns_only_fresh_raw_footprints_it_covers():
+    envelope=committed_static_traffic_envelope([
+        ((-2.,-1.),(2.,-1.),(2.,1.),(-2.,1.))])
+    inside=[(-1.9,-.8),(-.5,-.8),(1.9,-.8),(1.9,0.),
+        (1.9,.8),(.5,.8),(-1.9,.8),(-1.9,0.)]
+    moving=track(2,'MOVING',(0.,0.),usable=True,velocity_valid=True,
+        observed_ns=1_000_000_000,age_s=.1,
+        source_footprints_raw=[inside])
+    assert committed_static_track_is_owned(moving,envelope,1_100_000_000)
+    outside=[(x+1.,y) for x,y in inside]
+    rejected=(dict(moving,source_footprints_raw=[outside]),
+        dict(moving,source_footprints_raw=[]),
+        dict(moving,observed_ns=499_999_999),dict(moving,age_s=.601))
+    assert all(not committed_static_track_is_owned(
+        row,envelope,1_100_000_000) for row in rejected)
+
+
+def test_committed_static_alias_grace_expires_and_outside_geometry_revokes_now():
+    envelope=committed_static_traffic_envelope([
+        ((-2.,-1.),(2.,-1.),(2.,1.),(-2.,1.))])
+    inside=[(-1.9,-.8),(-.5,-.8),(1.9,-.8),(1.9,0.),
+        (1.9,.8),(.5,.8),(-1.9,.8),(-1.9,0.)]
+    moving=track(2,'MOVING',(0.,0.),usable=True,velocity_valid=True,
+        observed_ns=1_000_000_000,age_s=.1,
+        source_footprints_raw=[inside])
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.state='AVOID_ENTRY';planner.dynamic=None;planner.dynamic_debug={}
+    planner._committed_static_traffic_envelope=envelope
+    planner._committed_static_traffic_session='session'
+    planner._committed_static_alias_sources={}
+    value=dict(tracker_session_id='session',source_stamp_ns=1_100_000_000)
+    assert planner._committed_static_owned_ids([moving],value)=={2}
+    value['source_stamp_ns']=1_500_000_000
+    assert planner._committed_static_owned_ids([],value)=={2}
+    outside=dict(moving,observed_ns=1_500_000_000,age_s=0.,
+        source_footprints_raw=[[(x+1.,y) for x,y in inside]])
+    assert planner._committed_static_owned_ids([outside],value)==set()
+    assert planner._committed_static_alias_sources=={}
+
+
+def test_retained_static_alias_requires_same_session_fresh_covered_shape():
+    envelope=committed_static_traffic_envelope([
+        ((-2.,-1.),(2.,-1.),(2.,1.),(-2.,1.))])
+    inside=[(-1.9,-.8),(-.5,-.8),(1.9,-.8),(1.9,0.),
+        (1.9,.8),(.5,.8),(-1.9,.8),(-1.9,0.)]
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.state='AVOID_ENTRY';planner.dynamic=None
+    planner._committed_static_traffic_envelope=envelope
+    planner._committed_static_traffic_session='session'
+    record=dict(motion='UNKNOWN',observed_ns=1_000_000_000,
+        shape=Polygon(inside))
+    value=dict(tracker_session_id='session',source_stamp_ns=1_100_000_000)
+    assert planner._committed_static_retained_owned_ids(
+        [(('session',2),record)],value)=={2}
+    stale=dict(value,source_stamp_ns=1_600_000_001)
+    outside=dict(record,shape=Polygon([(x+1.,y) for x,y in inside]))
+    assert not planner._committed_static_retained_owned_ids(
+        [(('session',2),record)],stale)
+    assert not planner._committed_static_retained_owned_ids(
+        [(('session',2),outside)],value)
+    assert not planner._committed_static_retained_owned_ids(
+        [(('other',2),record)],value)
+
+
+def test_expired_missed_unknown_inside_committed_body_is_not_revalidated():
+    envelope=committed_static_traffic_envelope([
+        ((-2.,-1.),(2.,-1.),(2.,1.),(-2.,1.))])
+    inside=[(-.4,-.2),(-.2,-.2),(.4,-.2),(.4,0.),
+        (.4,.2),(.2,.2),(-.4,.2),(-.4,0.)]
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.state='AVOID_ENTRY';planner.dynamic=None
+    planner._committed_static_traffic_envelope=envelope
+    planner._committed_static_traffic_session='session'
+    stale=track(2,'UNKNOWN',(0.,0.),usable=False,missed=True,
+        velocity_valid=False,age_s=.892,observed_ns=100,
+        source_footprints_raw=[inside])
+    value=dict(tracker_session_id='session',source_stamp_ns=1_000_000_000)
+    assert planner._committed_static_stale_unknown_ids([stale],value)=={2}
+    outside=dict(stale,source_footprints_raw=[[(x+3.,y) for x,y in inside]])
+    rejected=(dict(stale,age_s=.6),dict(stale,age_s=1.201),
+        dict(stale,motion='MOVING'),dict(stale,missed=False),
+        dict(stale,velocity_valid=True),outside)
+    assert all(not planner._committed_static_stale_unknown_ids(
+        [row],value) for row in rejected)
+    assert stale['source_footprints_raw']==[inside]
 
 
 def test_static_id_continuity_never_hides_motion_expiry_or_geometry_change():

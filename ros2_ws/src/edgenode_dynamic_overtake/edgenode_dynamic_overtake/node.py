@@ -1,6 +1,7 @@
 """D integration: independent rear evidence, preserved A/B/C source modules."""
 import json
 import math
+import os
 import threading
 import time
 from collections import deque
@@ -28,6 +29,34 @@ from .identity_hold import (FLAG_KEY,IdentityHoldOutputs,IdentityHoldState,
     validate_identity_flag)
 from .tracking_hold import TrackingHoldOutputs,TrackingHoldState
 from .completed_provenance_cache import install_completed_planning_provenance_cache
+
+
+def partition_obstacle_worker_affinity(cpus):
+    """Reserve disjoint owner and obstacle-work CPU sets.
+
+    The owner retains sensor admission and every live safety check.  Static
+    ENTRY/RETURN, dynamic proposal preparation and history classification use
+    only the worker set.  This partitions scheduling, never safety evidence.
+    """
+    ordered=tuple(sorted(set(cpus)))
+    if len(ordered)<2 or any(type(cpu)is not int or cpu<0 for cpu in ordered):
+        raise ValueError('D obstacle worker isolation requires at least two CPUs')
+    # One CPU-bound Python/GEOS job is allowed at a time.  Keep the other
+    # CPUs for the three-thread ROS owner (sensor inbox, watchdog and safety
+    # plan); adding worker CPUs would only reintroduce scheduling contention.
+    return ordered[:-1],ordered[-1:]
+
+
+def set_owner_thread_affinity(cpus):
+    """Pin existing DDS/ROS threads; later executor threads inherit this set."""
+    selected=set(cpus);pinned=0
+    for name in os.listdir('/proc/self/task'):
+        try:
+            os.sched_setaffinity(int(name),selected);pinned+=1
+        except ProcessLookupError:
+            pass
+    return pinned
+
 
 class DynamicPlanningNode(Static20PlanningNode):
     def lane_candidate_visualization_allowed(self):
@@ -72,6 +101,34 @@ class DynamicPlanningNode(Static20PlanningNode):
         self.traffic={};self.rear={};self.rear_history=RearHistory();self.rear_errors=0;self._d_input_lock=threading.RLock();self._d_drained=0
         self._d_tracking_hold=TrackingHoldState()
         super().__init__();old=self.avoidance_planner;old.close()
+        self.declare_parameter('phase_d_obstacle_worker_cpu_isolation',False,
+            ParameterDescriptor(read_only=True))
+        isolate_workers=self.get_parameter(
+            'phase_d_obstacle_worker_cpu_isolation').value
+        if type(isolate_workers)is not bool:
+            raise ValueError('D obstacle worker isolation flag must be boolean')
+        worker_affinity=();owner_affinity=tuple(sorted(os.sched_getaffinity(0)))
+        entry_budget=return_budget=None
+        if isolate_workers:
+            if (not hasattr(self,'_entry_search') or
+                    not hasattr(self,'_return_search')):
+                raise RuntimeError('D obstacle worker searches unavailable')
+            entry_budget=self._entry_search.budget_s
+            return_budget=self._return_search.budget_s
+            owner_affinity,worker_affinity=partition_obstacle_worker_affinity(
+                owner_affinity)
+            # The inherited planners create independent ENTRY and RETURN
+            # pools. Retire them before the ROS executor starts, then bind all
+            # expensive maneuver geometry to one bounded process queue.
+            self._entry_search.close(wait=True)
+            self._return_search.close(wait=True)
+            owner_threads=set_owner_thread_affinity(owner_affinity)
+        else:owner_threads=0
+        self._d_obstacle_execution=dict(enabled=isolate_workers,
+            owner_cpu_affinity=list(owner_affinity),
+            worker_cpu_affinity=list(worker_affinity),
+            owner_threads_pinned=owner_threads,
+            shared_geometry_workers=bool(worker_affinity))
         self.declare_parameter('d_bounded_past_pose_support',False,
             ParameterDescriptor(read_only=True))
         bounded_pose=self.get_parameter('d_bounded_past_pose_support').value
@@ -139,7 +196,13 @@ class DynamicPlanningNode(Static20PlanningNode):
         # transaction, repeating snapshot decode and changing its evidence
         # basis. Standalone DynamicPlanner callers can still inject their own
         # input_admitter; the integrated owner deliberately supplies none.
-        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=None,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,prediction_time_basis=self.get_parameter('phase_d_prediction_time_basis').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value,maximum_clearance_offset_m=self.get_parameter('phase_d_lane_clearance_maximum_offset_m').value,independent_warmup_geometry=self.get_parameter('phase_d_independent_warmup_geometry').value,native_global_handoff_m=self.get_parameter('phase_d_native_global_handoff_m').value,refresh_prepared_geometry_during_follow=self.get_parameter('phase_d_refresh_prepared_geometry_during_follow').value,cached_observation_properties=self.get_parameter('phase_d_cached_observation_properties').value,native_lane_clearance_headroom_m=self.get_parameter('phase_e_native_lane_clearance_headroom_m').value,stationary_body_envelope_enabled=self.get_parameter('phase_e_stationary_body_envelope_enabled').value,measured_steering_recovery_tolerance_rad=self.get_parameter('phase_e_measured_steering_recovery_tolerance_rad').value,early_road_offset_entry=self.get_parameter('phase_e_early_road_offset_entry').value,minimum_road_offset_transition_m=self.get_parameter('phase_e_minimum_road_offset_transition_m').value,road_offset_proof_speed_cap_kmh=self.get_parameter('phase_e_road_offset_proof_speed_cap_kmh').value,maximum_rear_traffic_speed_kmh=self.get_parameter('phase_f_max_rear_traffic_speed_kmh').value,mixed_traffic_normal_enabled=self.get_parameter('phase_f_mixed_traffic_normal_enabled').value,dynamic_avoid_speed_kmh=(None if dynamic_avoid_speed==0. else dynamic_avoid_speed),entry_command_speed_kmh=self.get_parameter('phase_f_entry_command_speed_kmh').value)
+        self.avoidance_planner=DynamicPlanner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result,traffic_provider=lambda:self.traffic,coverage_provider=self.coverage,input_admitter=None,entry_speed_kmh=self.get_parameter('phase_d_entry_speed_kmh').value,lane_clearance_offsets_m=self.get_parameter('phase_d_lane_clearance_offsets_m').value,reported_time_enabled=self.get_parameter('phase_d_reported_motion_time_enabled').value,prediction_time_basis=self.get_parameter('phase_d_prediction_time_basis').value,approach_distance_m=self.get_parameter('phase_d_approach_distance_m').value,maximum_clearance_offset_m=self.get_parameter('phase_d_lane_clearance_maximum_offset_m').value,independent_warmup_geometry=self.get_parameter('phase_d_independent_warmup_geometry').value,native_global_handoff_m=self.get_parameter('phase_d_native_global_handoff_m').value,refresh_prepared_geometry_during_follow=self.get_parameter('phase_d_refresh_prepared_geometry_during_follow').value,cached_observation_properties=self.get_parameter('phase_d_cached_observation_properties').value,native_lane_clearance_headroom_m=self.get_parameter('phase_e_native_lane_clearance_headroom_m').value,stationary_body_envelope_enabled=self.get_parameter('phase_e_stationary_body_envelope_enabled').value,measured_steering_recovery_tolerance_rad=self.get_parameter('phase_e_measured_steering_recovery_tolerance_rad').value,early_road_offset_entry=self.get_parameter('phase_e_early_road_offset_entry').value,minimum_road_offset_transition_m=self.get_parameter('phase_e_minimum_road_offset_transition_m').value,road_offset_proof_speed_cap_kmh=self.get_parameter('phase_e_road_offset_proof_speed_cap_kmh').value,maximum_rear_traffic_speed_kmh=self.get_parameter('phase_f_max_rear_traffic_speed_kmh').value,mixed_traffic_normal_enabled=self.get_parameter('phase_f_mixed_traffic_normal_enabled').value,dynamic_avoid_speed_kmh=(None if dynamic_avoid_speed==0. else dynamic_avoid_speed),entry_command_speed_kmh=self.get_parameter('phase_f_entry_command_speed_kmh').value,obstacle_worker_cpu_affinity=worker_affinity)
+        if worker_affinity:
+            shared=self.avoidance_planner._proposal_executor
+            self._entry_search=type(self._entry_search)(executor=shared,
+                budget_s=entry_budget,shutdown_executor=False)
+            self._return_search=type(self._return_search)(executor=shared,
+                budget_s=return_budget,shutdown_executor=False)
         if self._d_timing_trace is not None:self._d_timing_trace.install_methods()
         # Normal path/body safety owns the original main LiDAR clock.  It must
         # not wait for three-view vehicle tracking, whose roof/rear pairing and
@@ -929,7 +992,7 @@ class DynamicPlanningNode(Static20PlanningNode):
             bounds_backend=BASIS
         coverage=self.coverage();rear={k:v for k,v in coverage.items() if k not in ('rear_sensors','auxiliary_groups')}
         rear['sensors']=[{k:v for k,v in row.items() if k!='ray'}|dict(source_ns=row['ray'].source_ns) for row in coverage['rear_sensors']];rear['current_rear_footprints']=len(coverage['auxiliary_groups'])
-        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_ready_wakeup=self._d_source_wakeup.snapshot() if self._d_source_wakeup is not None else None,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),active_minimum_source_slack_sec=getattr(self,'_d_active_minimum_source_slack_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),identity_hold=self._d_identity_hold.snapshot(),tracking_hold=self._d_tracking_hold.snapshot(),kinematic_time_hold=self.avoidance_planner.time_uncertainty_hold_snapshot(),bounded_past_pose=self._d_bounded_past_pose_contract,follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,timing_trace_file=self._d_timing_trace.path if self._d_timing_trace is not None else '',timing_trace_error=self._d_timing_trace.error if self._d_timing_trace is not None else None,observation_memory_backend=memory_backend,observation_bounds_backend=bounds_backend,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,prediction_time_basis=prediction_basis,actor_api_used=False))))
+        self.runtime_pub.publish(String(data=json.dumps(dict(mode='D_SOURCE_TIME_DYNAMIC_AND_PRESERVED_B_STATIC',callback_scheduling=self.get_parameter('d_planning_callback_scheduling').value,callback_admission=self.d_callback_admission.snapshot() if self.d_callback_admission is not None else None,obstacle_execution=self._d_obstacle_execution,implementation_sha256=implementation_sha256(),files=manifest(),rear_sensing=rear,rear_decode_errors=self.rear_errors,d_input_inbox_frames=self._d_drained,deadline_deferrals=self._d_deadline_deferrals,source_ready_wakeup=self._d_source_wakeup.snapshot() if self._d_source_wakeup is not None else None,source_retry_period_sec=getattr(self,'_d_source_retry_period_s',0.),active_minimum_source_slack_sec=getattr(self,'_d_active_minimum_source_slack_s',0.),waiting_for_validation_source=getattr(self,'_d_waiting_for_validation_source',False),deadline_state=self._d_deadline_state,optional_cancel_events=list(self._d_cancel_events),identity_hold=self._d_identity_hold.snapshot(),tracking_hold=self._d_tracking_hold.snapshot(),kinematic_time_hold=self.avoidance_planner.time_uncertainty_hold_snapshot(),bounded_past_pose=self._d_bounded_past_pose_contract,follow_required_before_next_optional_admission=self._d_follow_before_optional,tracking_source_ns=self.traffic.get('source_stamp_ns'),coherent_main_source_ns=self.sensor_guard.matched[0]['source_stamp_ns'] if self.sensor_guard.matched else None,d_coherent_observation_transaction=True,timing_trace_file=self._d_timing_trace.path if self._d_timing_trace is not None else '',timing_trace_error=self._d_timing_trace.error if self._d_timing_trace is not None else None,observation_memory_backend=memory_backend,observation_bounds_backend=bounds_backend,dynamic_completed=self.avoidance_planner.dynamic_completed,collision_solids_never_removed=True,prediction_time_basis=prediction_basis,actor_api_used=False))))
 
 def main(args=None):
     import faulthandler,signal

@@ -4,6 +4,24 @@ import pytest
 from edgenode_dynamic_overtake.source_retry import run_with_source_retry
 
 
+def test_obstacle_worker_affinity_is_disjoint_and_keeps_owner_capacity():
+    from edgenode_dynamic_overtake.node import partition_obstacle_worker_affinity
+    owner,workers=partition_obstacle_worker_affinity((7,4,6,5))
+    assert owner==(4,5,6) and workers==(7,)
+    assert set(owner).isdisjoint(workers)
+    with pytest.raises(ValueError):partition_obstacle_worker_affinity((4,))
+
+
+def test_owner_affinity_covers_existing_ros_and_dds_threads(monkeypatch):
+    import edgenode_dynamic_overtake.node as module
+    calls=[]
+    monkeypatch.setattr(module.os,'listdir',lambda path:['101','102','103'])
+    monkeypatch.setattr(module.os,'sched_setaffinity',
+        lambda thread,cpus:calls.append((thread,set(cpus))))
+    assert module.set_owner_thread_affinity((4,5))==3
+    assert calls==[(101,{4,5}),(102,{4,5}),(103,{4,5})]
+
+
 class Timer:
     def __init__(self):self.timer_period_ns=100_000_000;self.events=[]
     def cancel(self):self.events.append('cancel')

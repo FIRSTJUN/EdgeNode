@@ -28,9 +28,11 @@ DERIVED_TRACK_FRESHNESS_NS = 600_000_000
 _STATIC_HISTORY_WORKER_SUPPORT=None
 
 
-def _initialize_static_history_worker(support_wkb):
+def _initialize_static_history_worker(support_wkb,cpu_affinity=()):
     """Build the immutable surveyed-road predicate once in its own process."""
     global _STATIC_HISTORY_WORKER_SUPPORT
+    if cpu_affinity:
+        os.sched_setaffinity(0,set(cpu_affinity))
     _STATIC_HISTORY_WORKER_SUPPORT=prep(wkb.loads(support_wkb))
 
 
@@ -139,7 +141,7 @@ class DrivableStaticHistoryFilter:
     """
     BASIS='D_DRIVABLE_STATIC_HISTORY_V1'
 
-    def __init__(self,road,clearance_m):
+    def __init__(self,road,clearance_m,*,worker_cpu_affinity=()):
         if (road is None or isinstance(clearance_m,bool) or
                 not isinstance(clearance_m,(int,float)) or
                 not math.isfinite(clearance_m) or clearance_m<0.):
@@ -155,13 +157,17 @@ class DrivableStaticHistoryFilter:
         if self._support.is_empty or not self._support.is_valid:
             raise ValueError('valid static-history road support required')
         self._prepared=prep(self._support)
-        self._executor=None;self._owner_pid=os.getpid()
+        self.worker_cpu_affinity=tuple(worker_cpu_affinity)
+        if any(type(cpu)is not int or cpu<0 for cpu in self.worker_cpu_affinity):
+            raise ValueError('valid static-history worker affinity required')
+        self._executor=None;self._shutdown_executor=False
+        self._worker_count=0;self._owner_pid=os.getpid()
 
     @property
     def async_enabled(self):
         return self._executor is not None and os.getpid()==self._owner_pid
 
-    def start_async(self):
+    def start_async(self,executor=None):
         """Move only history classification off the essential safety plan.
 
         Current raw collision geometry never crosses this worker boundary and
@@ -171,15 +177,20 @@ class DrivableStaticHistoryFilter:
         if os.getpid()!=self._owner_pid:
             raise RuntimeError('static-history worker belongs to owner process')
         if self._executor is None:
-            # The exact surveyed union has many disconnected boundaries.
-            # Two immutable workers keep one 10 Hz source classification
-            # below a source period without sharing Planning's Python state.
-            self._executor=ProcessPoolExecutor(max_workers=2,
-                mp_context=get_context('spawn'),
-                initializer=_initialize_static_history_worker,
-                initargs=(self._support.wkb,))
-            self._executor.submit(_select_static_history_wkb,())
-            self._executor.submit(_select_static_history_wkb,())
+            self._shutdown_executor=executor is None
+            if executor is None:
+                # Standalone D/E preserves the existing two-worker behavior.
+                self._worker_count=2
+                self._executor=ProcessPoolExecutor(max_workers=2,
+                    mp_context=get_context('spawn'),
+                    initializer=_initialize_static_history_worker,
+                    initargs=(self._support.wkb,self.worker_cpu_affinity))
+            else:
+                # Integrated F shares one bounded queue with ENTRY, RETURN and
+                # dynamic geometry. Current raw collision safety stays local.
+                self._worker_count=1;self._executor=executor
+            for _ in range(self._worker_count):
+                self._executor.submit(_select_static_history_wkb,())
 
     def submit_prepared(self,rows):
         if not self.async_enabled:
@@ -187,6 +198,8 @@ class DrivableStaticHistoryFilter:
         payload=tuple(row[2].wkb for row in rows)
         if not payload:
             future=Future();future.set_result(());return future
+        if self._worker_count==1:
+            return self._executor.submit(_select_static_history_wkb,payload)
         middle=(len(payload)+1)//2
         parts=((0,self._executor.submit(_select_static_history_wkb,
                     payload[:middle])),
@@ -196,11 +209,12 @@ class DrivableStaticHistoryFilter:
 
     def close(self):
         executor=self._executor;self._executor=None
-        if executor is not None:
+        if executor is not None and self._shutdown_executor:
             executor.shutdown(wait=True,cancel_futures=True)
 
     def __getstate__(self):
         state=dict(self.__dict__);state['_executor']=None
+        state['_shutdown_executor']=False;state['_worker_count']=0
         state['_owner_pid']=os.getpid();return state
 
     def select(self,pieces,padding):

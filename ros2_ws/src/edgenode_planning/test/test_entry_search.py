@@ -9,6 +9,15 @@ from edgenode_planning.static_obstacle_planner import StaticObstaclePlanner
 from test_static_obstacle_planner import setup, plan
 
 
+def test_shared_obstacle_executor_is_not_shutdown_by_entry_search():
+    class Shared:
+        def __init__(self):self.shutdown_calls=[]
+        def shutdown(self,**kwargs):self.shutdown_calls.append(kwargs)
+    executor=Shared();search=EntrySearch(executor,shutdown_executor=False)
+    search.close()
+    assert executor.shutdown_calls==[]
+
+
 def test_continuous_budget_exhaustion_latches_instead_of_restarting_same_search():
     p,point,obstacle=setup()
     p.config=replace(p.config,continuous_lane_follow=True,avoid_speed_kmh=10.)

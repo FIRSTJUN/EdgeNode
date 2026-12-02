@@ -69,9 +69,11 @@ def bind_owner_road_area(snapshot,planner):
 
 
 class EntrySearch:
-    def __init__(self, executor=None, *, budget_s=0.):
+    def __init__(self, executor=None, *, budget_s=0., shutdown_executor=True):
         if not math.isfinite(budget_s) or budget_s<0:raise ValueError('invalid search budget')
+        if type(shutdown_executor)is not bool:raise ValueError('invalid executor ownership')
         self.budget_s=budget_s
+        self._shutdown_executor=shutdown_executor
         self._executor=executor if executor is not None else ProcessPoolExecutor(
             max_workers=1,mp_context=get_context('spawn'))
         self._warmup=self._executor.submit(os.getpid) if executor is None else None
@@ -97,8 +99,10 @@ class EntrySearch:
         self._future_has_approach=False
         if reset_episode:self._episode_context=self._episode_started=None
 
-    def close(self):
-        self.cancel();self._executor.shutdown(wait=False,cancel_futures=True)
+    def close(self, *, wait=False):
+        self.cancel()
+        if self._shutdown_executor:
+            self._executor.shutdown(wait=wait,cancel_futures=True)
 
     @staticmethod
     def _search(snapshot, arguments):
@@ -191,7 +195,14 @@ class EntrySearch:
             if planner.config.continuous_lane_follow:
                 guide=planner._entry_replan_guide or planner._global_path
                 index=PolylineIndex(guide);station=max(0.,index.project(pose[:2]))
-                advance=max(4.,max(speed,planner.config.avoid_speed_kmh)/3.6*max(2.,self.elapsed_ms/1000.+1.))
+                # The first isolated search has no elapsed-time sample yet.
+                # Keep a three-second validated approach reserve, then grow
+                # it from the measured worker runtime.  This keeps a safe
+                # result adoptable without replaying stale geometry.
+                initial_horizon=max(3.,planner.config.normal_detection_latency_s+
+                    planner.config.command_delay_s+planner.config.reaction_time_s)
+                horizon=max(initial_horizon,self.elapsed_ms/1000.+1.)
+                advance=max(4.,max(speed,planner.config.avoid_speed_kmh)/3.6*horizon)
                 requested_advance=advance
                 if planner.config.optimize_entry_onset:
                     target_speed=planner.config.avoid_speed_kmh/3.6;velocity=max(0.,speed)/3.6

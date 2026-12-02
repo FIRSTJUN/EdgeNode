@@ -5,13 +5,19 @@ sensor, body, PP and timed traffic checks in the owner, after worker completion.
 """
 from types import SimpleNamespace
 import math
+import os
 import time
 from copy import copy
 
 _PROTOTYPE=None
 
-def initialize(prototype):
+def initialize(prototype, cpu_affinity=(), static_history_support_wkb=None):
     global _PROTOTYPE
+    if cpu_affinity:
+        os.sched_setaffinity(0,set(cpu_affinity))
+    if static_history_support_wkb is not None:
+        from .scene_memory import _initialize_static_history_worker
+        _initialize_static_history_worker(static_history_support_wkb)
     # The proposal worker uses spawn, so it does not inherit the owner
     # process's patched module globals.  Freeze completed A/B provenance once
     # in this D worker as well; no completed source package is modified.

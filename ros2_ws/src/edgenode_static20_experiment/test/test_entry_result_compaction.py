@@ -2,7 +2,8 @@ import pickle
 from types import SimpleNamespace
 
 from edgenode_static20_experiment.entry_search import (
-    ENTRY_RESULT_FIELDS,bind_owner_road_area,compact_entry_snapshot)
+    ENTRY_RESULT_FIELDS,EntrySearch,bind_owner_road_area,
+    compact_entry_snapshot)
 
 
 def snapshot_with_map_payload(size=200_000):
@@ -16,6 +17,15 @@ def snapshot_with_map_payload(size=200_000):
         _maneuver_selection=None,state='AVOID_ENTRY')
     return SimpleNamespace(network=SimpleNamespace(road_corridor=corridor),
         **values),corridor
+
+
+def test_integrated_shared_geometry_executor_keeps_owner_lifecycle():
+    class Shared:
+        def __init__(self):self.shutdown_calls=[]
+        def shutdown(self,**kwargs):self.shutdown_calls.append(kwargs)
+    executor=Shared();search=EntrySearch(executor,shutdown_executor=False)
+    search.close()
+    assert executor.shutdown_calls==[]
 
 
 def test_worker_result_drops_full_map_and_rebinds_exact_owner_corridor():

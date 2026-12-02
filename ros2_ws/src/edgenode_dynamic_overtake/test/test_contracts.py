@@ -135,6 +135,7 @@ def test_disarmed_planner_warms_native_geometry_without_starting_static_search(m
     from edgenode_dynamic_overtake.planner import DynamicPlanner
     from edgenode_static20_experiment.static20_planner import Static20Planner
     planner=DynamicPlanner.__new__(DynamicPlanner);planner.coverage_provider=lambda:{};planner.state='NORMAL';planner.dynamic=None
+    planner.lateral_admission_allowed=True
     planner.traffic_provider=lambda:dict(ready=True,source_stamp_ns=time.time_ns(),tracks=[])
     planner._lead=lambda *args:None;events=[]
     planner._refresh_normal_bank=lambda kwargs:events.append('geometry_only')
@@ -222,8 +223,10 @@ def test_missed_moving_track_never_falls_through_to_static_lateral_search(monkey
     from edgenode_dynamic_overtake.planner import DynamicPlanner
     from edgenode_static20_experiment.static20_planner import Static20Planner
     planner=DynamicPlanner.__new__(DynamicPlanner);planner.coverage_provider=lambda:{};planner.state='NORMAL';planner.dynamic=None
+    planner.lateral_admission_allowed=True
     planner.traffic_provider=lambda:dict(ready=True,source_stamp_ns=time.time_ns(),tracks=[dict(motion='MOVING',missed=True)])
-    planner._lead=lambda *args:None;planner._follow=lambda *args,**kwargs:dict(state='NORMAL',reason=kwargs['reason'])
+    planner._lead=lambda *args:None;planner._forward_uncertainty=lambda *args:True
+    planner._follow=lambda *args,**kwargs:dict(state='NORMAL',reason=kwargs['reason'])
     monkeypatch.setattr(Static20Planner,'plan',lambda *args,**kwargs:pytest.fail('missed mover must not start static search'))
     result=planner.plan([(0.,0.,0.),(80.,0.,0.)],[],(0.,0.,0.),observation_valid=True,motion_authorized=True)
     assert result['reason']=='D_MOVING_OR_UNKNOWN_OBSERVATION_UNCERTAIN'
@@ -233,14 +236,57 @@ def test_uncommitted_static_preparation_is_cancelled_without_resetting_safety_hi
     from edgenode_dynamic_overtake.planner import DynamicPlanner
     from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
     planner=DynamicPlanner.__new__(DynamicPlanner);planner.state='DETECT';planner.dynamic=None;planner.dynamic_completed=2
+    planner.lateral_admission_allowed=True
     memory=SimpleNamespace(vehicles={'retained':dict(motion='MOVING')});guard=SimpleNamespace(occupancy=memory);planner.normal_guard=guard
     planner.coverage_provider=lambda:{};planner.traffic_provider=lambda:dict(ready=True,source_stamp_ns=time.time_ns(),tracks=[])
-    planner._lead=lambda *args:None;planner._follow=lambda *args,**kwargs:dict(state=planner.state)
+    planner._lead=lambda *args:None;planner._forward_uncertainty=lambda *args:True
+    planner._follow=lambda *args,**kwargs:dict(state=planner.state)
     def reset_core(p):p.state='NORMAL'
     monkeypatch.setattr(LaneCandidatePlanner,'reset',reset_core)
     result=planner.plan([(0.,0.,0.),(80.,0.,0.)],[],(0.,0.,0.),observation_valid=True,motion_authorized=True)
     assert result['state']=='NORMAL' and planner.dynamic_completed==2 and planner.normal_guard is guard and planner.normal_guard.occupancy is memory
     assert memory.vehicles['retained']['motion']=='MOVING'
+
+def test_uncommitted_static_search_survives_unknown_ownership_frame(monkeypatch):
+    import time
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
+    planner=DynamicPlanner.__new__(DynamicPlanner);planner.state='DETECT';planner.dynamic=None
+    planner.dynamic_completed=2;planner.dynamic_debug={};planner.lateral_admission_allowed=True
+    memory=SimpleNamespace(vehicles={'retained':dict(motion='UNKNOWN')})
+    guard=SimpleNamespace(occupancy=memory);planner.normal_guard=guard
+    planner.coverage_provider=lambda:{}
+    planner.traffic_provider=lambda:dict(ready=True,source_stamp_ns=time.time_ns(),tracks=[])
+    planner._forward_uncertainty=lambda *args:True
+    def follow(*args,**kwargs):
+        planner.state='NORMAL'
+        return dict(state='NORMAL',blocked=False,active=False,dynamic_debug={})
+    planner._follow=follow
+    monkeypatch.setattr(LaneCandidatePlanner,'reset',
+        lambda *args:pytest.fail('UNKNOWN frame cancelled isolated static search'))
+    result=planner.plan([(0.,0.,0.),(80.,0.,0.)],[],(0.,0.,0.),
+        observation_valid=True,motion_authorized=True)
+    assert planner.state==result['state']=='DETECT'
+    assert result['stage']=='DETECT' and result['active'] is False
+    assert result['static_entry_search_preserved']['future_result_not_published'] is True
+    assert result['static_entry_search_preserved']['current_raw_collision_safety_preserved'] is True
+
+
+def test_dynamic_reset_restores_scene_memory_after_base_normal_reset(monkeypatch):
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    from edgenode_dynamic_overtake.scene_memory import SceneMemory
+    from edgenode_static20_experiment.static20_planner import Static20Planner
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner._proposal_generation=0;planner._proposal_future=None
+    planner.normal_guard=SimpleNamespace(occupancy=object())
+    planner.traffic_provider=lambda:{}
+    planner.cached_observation_properties=False
+    planner._static_history_filter=None
+    monkeypatch.setattr(Static20Planner,'reset',lambda self:None)
+    planner.reset()
+    assert isinstance(planner.normal_guard.occupancy,SceneMemory)
+    assert planner._stationary_track_history=={}
+    assert planner._committed_static_traffic_envelope is None
 
 def test_auxiliary_rear_source_failure_stops_an_active_maneuver_even_with_fresh_primary():
     from edgenode_dynamic_overtake.planner import DynamicPlanner

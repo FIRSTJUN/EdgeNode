@@ -14,9 +14,11 @@ from .search_budget import SearchBudgetExceeded
 
 
 class ReturnSearch:
-    def __init__(self, executor=None, *, budget_s=0.):
+    def __init__(self, executor=None, *, budget_s=0., shutdown_executor=True):
         if not math.isfinite(budget_s) or budget_s<0:raise ValueError('invalid search budget')
+        if type(shutdown_executor)is not bool:raise ValueError('invalid executor ownership')
         self.budget_s=budget_s
+        self._shutdown_executor=shutdown_executor
         # A CPU-bound Python geometry thread contends with ROS callbacks for
         # the GIL. Spawn a worker without inheriting the live DDS threads.
         self._executor = executor if executor is not None else ProcessPoolExecutor(
@@ -35,9 +37,10 @@ class ReturnSearch:
         self._future = self._context = self._pose = None
         self._prefix=()
 
-    def close(self):
+    def close(self, *, wait=False):
         self.cancel()
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        if self._shutdown_executor:
+            self._executor.shutdown(wait=wait, cancel_futures=True)
 
     def prefetch(self,planner,pose,speed,curvature):
         """Start geometry work; adoption remains an explicit later call."""

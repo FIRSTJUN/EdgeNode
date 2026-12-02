@@ -1,11 +1,14 @@
 import numpy as np
 import pickle
-from concurrent.futures import Future
+from concurrent.futures import Future,ProcessPoolExecutor
+from multiprocessing import get_context
+from types import SimpleNamespace
 from shapely.geometry import Polygon
 from edgenode_normal_experiment.observation_memory import NormalObservationMemory
 from edgenode_dynamic_overtake.static_memory import DStaticObservationMemory
 from edgenode_dynamic_overtake.scene_memory import (
-    DrivableStaticHistoryFilter,SceneMemory)
+    DrivableStaticHistoryFilter,SceneMemory,_select_static_history_wkb)
+from edgenode_dynamic_overtake.preparation import initialize
 from edgenode_planning.lane_geometry import PolylineIndex
 
 
@@ -60,6 +63,31 @@ class _ControlledAsyncHistoryFilter:
     def __init__(self):self.futures=[]
     def submit_prepared(self,rows):
         future=Future();self.futures.append(future);return future
+
+
+def test_drivable_history_filter_shares_integrated_geometry_queue():
+    class Shared:
+        def __init__(self):self.submissions=[];self.shutdown_calls=[]
+        def submit(self,*values):
+            self.submissions.append(values);future=Future();future.set_result(())
+            return future
+        def shutdown(self,**kwargs):self.shutdown_calls.append(kwargs)
+    road=Polygon(((0.,-4.),(100.,-4.),(100.,4.),(0.,4.)))
+    executor=Shared();history=DrivableStaticHistoryFilter(road,.6)
+    history.start_async(executor);history.close()
+    assert len(executor.submissions)==1 and executor.shutdown_calls==[]
+
+
+def test_integrated_geometry_worker_initializes_static_history_predicate():
+    road=Polygon(((0.,-4.),(100.,-4.),(100.,4.),(0.,4.)))
+    inside=Polygon(((20.,0.),(21.,0.),(21.,1.),(20.,1.)))
+    outside=Polygon(((20.,20.),(21.,20.),(21.,21.),(20.,21.)))
+    executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),
+        initializer=initialize,initargs=(SimpleNamespace(),(),road.wkb))
+    try:
+        assert executor.submit(_select_static_history_wkb,
+            (inside.wkb,outside.wkb)).result(timeout=10.)==(0,)
+    finally:executor.shutdown(wait=True,cancel_futures=True)
 
 
 def test_async_history_keeps_pending_raw_until_worker_result_is_committed():
