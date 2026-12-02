@@ -898,24 +898,30 @@ class DynamicPlanner(Static20Planner):
         force=getattr(self,'_mapped_force_key',None)==key
         source_age_s=((time.time_ns()-source)/1e9
             if type(source) is int else math.inf)
-        # Current raw geometry already owns immediate collision safety.  With
-        # no traffic hypothesis or retained UNKNOWN passenger, the map-wide C3
-        # classifier cannot grant motion; it only maintains infrastructure
-        # annotations.  Running that maintenance pass at 2 Hz inside the
-        # serialized Planning callback repeatedly consumed roughly 200 ms and
-        # could starve otherwise fresh NORMAL output.  Keep raw collision
-        # geometry on every source and classify this exact source on demand
-        # when the cheap conservative corridor gate below finds a possible
-        # conflict.  A tracking outage also belongs on this raw-only path:
-        # missing derived tracks close lateral permission, while current raw
-        # solids and retained SceneMemory remain fail-closed.
+        # Current raw geometry and retained SceneMemory already own immediate
+        # collision safety.  In ordinary NORMAL, an unclassified STATIC or
+        # UNKNOWN hypothesis cannot authorize a lateral maneuver.  Therefore
+        # the map-wide C3 maintenance pass is needed only when a current or
+        # retained candidate reaches the path corridor (the demand gate below)
+        # or a genuine motion hypothesis needs traffic reasoning.  Deferring
+        # an off-corridor UNKNOWN keeps it in collision memory, so this grants
+        # no free space and removes no safety predicate.
+        tracks=value.get('tracks',()) if isinstance(value,dict) else ()
+        traffic_hypothesis=any(isinstance(track,dict) and (
+            track.get('motion')=='MOVING' or
+            track.get('ever_velocity_valid') is True or
+            track.get('ever_classified_actor') is True)
+            for track in tracks)
         raw_only_normal=(isinstance(value,dict) and
-            not value.get('tracks') and not historical_records)
+            getattr(self,'dynamic',None) is None and
+            getattr(self,'state','NORMAL')=='NORMAL' and
+            not traffic_hypothesis)
         if raw_only_normal and not force:
             timing=dict(early='RAW_ONLY_NORMAL_ON_DEMAND',
                 source_age_s=source_age_s,
-                historical_record_count=0,
+                historical_record_count=len(historical_records),
                 raw_collision_geometry_preserved=True,
+                retained_history_preserved=True,
                 conflict_forces_same_source_full_refresh=True,
                 total=(time.perf_counter()-began)*1000.)
             self._last_mapped_filter_timing_ms=timing
@@ -1040,13 +1046,40 @@ class DynamicPlanner(Static20Planner):
             # gates.  It must not suppress a classifier that might otherwise
             # provide conservative physical-infrastructure provenance.
             return True
+    def _retained_normal_corridor_candidate(self,reference):
+        """Demand mapped maintenance only for retained UNKNOWN near NORMAL.
+
+        The check is the same conservative body-radius AABB gate as current
+        raw input.  A malformed retained shape requests the original full
+        classifier; a clear result merely leaves that exact retained solid in
+        SceneMemory for the unchanged collision and visibility predicates.
+        """
+        occupancy=getattr(getattr(self,'normal_guard',None),'occupancy',None)
+        records=getattr(occupancy,'vehicles',{}).values()
+        groups=[]
+        try:
+            for record in records:
+                if (not isinstance(record,dict) or
+                        record.get('motion')!='UNKNOWN' or
+                        record.get('ever_velocity_valid') is True or
+                        record.get('ever_classified_actor') is True or
+                        record.get('mapped_physical_infrastructure_raw_only') is True):
+                    continue
+                shape=record.get('shape')
+                if shape is None:return True
+                x0,y0,x1,y1=shape.bounds
+                groups.append(((x0,y0),(x1,y0),(x1,y1),(x0,y1)))
+        except (TypeError,ValueError,AttributeError):
+            return True
+        return self._raw_normal_corridor_candidate(reference,groups)
     def _prepare_mapped_normal_view(self,reference,groups,value):
-        """Run mapped classification only for a current raw corridor hit."""
+        """Run mapped classification only for a current/retained corridor hit."""
         if self.dynamic is not None or self.state!='NORMAL':return value
         key=(value.get('tracker_session_id'),value.get('source_stamp_ns')) \
             if isinstance(value,dict) else (None,None)
         if (getattr(self,'_mapped_fast_path_key',None)!=key or
-                not self._raw_normal_corridor_candidate(reference,groups)):
+                not (self._raw_normal_corridor_candidate(reference,groups) or
+                     self._retained_normal_corridor_candidate(reference))):
             return value
         if not self._retry_mapped_normal_conflict():return value
         return self.traffic_provider()

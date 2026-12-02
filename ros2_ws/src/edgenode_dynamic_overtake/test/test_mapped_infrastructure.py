@@ -677,6 +677,37 @@ def test_traffic_free_sources_classify_only_on_current_corridor_demand():
     assert planner._mapped_fast_path_key is None
 
 
+def test_off_corridor_historical_unknown_defers_map_maintenance_without_removal():
+    classifier,value,_,_=island_fixture()
+    source=time.time_ns()
+    record=historical_record(value['tracks'][0])
+    record['shape']=Polygon(((40.,20.),(41.,20.),(41.,21.),(40.,21.)))
+    value=dict(value,tracks=[],source_stamp_ns=source,
+        observation_scene=dict(value['observation_scene'],source_ns=source))
+    calls=[];original=classifier.filter_snapshot
+    def counted(snapshot,*,require_historical_runs=False):
+        calls.append(snapshot['source_stamp_ns'])
+        return original(snapshot,
+            require_historical_runs=require_historical_runs)
+    classifier.filter_snapshot=counted
+    planner=bare_planner(value,classifier,record)
+    planner.body=SimpleNamespace(polygon=lambda *_: (
+        (-1.,-1.),(3.,-1.),(3.,1.),(-1.,1.)))
+    planner.config=SimpleNamespace(observation_padding_m=.1,
+        obstacle_margin_m=.25,reference_clearance_m=.2)
+    planner.dynamic=None;planner.state='NORMAL'
+    planner.traffic_provider=planner._mapped_traffic_value
+
+    raw=planner._mapped_traffic_value()
+    assert raw is value
+    assert calls==[]
+    assert planner._last_mapped_filter_timing_ms[
+        'historical_record_count']==1
+    assert planner._prepare_mapped_normal_view(
+        ((0.,0.,0.),(20.,0.,0.)),(),raw) is raw
+    assert calls==[]
+
+
 def test_raw_normal_corridor_gate_forces_same_source_mapping_without_granting_space():
     classifier,value,_,_=island_fixture()
     source=time.time_ns()
@@ -761,6 +792,8 @@ def test_current_line_scan_is_reused_for_same_source_historical_unknown():
 
     classifier.filter_snapshot=counted
     planner=bare_planner(value,classifier,record)
+    planner._mapped_force_key=(value['tracker_session_id'],
+        value['source_stamp_ns'])
     planned=planner._mapped_traffic_value()
     proof=planned['mapped_physical_infrastructure_nontraffic']
 
