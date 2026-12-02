@@ -103,6 +103,30 @@ def test_path_sweep_proof_uses_the_same_paired_physical_face_margin():
     assert conflict['required_m']==.25
 
 
+def test_dense_path_join_preserves_first_segment_and_exact_distance():
+    memory = SceneMemory(lambda: {})
+    rows = (
+        (3, polygon(((0., -1.), (2., -1.), (2., 1.), (0., 1.))),
+            line(((0., 0.), (2., 0.)))),
+        (4, polygon(((3., -1.), (5., -1.), (5., 1.), (3., 1.))),
+            line(((3., 0.), (5., 0.)))),
+    )
+    far = tuple(Polygon(((100.+i, 100.), (100.1+i, 100.),
+        (100.1+i, 100.1), (100.+i, 100.1))) for i in range(32))
+    obstacle = Polygon(((3.9, 1.2), (4.1, 1.2),
+        (4.1, 1.3), (3.9, 1.3)))
+    solids = far+(obstacle,)
+    memory.tree = STRtree(solids)
+    memory._indexed_collision_shapes = solids
+    result = memory.exact_first_path_conflict(rows, .25, .2, .15)
+    assert result['verified'] is True
+    assert result['clear'] is False
+    assert result['segment_index'] == 4
+    assert result['gate'] == 'BODY_DISTANCE'
+    assert result['distance_m'] == rows[1][1].distance(obstacle)
+    assert result['required_m'] == .25
+
+
 def test_possible_batch_hit_falls_back_to_original_first_conflict_context():
     value = dict(source_stamp_ns=1, tracker_session_id='session',
         observation_scene=dict(source_ns=1, points=[]), tracks=[])

@@ -1619,6 +1619,69 @@ class SceneMemory:
                 probe=shape.buffer(radius);prepared=prep(probe)
             prepared_cache[key]=(shape,(probe,prepared))
             return probe,prepared
+        # Dense normal-driving scenes used to issue two obstacle-tree queries
+        # for every 0.5 m path segment.  The relation is symmetric: build one
+        # tree over the already cached conservative path probes, query it once
+        # per collision solid, and then restore the original ordered
+        # segment/body-before-axle decision.  Exact GEOS distance and the
+        # per-solid mapped margin remain the final predicates.  Sparse scenes
+        # retain the old lazy loop, which can stop before constructing the
+        # rest of the path.
+        if len(indexed)>=32:
+            entries=[];probes=[]
+            for segment_index,body,axle in rows:
+                for shape,requested,gate in (
+                        (body,float(body_margin),'BODY_DISTANCE'),
+                        (axle,float(reference_margin),'REFERENCE_DISTANCE')):
+                    probe,prepared=prepared_probe(shape,requested)
+                    entries.append((int(segment_index),shape,requested,gate,
+                        probe,prepared))
+                    probes.append(probe)
+            if not entries:return dict(verified=True,clear=True)
+            path_tree=STRtree(probes)
+            probe_positions={}
+            for position,probe in enumerate(probes):
+                probe_positions.setdefault(id(probe),[]).append(position)
+            best_position=len(entries);best=None
+            for obstacle in indexed:
+                candidates=path_tree.query(obstacle)
+                if len(candidates)==0:continue
+                paired=None
+                for candidate in candidates:
+                    positions=(probe_positions.get(id(candidate),())
+                        if hasattr(candidate,'geom_type') else
+                        (int(candidate),))
+                    for position in positions:
+                        if position>=best_position:continue
+                        segment_index,shape,requested,gate,_,prepared=\
+                            entries[position]
+                        # Map provenance can only reduce the original
+                        # requested margin.  Reject a miss at that conservative
+                        # outer margin before invoking its lazy exact C3 proof.
+                        if not prepared.intersects(obstacle):continue
+                        if paired is None:
+                            metadata=metadata_by_identity.get(
+                                id(obstacle),{})
+                            paired=(isinstance(metadata,dict) and
+                                metadata.get('solid_source')==
+                                    'MAPPED_CURRENT_RAW' and
+                                metadata.get('paired_physical_face_proof')
+                                    is True)
+                        required=(min(requested,float(tracking_limit))
+                            if paired else requested)
+                        candidate_prepared=prepared
+                        if required<requested:
+                            _,candidate_prepared=prepared_probe(shape,required)
+                        if not candidate_prepared.intersects(obstacle):continue
+                        distance=float(shape.distance(obstacle))
+                        if distance<=required:
+                            best_position=position
+                            best=dict(verified=True,clear=False,
+                                segment_index=segment_index,solid=obstacle,
+                                gate=gate,distance_m=distance,
+                                required_m=float(required))
+            return best if best is not None else dict(
+                verified=True,clear=True)
         for segment_index,body,axle in rows:
             pairs=((body,float(body_margin),'BODY_DISTANCE'),
                 (axle,float(reference_margin),'REFERENCE_DISTANCE'))
@@ -1627,6 +1690,7 @@ class SceneMemory:
                 for candidate in self.tree.query(probe):
                     obstacle=(candidate if hasattr(candidate,'geom_type') else
                         indexed[int(candidate)])
+                    if not prepared.intersects(obstacle):continue
                     metadata=metadata_by_identity.get(id(obstacle),{})
                     paired=(isinstance(metadata,dict) and
                         metadata.get('solid_source')=='MAPPED_CURRENT_RAW' and
@@ -1636,7 +1700,7 @@ class SceneMemory:
                     candidate_prepared=prepared
                     if required<requested:
                         _,candidate_prepared=prepared_probe(shape,required)
-                    if not candidate_prepared.intersects(obstacle):continue
+                        if not candidate_prepared.intersects(obstacle):continue
                     distance=float(shape.distance(obstacle))
                     if distance<=required:
                         return dict(verified=True,clear=False,
