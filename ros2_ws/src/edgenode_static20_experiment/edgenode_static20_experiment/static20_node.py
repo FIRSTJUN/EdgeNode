@@ -29,12 +29,17 @@ class Static20PlanningNode(PlanningNode):
             # Keep the normal reference outside the same physical registration
             # envelope used for C3 returns plus NORMAL's unchanged body floor.
             # Observation padding remains part of each live raw solid and is
-            # not used to erase a return; any larger real shape still stops.
-            # B2 lane markings retain only the ordinary tracking margin.
-            physical_margin=(old.config.tracking_limit_m+
+            # also reserved in the map-only reference clearance.  Moving the
+            # path farther from a proved C3 face never erases a return; any
+            # larger real shape still stops. B2 lane markings remain
+            # diagnostic in NORMAL, exactly as in the live safety guard.
+            baseline_physical_margin=(old.config.tracking_limit_m+
                 2.*old.config.obstacle_margin_m)
+            physical_margin=(baseline_physical_margin+
+                old.config.observation_padding_m)
             self._phase_b_normal_clearance=extend_normal_cache(old.network,old.body,
                 physical_margin=physical_margin,
+                fallback_physical_margin=baseline_physical_margin,
                 steering_curvature_limit=steering_bound)
             self.get_logger().info('B normal reference clearance: '+json.dumps(self._phase_b_normal_clearance,sort_keys=True))
         self._phase_b_plan_timer=next(t for t in self.timers if t.callback==self.plan)

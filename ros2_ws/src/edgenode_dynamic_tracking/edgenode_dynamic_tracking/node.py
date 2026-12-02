@@ -23,16 +23,22 @@ class DynamicTrackingNode(Node):
         self.pending=None;self.last_ego=None;self.last_source=None;self.reason='WAITING_FOR_LIDAR';self.errors=0
         self.pub=self.create_publisher(String,'/dynamic_tracking/tracks',1)
         self.create_subscription(String,'/perception/lidar_frame',self.frame,1)
-        self.create_subscription(Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
+        # Keep the handle so an integrated tracker can consume odometry that
+        # DDS has already delivered before judging a LiDAR source epoch.
+        self.odom_sub=self.create_subscription(
+            Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
         self.create_service(Trigger,'/dynamic_tracking/reset',self.reset)
         self.create_timer(.1,self.publish)
     def reset(self,request,response):
         self.tracker.reset();self.session=uuid.uuid4().hex;self.pending=None;self.last_source=None;self.last_ego=None
         self.reason='TRACKER_RESET_WAITING_FOR_NEW_SOURCE';response.success=True;response.message='tracker reset; no vehicle control changed';return response
-    def odom(self,msg):
+    def _record_odom(self,msg):
         if msg.header.frame_id.lstrip('/')!='map':return
         p=msg.pose.pose;q=p.orientation;yaw=math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         if self.ego.add(stamp,(p.position.x,p.position.y,yaw),msg.twist.twist.linear.x):self.reset(None,Trigger.Response())
+        return True
+    def odom(self,msg):
+        if not self._record_odom(msg):return
         self.process()
     def frame(self,msg):
         now=self.get_clock().now().nanoseconds;before=self.guard.session_id

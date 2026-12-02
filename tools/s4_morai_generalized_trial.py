@@ -303,7 +303,7 @@ try:
   n.create_client(GetParameters,'/lidar_obstacle_node/get_parameters'),GetParameters.Request(names=names)).values)))
  names=['avoidance_deceleration_mps2','avoidance_memory_merge_extent_m','avoidance_avoid_speed_kmh','s4_control_horizon_m','morai_unmarked_junction_experiment',
         'avoidance_continuous_lane_follow','avoidance_integrated_strategy','morai_surface_offset_experiment','morai_transient_sensor_recovery',
-        'avoidance_optimize_entry_onset','avoidance_tracking_limit_m','avoidance_obstacle_margin_m','planning_period_sec','static_avoidance_method',
+        'avoidance_optimize_entry_onset','avoidance_tracking_limit_m','avoidance_obstacle_margin_m','avoidance_observation_padding_m','planning_period_sec','static_avoidance_method',
         's4_atomic_sensor_frames','goal_approach_enabled','goal_deceleration_mps2',
         'vehicle_geometry_profile','normal_merge_correction_enabled','avoidance_search_budget_sec',
         'avoidance_normal_prediction_margin_m','normal_surveyed_center_correction_enabled',
@@ -501,9 +501,13 @@ try:
     steering_bound=math.tan(
         summary['s4_parameters']['avoidance_max_front_steer_normalized']*
         summary['s4_parameters']['avoidance_max_wheel_angle_rad'])/body.wheelbase_m
-    physical_margin=(summary['s4_parameters']['avoidance_tracking_limit_m']+
+    baseline_physical_margin=(
+        summary['s4_parameters']['avoidance_tracking_limit_m']+
         2.*summary['s4_parameters']['avoidance_obstacle_margin_m'])
+    physical_margin=(baseline_physical_margin+
+        summary['s4_parameters']['avoidance_observation_padding_m'])
     extend_normal_cache(network,body,physical_margin=physical_margin,
+        fallback_physical_margin=baseline_physical_margin,
         steering_curvature_limit=steering_bound)
   expected_route=correct_route(route,network,body,
       surveyed_centering=summary['s4_parameters'].get('normal_surveyed_center_correction_enabled',False))

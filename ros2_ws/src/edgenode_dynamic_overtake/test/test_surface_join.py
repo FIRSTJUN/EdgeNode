@@ -26,3 +26,23 @@ def test_disjoint_solid_does_not_require_a_native_map_lookup(monkeypatch):
     monkeypatch.setattr('edgenode_dynamic_overtake.view_tracker.nearest_native',forbidden)
     first,second=box(0,0,2,2),box(30,0,2,2)
     assert optimized([first],[second],None,4.93,2.12)==[first,second]
+
+
+def test_indexed_join_matches_reference_for_large_sparse_scene(monkeypatch):
+    monkeypatch.setattr('edgenode_dynamic_overtake.view_tracker.nearest_native',
+                        lambda *a:(0.,0.,'native'))
+    main=[box(float(x),float(y),2.,1.)
+          for x in range(-40,41,4) for y in range(-20,21,4)]
+    roof=[box(float(x)+.1,float(y)+.1,2.,1.)
+          for x in range(-40,41,8) for y in range(-20,21,8)]
+    assert optimized(main,roof,None,4.93,2.12)==reference(
+        main,roof,None,4.93,2.12)
+
+
+def test_degenerate_surface_keeps_reference_full_comparison(monkeypatch):
+    monkeypatch.setattr('edgenode_dynamic_overtake.view_tracker.nearest_native',
+                        lambda *a:(0.,0.,'native'))
+    line=Observation((0.,0.),[[(0.,0.),(1.,0.),(2.,0.),(3.,0.)]])
+    solid=box(20.,0.,2.,1.)
+    assert optimized([line],[solid],None,4.93,2.12)==reference(
+        [line],[solid],None,4.93,2.12)

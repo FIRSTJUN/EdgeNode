@@ -1065,8 +1065,16 @@ def _mapped_unconditioned_moving_raw_shape(record, islands, padding,
     decoded closed-island proof or a same-source proof spanning two separated
     physical C3 faces is required.  One roadside line is never sufficient.
     """
-    if (not isinstance(record, dict) or record.get('motion') != 'MOVING' or
-            record.get('ever_road_motion_conditioned') is not False):
+    if not isinstance(record, dict) or record.get('motion') != 'MOVING':
+        return None
+    # A stale identity may have been road-conditioned while it represented a
+    # different roadside face.  Do not let that historical bit overrule a
+    # fresh, same-source proof that every current return spans two immutable
+    # C3 physical faces.  Without that stronger proof, retain the original
+    # fail-closed rule for every identity ever conditioned as road motion.
+    historically_road_conditioned=(
+        record.get('ever_road_motion_conditioned') is not False)
+    if historically_road_conditioned and paired_raw_proof is None:
         return None
     first = record.get('first_observed_track')
     last = record.get('last_observed_track')
@@ -1100,6 +1108,8 @@ def _mapped_unconditioned_moving_raw_shape(record, islands, padding,
                 paired_raw_proof.get('road_motion_conditioned') is not False):
             return None
         return _exact_track_raw_shape(last,padding)
+    if historically_road_conditioned:
+        return None
     # Reuse the closed-island geometry proof without weakening its existing
     # UNKNOWN-only public contract.  Classification fields are normalized in
     # a private copy solely for that predicate; the stored tracker evidence
@@ -2107,7 +2117,7 @@ class SceneMemory:
             if not track.get('missed'):
                 paired_moving_proof=None
                 if (moving_raw_resolver is not None and
-                        not ever_road_motion_conditioned):
+                        track.get('road_motion_conditioned') is not True):
                     try:
                         paired_moving_proof=moving_raw_resolver(
                             track,source,scene_keys)

@@ -5,6 +5,7 @@ import time
 
 import pytest
 from morai_ros2_msgs.msg import EgoVehicleStatus
+from nav_msgs.msg import Odometry
 from edgenode_dynamic_tracking.ego_history import EgoHistory
 from edgenode_dynamic_tracking.node import DynamicTrackingNode
 from edgenode_dynamic_overtake.adaptive_ego_velocity import BASIS,measured_source_velocity
@@ -18,6 +19,14 @@ def message(ns):
     msg=EgoVehicleStatus();msg.header.stamp.sec=ns//10**9;msg.header.stamp.nanosec=ns%10**9
     msg.position.x=ns/1e9*2.
     msg.velocity.x=2.
+    return msg
+
+
+def odometry(ns):
+    msg=Odometry();msg.header.frame_id='map'
+    msg.header.stamp.sec=ns//10**9;msg.header.stamp.nanosec=ns%10**9
+    msg.pose.pose.position.x=ns/1e9*2.;msg.pose.pose.orientation.w=1.
+    msg.twist.twist.linear.x=2.
     return msg
 
 
@@ -195,6 +204,25 @@ def test_nearby_lidar_epoch_waits_for_localization_upper_bracket_too(
     [(used_source, observation)] = processed
     assert used_source == source
     assert observation['source_bracket_ns'] == [source-300_000_000,source]
+
+
+def test_pending_epoch_drains_arrived_ego_and_localization_before_rejection(
+        pending_ego_join):
+    node, source, timer_calls, processed, _ = pending_ego_join
+    node.ego=EgoHistory()
+    for stamp in range(1_600_000_000,2_050_000_000,50_000_000):
+        node.ego.add(stamp,(stamp/1e9*2.,0.,0.),2.)
+    node.raw_ego_position_sub.handle=Handle([message(2_050_000_000)])
+    node.odom_sub=SimpleNamespace(
+        handle=Handle([odometry(2_050_000_000)]),msg_type=Odometry,raw=False)
+    node._record_odom=DynamicTrackingNode._record_odom.__get__(node)
+    node._d_localization_drained=0
+    node.process()
+    assert timer_calls==[]
+    assert node._d_localization_drained==1
+    [(used_source, observation)] = processed
+    assert used_source==source
+    assert observation['source_bracket_ns']==[source-300_000_000,source]
 
 
 def test_unbridgeable_localization_gap_keeps_immediate_rejection(

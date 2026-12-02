@@ -121,7 +121,7 @@ class RoadTrackingNode(DynamicTrackingNode):
         if body_parts not in ('disabled',BODY_PARTS_BASIS):raise ValueError('Unsupported D source body ownership')
         velocity_basis=self.get_parameter('d_relative_ego_velocity_basis').value
         if velocity_basis not in ('RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ADAPTIVE_EGO_BASIS):raise ValueError('Unsupported D relative Ego velocity source')
-        self._d_ego_drained=0;self._d_ego_ingress={}
+        self._d_ego_drained=0;self._d_localization_drained=0;self._d_ego_ingress={}
         self._d_reported_ego_time_enabled=time_basis==KINEMATIC_TIME_BASIS
         source_velocity=self.source_velocity
         self._d_ego_upper_deadline=None
@@ -208,6 +208,8 @@ class RoadTrackingNode(DynamicTrackingNode):
         self._d_ego_drained+=drained
         rows=self.raw_ego_positions.rows
         diagnostic.update(drained_this_lookup=drained,total_drained=self._d_ego_drained,
+                          localization_total_drained=getattr(
+                              self,'_d_localization_drained',0),
                           history_rows=len(rows),latest_source_ns=rows[-1][0]if rows else None,
                           interpolation_max_gap_ns=self.raw_ego_positions.max_gap_ns,
                           original_ego_single_subscription=True,
@@ -225,6 +227,26 @@ class RoadTrackingNode(DynamicTrackingNode):
         self._d_ego_ingress=diagnostic
         return sample
     def process(self):
+        # Geometry work can delay executor callbacks even though their samples
+        # are already waiting in DDS.  Consume only these node-owned bounded
+        # queues before judging the LiDAR epoch.  EgoHistory's unchanged
+        # 250 ms interpolation and the 0.6 s source admission below still
+        # reject a real gap; this does not extrapolate or reuse stale state.
+        if self.pending is not None:
+            try:
+                raw_sub=getattr(self,'raw_ego_position_sub',None)
+                if raw_sub is not None:
+                    self._d_ego_drained+=drain_original_ego(
+                        raw_sub,self.original_ego_state)
+                odom_sub=getattr(self,'odom_sub',None)
+                if odom_sub is not None:
+                    self._d_localization_drained+=drain_original_ego(
+                        odom_sub,self._record_odom)
+            except Exception as error:
+                self._d_ego_ingress=dict(error=repr(error),ready_sample=False,
+                    source_clock_unchanged=True)
+                self.reason='SOURCE_EGO_INGRESS_ERROR';self.errors+=1
+                return
         # Complete both Ego causal joins before committing this LiDAR epoch.
         # The original raw status and localization odometry subscriptions can
         # be delivered in either order.  Waiting for only the raw-status upper

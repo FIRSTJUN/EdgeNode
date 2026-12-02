@@ -464,6 +464,44 @@ def test_unconditioned_moving_pair_reduces_projection_to_current_raw_only():
         for row in metadata)
 
 
+def test_fresh_paired_c3_proof_overrides_only_stale_road_conditioning_history():
+    classifier,value,piece=paired_face_fixture()
+    second=footprint(8.1,9.7,.02,.88)
+    source=value['source_stamp_ns']
+    pieces=[piece,second]
+    moving=dict(value['tracks'][0],motion='MOVING',velocity_valid=True,
+        usable=True,missed=False,road_motion_conditioned=False,frames=8,
+        observed_ns=source,state_source_ns=source,
+        source_footprints_raw=pieces,heading_rad=0.,
+        center_xy=(8.9,.45),velocity_xy_mps=(-8.,-5.),
+        covariance=[[9.,0.,0.,0.],[0.,9.,0.,0.],
+                    [0.,0.,9.,0.],[0.,0.,0.,9.]],
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12)
+    value=dict(value,tracks=[moving],observation_scene=dict(
+        source_ns=source,points=[point for raw in pieces for point in raw]))
+    current={'value':value}
+    planner=bare_planner(value,classifier,None)
+    planner._raw_traffic_provider=lambda:current['value']
+    memory=SceneMemory(planner._mapped_traffic_value)
+    previous=dict(moving,road_motion_conditioned=True,
+        observed_ns=source-100_000_000,state_source_ns=source-100_000_000)
+    memory.vehicles[('session',12)]=dict(
+        shape=Polygon(inflate(piece,.1)),
+        observed_ns=previous['observed_ns'],motion='MOVING',
+        last_observed_track=previous,first_observed_track=previous,
+        ever_velocity_valid=True,ever_classified_actor=True,
+        ever_road_motion_conditioned=True,
+        unclassified_raw_collision_only=False)
+    memory.update(pieces,PolylineIndex([(0.,0.),(30.,0.)]),0.,1.12,.1,
+        pose=(0.,-5.,0.),stamp=source,now=1.)
+    record=memory.vehicles[('session',12)]
+    assert record['ever_road_motion_conditioned'] is True
+    assert record['mapped_physical_infrastructure_raw_only']
+    assert record['mapped_paired_moving_raw_proof']['raw_piece_count']==2
+    assert record['shape'].bounds[2]-record['shape'].bounds[0]<2.1
+    assert record['shape'].bounds[3]-record['shape'].bounds[1]<1.31
+
+
 def test_unconditioned_moving_pair_never_reduces_road_conditioned_actor():
     classifier,value,piece=paired_face_fixture()
     source=value['source_stamp_ns']

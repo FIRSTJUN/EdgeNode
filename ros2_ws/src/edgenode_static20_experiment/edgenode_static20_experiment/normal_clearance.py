@@ -49,7 +49,8 @@ def candidate_path(points, offset, *, spacing=.25):
 
 
 def clearance_reason(path, boundaries, road, body, margin, *,
-                     physical_margin=None):
+                     physical_margin=None,
+                     normal_lane_markings_diagnostic=False):
     physical_margin=margin if physical_margin is None else physical_margin
     if (not all(math.isfinite(value) and value>=0.
                 for value in (margin,physical_margin)) or
@@ -66,7 +67,14 @@ def clearance_reason(path, boundaries, road, body, margin, *,
             if reason:return reason
         polygon=inflate(swept,margin)
         reason=boundaries.swept_reason(polygon)
-        if reason:return reason
+        # NORMAL already treats an ordinary B2 lane marking as diagnostic;
+        # only avoidance geometry makes it a hard lateral gate.  Applying the
+        # avoidance rule while repairing the native NORMAL reference can pin
+        # the body against the opposite C3 face even though a slightly more
+        # centred, surveyed-road-contained reference is available.
+        if (reason and not (normal_lane_markings_diagnostic and
+                reason.startswith('LANE_BOUNDARY_COLLISION:'))):
+            return reason
         if not road.covers(polygon):return 'MEASURED_ROAD_CONTAINMENT_UNPROVEN'
     return ''
 
@@ -78,7 +86,8 @@ def centered_reference(points, boundaries, road, body, margin=.15,
     if road is None:return None,'MEASURED_ROAD_UNAVAILABLE'
     physical_margin=margin if physical_margin is None else physical_margin
     if not clearance_reason(points,boundaries,road,body,margin,
-            physical_margin=physical_margin):
+            physical_margin=physical_margin,
+            normal_lane_markings_diagnostic=True):
         return None,'ORIGINAL_ALREADY_HAS_TRACKING_CLEARANCE'
     original_peak=max(map(abs,curvatures(points)),default=math.inf)
     # The normal speed planner still limits lateral acceleration from the
@@ -93,7 +102,8 @@ def centered_reference(points, boundaries, road, body, margin=.15,
             peak=max(map(abs,curvatures(candidate)),default=math.inf)
             reason='NORMAL_CENTER_CURVATURE' if peak>curvature_bound else clearance_reason(
                 candidate,boundaries,road,body,margin,
-                physical_margin=physical_margin)
+                physical_margin=physical_margin,
+                normal_lane_markings_diagnostic=True)
         except ValueError as error:
             reason=str(error)
         if reason:
@@ -113,12 +123,14 @@ def centered_reference(points, boundaries, road, body, margin=.15,
             max_curvature_inv_m=peak,original_max_curvature_inv_m=original_peak,
             curvature_bound_inv_m=curvature_bound,endpoint_preserved=True,endpoint_derivatives_preserved=True,
             full_link_swept_body_proved=True,unchanged_caps_are_not_reclassified=False,
+            normal_lane_markings_diagnostic=True,
             original_length_m=lengths[-1],corrected_length_m=candidate_lengths[-1],
             actor_data_used=False,rejections_before_selection=rejected)
     return None,rejected
 
 
 def extend_normal_cache(network,body,margin=.15,*,physical_margin=None,
+                        fallback_physical_margin=None,
                         steering_curvature_limit=math.tan(.7*.610865)/2.84):
     """Reuse the existing route correction seam without changing v61 or A."""
     cache=getattr(network,'_normal_center_cache',{})
@@ -132,6 +144,24 @@ def extend_normal_cache(network,body,margin=.15,*,physical_margin=None,
         path,certificate=centered_reference(link['points'],network.boundaries,
             network.road_corridor,body,margin,physical_margin,
             steering_curvature_limit)
+        # Prefer the larger sensor-registration reserve, but never lose a
+        # previously proved correction merely because that extra headroom is
+        # unavailable on one narrow link.  The fallback is allowed only after
+        # every stronger finite candidate was rejected; it still reruns the
+        # complete physical-boundary, road, curvature and body proof.
+        if (path is None and isinstance(certificate,dict) and
+                fallback_physical_margin is not None and
+                fallback_physical_margin<physical_margin):
+            stronger_rejection=certificate
+            path,certificate=centered_reference(link['points'],
+                network.boundaries,network.road_corridor,body,margin,
+                fallback_physical_margin,steering_curvature_limit)
+            if path is not None:
+                certificate=dict(certificate,
+                    requested_physical_boundary_margin_m=physical_margin,
+                    strongest_available_physical_boundary_margin_m=
+                        fallback_physical_margin,
+                    strengthened_margin_rejections=stronger_rejection)
         if path is not None:
             certificate=dict(certificate,link=identifier)
             cache[key]=(path,certificate)

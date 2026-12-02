@@ -34,6 +34,20 @@ class SplitBoundaries:
             Polygon(polygon).intersects(self.physical) else '')
 
 
+class OpposedBoundaries:
+    def __init__(self):
+        self.lane=LineString([(0.,1.4),(22.,1.4)])
+        self.physical=LineString([(7.,-1.57),(15.,-1.57)])
+    def swept_reason(self,polygon):
+        shape=Polygon(polygon)
+        if shape.intersects(self.physical):return 'PHYSICAL_BOUNDARY_COLLISION:C3'
+        if shape.intersects(self.lane):return 'LANE_BOUNDARY_COLLISION:B2'
+        return ''
+    def physical_swept_reason(self,polygon):
+        return ('PHYSICAL_BOUNDARY_COLLISION:C3' if
+            Polygon(polygon).intersects(self.physical) else '')
+
+
 class Road:
     source='synthetic measured road fixture'
     def __init__(self,shape=None):self.shape=shape if shape is not None else Polygon([(-5,-2),(85,-2),(85,1.5),(-5,1.5)])
@@ -99,3 +113,32 @@ def test_short_link_uses_physical_margin_without_hardening_b2_lane_marking():
     assert certificate['requested_offset_m']<0.
     assert not clearance_reason(path,boundaries,road,BODY,.15,
         physical_margin=.8)
+
+
+def test_normal_centering_does_not_promote_diagnostic_b2_to_hard_boundary():
+    points=tuple((float(x),0.,0.) for x in range(23))
+    boundaries=OpposedBoundaries();road=Road(
+        Polygon([(-5,-2.2),(27,-2.2),(27,2.2),(-5,2.2)]))
+    path,certificate=centered_reference(points,boundaries,road,BODY,.15,
+        physical_margin=.8)
+    assert path is not None and certificate['requested_offset_m']>0.
+    assert certificate['normal_lane_markings_diagnostic'] is True
+    assert not clearance_reason(path,boundaries,road,BODY,.15,
+        physical_margin=.8,normal_lane_markings_diagnostic=True)
+
+
+def test_stronger_clearance_falls_back_without_losing_prior_safe_correction():
+    points=tuple((float(x),0.,0.) for x in range(23))
+    cache={('tight',BODY,.15):None}
+    network=SimpleNamespace(_normal_center_cache=cache,
+        boundaries=OpposedBoundaries(),
+        road_corridor=Road(Polygon(
+            [(-5,-2.2),(27,-2.2),(27,1.5),(-5,1.5)])),
+        links={'tight':dict(link_type='6',points=points)})
+    audit=extend_normal_cache(network,BODY,physical_margin=.8,
+        fallback_physical_margin=.65)
+    path,certificate=cache[('tight',BODY,.15)]
+    assert path is not None and certificate['physical_boundary_margin_m']==.65
+    assert certificate['requested_physical_boundary_margin_m']==.8
+    assert certificate['strongest_available_physical_boundary_margin_m']==.65
+    assert audit[0]['selected'] is True
