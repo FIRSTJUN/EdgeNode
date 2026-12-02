@@ -124,9 +124,14 @@ class Static20Planner(LaneCandidatePlanner):
             # remains on the ordinary distinct-source confirmation path.
             return False
         if (isinstance(metadata,dict) and
-                metadata.get('solid_source')=='STATIC_HISTORY' and
-                metadata.get('confirmed') is True):
-            return True
+                metadata.get('solid_source')=='STATIC_HISTORY'):
+            # SceneMemory is the single temporal owner for retained static
+            # geometry.  Do not let this planner's coarse intersection cache
+            # re-confirm a one-frame (or already clear) history fragment with
+            # a different nearby raw road return.  The Phase-A guard keeps the
+            # exact zero-speed safety constraint while that record is either
+            # confirmed by SceneMemory or retired from a fresh clear view.
+            return metadata.get('confirmed') is True
         solid=getattr(guard,'_path_conflict_solid',None)
         if solid is None or getattr(solid,'geom_type',None)!='Polygon':
             return True

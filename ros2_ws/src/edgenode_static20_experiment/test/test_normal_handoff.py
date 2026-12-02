@@ -91,6 +91,20 @@ def test_vanished_provisional_return_cannot_start_lateral_preparation():
         assert p._preparation_conflict(PATH,[box(55,-1,2,4)])
     finally:p.close()
 
+def test_unconfirmed_static_history_cannot_be_reconfirmed_by_nearby_raw():
+    p=planner();solid=Polygon(box(55,-1,2,4))
+    p.normal_guard._path_conflict_solid=solid
+    try:
+        for clear_frames in (0,1):
+            p.normal_guard._distance_context=dict(path_conflict=dict(
+                solid_metadata=dict(solid_source='STATIC_HISTORY',
+                    confirmed=False,count=1,clear_frames=clear_frames)))
+            assert not p._preparation_source_confirmed(p.normal_guard,
+                [box(55,-1,2,4)],dict(observation_stamp_ns=clear_frames+1,
+                    now_sec=float(clear_frames)))
+        assert p._normal_tracks==[]
+    finally:p.close()
+
 def test_preparation_uses_the_same_observation_uncertainty_as_immediate_normal_risk():
     p=planner()
     try:
