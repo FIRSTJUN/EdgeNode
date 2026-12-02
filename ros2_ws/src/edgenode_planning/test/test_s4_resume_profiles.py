@@ -37,10 +37,13 @@ def test_curve_approach_brakes_progressively_and_keeps_the_declared_envelope(cur
         result = planner.plan(curvature_profile_path([(0., distance, .25), (curvature, 40., .25)]),
                               measured_speed_kmh=60.)
         speeds.append(result['target_speed_kmh'])
-        if result['target_speed_kmh'] < 60.:
-            available = max(0., result['braking_constraint_distance_m'] - 60. / 3.6 * .6)
-            assert (result['target_speed_kmh'] / 3.6) ** 2 <= (
-                (result['constraint_speed_kmh'] / 3.6) ** 2 + 2. * 2. * available + 1e-8)
+        if (result['target_speed_kmh'] < 60. and
+                result['target_speed_kmh']>
+                    result['constraint_speed_kmh']+1e-9):
+            target=result['target_speed_kmh']/3.6
+            limit=result['constraint_speed_kmh']/3.6
+            required=target*.6+(target*target-limit*limit)/(2.*2.)
+            assert required<=result['braking_constraint_distance_m']+1e-8
     assert speeds[0] == 60.
     assert speeds == sorted(speeds, reverse=True)
     assert speeds[-1] == pytest.approx(30.)

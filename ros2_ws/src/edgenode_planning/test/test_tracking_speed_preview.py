@@ -33,6 +33,15 @@ def test_straight_keeps_sixty_and_supported_curve_has_early_deceleration():
     assert approach['constraint_reason']=='TRACKING_CURVATURE'
 
 
+def test_curve_approach_target_is_independent_of_measured_speed_feedback():
+    p=planner();points=road(25.,40.)
+    slow=p.plan(points,measured_speed_kmh=20.)
+    fast=p.plan(points,measured_speed_kmh=60.)
+    assert slow['constraint_reason']=='TRACKING_CURVATURE'
+    assert slow['target_speed_kmh']==pytest.approx(
+        fast['target_speed_kmh'])
+
+
 @pytest.mark.parametrize('radius',[40.,-40.])
 def test_curve_limits_are_direction_independent_and_measured_steering_is_respected(radius):
     p=planner();result=p.plan(road(0.,radius),measured_speed_kmh=60.)

@@ -38,6 +38,28 @@ def release_limited_speed(requested_kmh,previous_kmh,elapsed_s,
         3.6*float(acceleration_mps2)*float(elapsed_s))
 
 
+def braking_profile_speed_kmh(limit_kmh,distance_m,deceleration_mps2,
+                              reaction_time_s):
+    """Maximum approach target satisfying one reaction plus braking phase.
+
+    Solve ``d = v*r + (v^2-limit^2)/(2*a)`` for ``v`` instead of feeding the
+    measured speed back into the target calculation.  Inside the reaction
+    distance the declared curve limit remains the immediate target.  The
+    result is therefore continuous in path distance, independent of speed
+    measurement noise, and never exceeds the original braking envelope.
+    """
+    values=(limit_kmh,distance_m,deceleration_mps2,reaction_time_s)
+    if (not all(_finite_number(value) for value in values) or
+            limit_kmh<0. or distance_m<0. or deceleration_mps2<=0. or
+            reaction_time_s<0.):
+        return None
+    limit=float(limit_kmh)/3.6
+    ar=float(deceleration_mps2)*float(reaction_time_s)
+    root=-ar+math.sqrt(ar*ar+limit*limit+
+        2.*float(deceleration_mps2)*float(distance_m))
+    return 3.6*max(limit,root)
+
+
 def _distance_median(curvatures, positions, path_length, window_m):
     """Median by metres of support, so dense vertices do not outweigh a road.
 
@@ -314,7 +336,6 @@ class SpeedPlanner:
             speed = profile_speed = self.cruise_speed_kmh
             speed_mode = 'NORMAL'
             constraint_reason='NORMAL_TARGET'
-            reaction_distance = measured_speed_kmh / 3.6 * self.reaction_time_s
             for i, is_sharp in enumerate(mask):
                 if not is_sharp and not physical_mask[i] and not tracking_mask[i]:
                     continue
@@ -327,9 +348,9 @@ class SpeedPlanner:
                     physical_limit=3.6*math.sqrt(physical/filtered[i])
                     if physical_limit<limit:
                         limit=physical_limit;reason='LATERAL_FRICTION'
-                distance = max(0.0, boundaries[i] - reaction_distance)
-                allowed = 3.6 * math.sqrt((limit / 3.6) ** 2
-                    + 2 * self.braking_deceleration_mps2 * distance)
+                allowed=braking_profile_speed_kmh(limit,boundaries[i],
+                    self.braking_deceleration_mps2,self.reaction_time_s)
+                if allowed is None:return None
                 if allowed < speed:
                     speed, speed_mode = allowed, 'SHARP_CURVE' if is_sharp or limit<=self.sharp_curve_speed_kmh else 'NORMAL'
                     profile_speed, constraint_distance = limit, boundaries[i]
