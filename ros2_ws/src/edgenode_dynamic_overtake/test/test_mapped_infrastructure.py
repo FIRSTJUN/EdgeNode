@@ -380,6 +380,19 @@ def test_lazy_single_face_proof_retires_only_after_three_clear_views():
     assert history['current_raw_collision_preserved'] is True
     assert history['c3_physical_hard_gate_preserved'] is True
 
+    # The confirmed union is a new GEOS object, but every recent immutable
+    # raw footprint still proves the same pinned C3 face.  Resolve that
+    # provenance only when the history solid is actually queried.
+    candidates=memory.tree.query(Polygon(inflate(piece,.1)))
+    resolved=[memory.collision_metadata_by_identity.get(id(candidate))
+        for candidate in candidates]
+    history_proof=next(row for row in resolved
+        if isinstance(row,dict) and
+        row.get('solid_source')=='MAPPED_STATIC_HISTORY')
+    assert history_proof['paired_physical_face_proof'] is True
+    assert history_proof['static_history_physical_face_proof'] is True
+    assert history_proof['physical_face_source_ids']==['C3_FACE_A']
+
     # A single dropout and a second fresh clear view retain the history. Only
     # the third unobstructed source after 0.6 s may use the pinned-map proof.
     for step,now in ((1,1.3),(2,1.5),(3,1.8)):
@@ -392,6 +405,22 @@ def test_lazy_single_face_proof_retires_only_after_three_clear_views():
     assert memory.geometry.is_empty
     assert memory.debug['static_history_filter'][
         'mapped_physical_face_clear_retired']==1
+
+
+def test_lazy_static_history_requires_every_recent_raw_on_same_physical_face():
+    pieces=(footprint(8.,9.8,-.1,.2),footprint(18.,19.8,-.1,.2))
+    calls=[]
+    def resolve(piece):
+        calls.append(piece)
+        source='C3_FACE_A' if piece[0][0]<10. else 'C3_FACE_B'
+        return dict(raw_margin_only=True,source_ids=[source])
+    metadata=LazyCollisionMetadata(
+        {7:dict(solid_source='STATIC_HISTORY',confirmed=True)},
+        {7:dict(static_history_recent_raw_pieces=pieces)},resolve)
+    resolved=metadata.get(7)
+    assert len(calls)==2
+    assert resolved['solid_source']=='STATIC_HISTORY'
+    assert 'paired_physical_face_proof' not in resolved
 
 
 def test_single_face_lazy_proof_uses_bounded_registration_tolerance_and_tags_raw():

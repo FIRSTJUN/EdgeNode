@@ -112,7 +112,8 @@ class Static20Planner(LaneCandidatePlanner):
         metadata=context.get('solid_metadata',{}) \
             if isinstance(context,dict) else {}
         if (isinstance(metadata,dict) and
-                metadata.get('solid_source')=='MAPPED_CURRENT_RAW' and
+                metadata.get('solid_source') in (
+                    'MAPPED_CURRENT_RAW','MAPPED_STATIC_HISTORY') and
                 metadata.get('paired_physical_face_proof') is True):
             # SceneMemory still keeps the exact current raw solid in Phase A's
             # body/path tree and applies the unchanged tracking/physical C3

@@ -23,7 +23,7 @@ DERIVED_TRACK_FRESHNESS_NS = 600_000_000
 
 
 class LazyCollisionMetadata(dict):
-    """Resolve optional map provenance only for queried current raw solids."""
+    """Resolve map provenance only for queried current/history raw solids."""
     def __init__(self,values,raw_pieces,resolver):
         super().__init__(values);self._raw_pieces=raw_pieces
         self._resolver=resolver;self._resolved=set()
@@ -35,7 +35,31 @@ class LazyCollisionMetadata(dict):
                 key not in self._raw_pieces or self._resolver is None):
             return value
         self._resolved.add(key)
-        try:proof=self._resolver(self._raw_pieces[key])
+        raw=self._raw_pieces[key]
+        if isinstance(raw,dict):
+            pieces=raw.get('static_history_recent_raw_pieces')
+            if not isinstance(pieces,tuple) or not pieces:return value
+            proofs=[]
+            for piece in pieces:
+                try:proof=self._resolver(piece)
+                except Exception:proof=None
+                if (not isinstance(proof,dict) or
+                        proof.get('raw_margin_only') is not True or
+                        not proof.get('source_ids')):
+                    return value
+                proofs.append(proof)
+            identities={tuple(sorted(proof['source_ids']))
+                for proof in proofs}
+            if len(identities)!=1:return value
+            value=dict(value,solid_source='MAPPED_STATIC_HISTORY',
+                paired_physical_face_proof=True,
+                single_physical_face_margin_only=True,
+                static_history_physical_face_proof=True,
+                physical_face_source_ids=list(next(iter(identities))),
+                physical_face_margin_proofs=proofs)
+            self[key]=value
+            return value
+        try:proof=self._resolver(raw)
         except Exception:proof=None
         if not isinstance(proof,dict):return value
         value=dict(value,solid_source='MAPPED_CURRENT_RAW',
@@ -2192,9 +2216,18 @@ class SceneMemory:
         static_parts=[]
         static_metadata=[]
         static_current_raw_pieces={}
+        static_history_raw_pieces={}
+        static_raw_shapes=getattr(self,'_static_raw_shapes',{})
         for track_index,record in enumerate(self.static.tracks):
             current_raw_piece=current_piece_by_shape_identity.get(
                 id(record['shape']))
+            recent=tuple(record.get('recent_shapes',()))
+            recent_raw=[]
+            for recent_shape in recent:
+                raw=static_raw_shapes.get(id(recent_shape))
+                if raw is None or raw[0] is not recent_shape:
+                    recent_raw=[];break
+                recent_raw.append(raw[1])
             for part in remembered_collision_parts(record['shape']):
                 static_parts.append(part)
                 static_metadata.append(dict(solid_source='STATIC_HISTORY',
@@ -2204,6 +2237,9 @@ class SceneMemory:
                     clear_frames=record.get('clear_frames')))
                 if current_raw_piece is not None:
                     static_current_raw_pieces[id(part)]=current_raw_piece
+                elif recent_raw and len(recent_raw)==len(recent):
+                    static_history_raw_pieces[id(part)]=dict(
+                        static_history_recent_raw_pieces=tuple(recent_raw))
         vehicle_parts=[]
         vehicle_metadata=[]
         for name,record in vehicle_rows:
@@ -2302,6 +2338,7 @@ class SceneMemory:
         resolver=getattr(provider_owner,
             '_single_physical_face_margin_proof',None)
         indexed_current_raw_pieces.update(static_current_raw_pieces)
+        indexed_current_raw_pieces.update(static_history_raw_pieces)
         self.collision_metadata_by_identity=LazyCollisionMetadata(
             metadata_values,indexed_current_raw_pieces,resolver)
         timing['retirement_and_index']=(time.perf_counter()-mark)*1000.

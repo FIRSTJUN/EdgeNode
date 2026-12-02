@@ -73,12 +73,13 @@ def test_current_risk_confirms_sources_before_duplicate_lateral_planning(monkeyp
 def test_paired_physical_face_stays_in_phase_a_safety_not_b_lateral_dispatch():
     p=planner();solid=Polygon(box(55,-1,2,4))
     p.normal_guard._path_conflict_solid=solid
-    p.normal_guard._distance_context=dict(path_conflict=dict(
-        solid_metadata=dict(solid_source='MAPPED_CURRENT_RAW',
-            paired_physical_face_proof=True)))
     try:
-        assert not p._preparation_source_confirmed(p.normal_guard,
-            [box(55,-1,2,4)],dict(observation_stamp_ns=1,now_sec=0.))
+        for source in ('MAPPED_CURRENT_RAW','MAPPED_STATIC_HISTORY'):
+            p.normal_guard._distance_context=dict(path_conflict=dict(
+                solid_metadata=dict(solid_source=source,
+                    paired_physical_face_proof=True)))
+            assert not p._preparation_source_confirmed(p.normal_guard,
+                [box(55,-1,2,4)],dict(observation_stamp_ns=1,now_sec=0.))
         assert p._normal_tracks==[]
     finally:p.close()
 

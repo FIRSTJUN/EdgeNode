@@ -40,33 +40,50 @@ def _query_box(bounds):
 
 
 def _first_visibility_occlusion(tree,source,samples,
-                                batch_size=_VISIBILITY_BATCH_SIZE):
-    """Return the unchanged first ray-fan occlusion in bounded exact batches.
+                                batch_size=_VISIBILITY_BATCH_SIZE,
+                                collision_metadata=None):
+    """Return the first ray-fan occlusion in bounded exact batches.
 
-    The combined fan is only an exact superset filter: a solid excluded by
-    it intersects none of the original per-distance rays.  Every retained
-    blocker is then checked again with the original prepared fan predicate in
-    distance order, so batching cannot move, add or remove the first hit.
+    The combined fan is only an exact superset filter. Every retained blocker
+    is checked again in distance order. Unproved obstacles use the unchanged
+    generic fan; a pinned physical face uses the supplied tracking-only fan.
     """
     pending=iter(samples)
     while True:
         batch=tuple(islice(pending,batch_size))
         if not batch:return None
         fans=[];lines=[]
-        for distance,shape in batch:
+        for row in batch:
+            distance,shape=row[:2]
+            mapped_shape=row[2] if len(row)>2 else shape
             segments=tuple((source,target) for target in shape)
+            mapped_segments=tuple((source,target) for target in mapped_shape)
             rays=MultiLineString(segments)
-            fans.append((distance,rays));lines.extend(segments)
+            mapped_rays=MultiLineString(mapped_segments)
+            fans.append((distance,rays,mapped_rays))
+            lines.extend(segments);lines.extend(mapped_segments)
         combined=MultiLineString(tuple(lines));candidates=tree.query(combined)
         if not len(candidates):continue
         prepared_combined=prep(combined)
         blockers=tuple(solid for solid in candidates
                        if prepared_combined.intersects(solid))
         if not blockers:continue
-        for distance,rays in fans:
+        for distance,rays,mapped_rays in fans:
             prepared_rays=prep(rays)
-            if any(prepared_rays.intersects(solid) for solid in blockers):
-                return max(0.,distance-2.)
+            prepared_mapped=None
+            for solid in blockers:
+                metadata=(collision_metadata.get(id(solid),{})
+                    if collision_metadata is not None else {})
+                mapped=bool(isinstance(metadata,dict) and
+                    metadata.get('solid_source') in (
+                        'MAPPED_CURRENT_RAW','MAPPED_STATIC_HISTORY') and
+                    metadata.get('paired_physical_face_proof') is True)
+                if mapped:
+                    if prepared_mapped is None:
+                        prepared_mapped=prep(mapped_rays)
+                    intersects=prepared_mapped.intersects(solid)
+                else:intersects=prepared_rays.intersects(solid)
+                if intersects:return max(0.,distance-2.)
 
 
 class ExactObservedTiles:
@@ -212,7 +229,8 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
                 self.occupancy,'collision_metadata_by_identity',{}).get(
                     id(solid),{})
             if (isinstance(metadata,dict) and
-                    metadata.get('solid_source')=='MAPPED_CURRENT_RAW' and
+                    metadata.get('solid_source') in (
+                        'MAPPED_CURRENT_RAW','MAPPED_STATIC_HISTORY') and
                     metadata.get('paired_physical_face_proof') is True):
                 # The exact current raw solid remains in the query, and the
                 # immutable C3 whole-body gate remains fail-closed.  Avoid
@@ -362,13 +380,21 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             for distance in (start+2*i for i in range(max(0,
                     math.floor((lengths[-1]-ego-start)/2)+1))):
                 point,tangent=sample(reference,ego+distance,lengths)
-                shape=inflate(self.body.polygon(point[0],point[1],
-                    math.atan2(tangent[1],tangent[0])),
+                body=self.body.polygon(point[0],point[1],
+                    math.atan2(tangent[1],tangent[0]))
+                shape=inflate(body,
                     self.config.tracking_limit_m+
                     self.config.obstacle_margin_m)
-                yield distance,shape
+                # A raw surface proved to be a pinned physical C3 face keeps
+                # the exact raw padding and remains an occluder of the actual
+                # swept body.  Do not add the generic movable-obstacle margin
+                # a second time to its ray fan; the unchanged C3 whole-body
+                # gate still owns physical road containment.
+                mapped_shape=inflate(body,self.config.tracking_limit_m)
+                yield distance,shape,mapped_shape
         visibility=_first_visibility_occlusion(
-            tree,source,visibility_samples())
+            tree,source,visibility_samples(),collision_metadata=getattr(
+                self.occupancy,'collision_metadata_by_identity',None))
         visibility_cap=None
         if visibility is not None:
             a=self.config.deceleration_mps2;reaction=1.7 # original 1.1 + unchanged worst-case .6 source age

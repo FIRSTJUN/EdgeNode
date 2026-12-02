@@ -53,6 +53,27 @@ def test_visibility_batches_preserve_exact_first_hit_for_no_hit_first_later_and_
     assert batched==legacy
 
 
+def test_pinned_physical_face_visibility_uses_tracking_not_generic_margin_fan():
+    source=(0.,0.);solid=geometry_box(4.8,.9,5.2,1.1)
+    tree=STRtree([solid])
+    # The generic fan reaches the side reserve, while the actual body plus
+    # tracking reserve remains visible. An unproved obstacle must retain the
+    # original conservative fan.
+    samples=((10.,((10.,2.),),((10.,0.),)),)
+    assert _first_visibility_occlusion(tree,source,samples)==8.
+    metadata={id(solid):dict(solid_source='MAPPED_STATIC_HISTORY',
+        paired_physical_face_proof=True)}
+    assert _first_visibility_occlusion(tree,source,samples,
+        collision_metadata=metadata) is None
+
+    center_blocker=geometry_box(4.8,-.1,5.2,.1)
+    center_tree=STRtree([center_blocker])
+    metadata={id(center_blocker):dict(solid_source='MAPPED_CURRENT_RAW',
+        paired_physical_face_proof=True)}
+    assert _first_visibility_occlusion(center_tree,source,samples,
+        collision_metadata=metadata)==8.
+
+
 def test_immutable_keyed_shape_bounds_and_identical_query_boxes_are_reused_exactly():
     class KeyedShape:
         _d_key=((1.,2.),(3.,4.))
@@ -106,7 +127,10 @@ def test_imminent_real_blocker_stops_and_never_searches():
     assert len(conflict['solid_bounds'])==4
 
 
-def test_paired_pinned_c3_raw_keeps_tracking_margin_and_real_raw_geometry():
+@pytest.mark.parametrize('solid_source',[
+    'MAPPED_CURRENT_RAW','MAPPED_STATIC_HISTORY'])
+def test_paired_pinned_c3_raw_keeps_tracking_margin_and_real_raw_geometry(
+        solid_source):
     from dataclasses import replace
     from edgenode_normal_experiment.observation_memory import \
         NormalObservationMemory
@@ -114,7 +138,7 @@ def test_paired_pinned_c3_raw_keeps_tracking_margin_and_real_raw_geometry():
         def update(self,*args,**kwargs):
             result=super().update(*args,**kwargs)
             self.collision_metadata_by_identity={id(track['shape']):dict(
-                solid_source='MAPPED_CURRENT_RAW',
+                solid_source=solid_source,
                 paired_physical_face_proof=True)
                 for track in self.tracks}
             return result
