@@ -61,7 +61,10 @@
     avoidance_native_reference_rollout: true
     avoidance_normal_detection_latency_s: 1.6
     avoidance_normal_detection_margin_m: 2.0
-    avoidance_normal_obstacle_confirmations: 2
+    # NORMAL safety reacts on the first fresh frame.  Dispatch the expensive
+    # static-response FSM only after a third source confirms persistence, so
+    # a two-frame road return cannot issue an abrupt 20 km/h avoidance cap.
+    avoidance_normal_obstacle_confirmations: 3
     avoidance_normal_prediction_margin_m: 0.0
     avoidance_observation_padding_m: 0.1
     avoidance_observation_timeout_sec: 0.6
