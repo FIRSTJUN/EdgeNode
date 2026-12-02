@@ -847,6 +847,11 @@ class DynamicPlanner(Static20Planner):
             cached_observation_properties=self.cached_observation_properties,
             static_history_filter=self._static_history_filter)
         self._proposal_executor=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=initialize,initargs=(copy(self),));self._proposal_warmup=self._proposal_executor.submit(os.getpid)
+        if self._static_history_filter is not None:
+            # Current raw occupancy remains in the owner process.  Only the
+            # expensive surveyed-road predicate used to maintain temporal
+            # static history runs independently of fresh safety output.
+            self._static_history_filter.start_async()
     def _actual_curvature_admissible(self,actual_curvature):
         if super()._actual_curvature_admissible(actual_curvature):return True
         tolerance=self.measured_steering_recovery_tolerance_rad
@@ -864,6 +869,8 @@ class DynamicPlanner(Static20Planner):
         return True
     def close(self):
         super().close()
+        if self._static_history_filter is not None:
+            self._static_history_filter.close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
         state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_static_history_filter']=None;state['_planning_transaction_value']=None

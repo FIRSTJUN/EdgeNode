@@ -1,5 +1,6 @@
 import numpy as np
 import pickle
+from concurrent.futures import Future
 from shapely.geometry import Polygon
 from edgenode_normal_experiment.observation_memory import NormalObservationMemory
 from edgenode_dynamic_overtake.static_memory import DStaticObservationMemory
@@ -41,6 +42,41 @@ def test_static_shape_records_cross_the_spawn_worker_pickle_boundary():
 def _octagon(x,y):
     return [(x,y),(x+1.,y),(x+1.5,y+.5),(x+1.5,y+1.),
             (x+1.,y+1.5),(x,y+1.5),(x-.5,y+1.),(x-.5,y+.5)]
+
+
+class _ImmediateAsyncHistoryFilter:
+    BASIS='TEST_ASYNC_STATIC_HISTORY'
+    async_enabled=True
+    def __init__(self,selected):self.selected=tuple(selected)
+    def submit_prepared(self,rows):
+        future=Future();future.set_result(tuple(
+            index for index in self.selected if index<len(rows)))
+        return future
+
+
+def test_async_history_keeps_pending_raw_until_worker_result_is_committed():
+    source={'value':None};piece=_octagon(20.,1.)
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True,
+        static_history_filter=_ImmediateAsyncHistoryFilter((0,)))
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    source['value']=dict(source_stamp_ns=1,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=1,points=list(piece)))
+    memory.update((piece,),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=1,now=0.)
+    assert memory.static.tracks==[]
+    assert len(memory._pending_static_rows)==1
+    assert memory.tree.query(Polygon(piece))
+
+    source['value']=dict(source_stamp_ns=2,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=2,points=[]))
+    memory.update((),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=2,now=.1)
+    assert len(memory.static.tracks)==1
+    assert memory._static_history_last_completed_source==1
+    assert memory._pending_static_rows=={}
+    assert memory.tree.query(Polygon(piece))
+    assert memory.timing_ms['static_async_result']['applied'] is True
 
 
 def test_drivable_history_filter_keeps_latest_raw_safety_but_not_offroad_history():

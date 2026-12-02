@@ -7,8 +7,11 @@ bridge only the system-wide 0.6 second source-freshness window; after that,
 current raw collision and visibility checks remain authoritative rather than
 an indefinitely projected tracker shape.
 """
-import math,time
+import math,os,time
+from concurrent.futures import Future,ProcessPoolExecutor
 from functools import lru_cache
+from multiprocessing import get_context
+from shapely import wkb
 from shapely.geometry import Polygon,Point,GeometryCollection,LineString,box
 from shapely.prepared import prep
 from shapely.strtree import STRtree
@@ -20,6 +23,33 @@ from .mapped_infrastructure import BASIS as MAPPED_INFRASTRUCTURE_BASIS
 
 
 DERIVED_TRACK_FRESHNESS_NS = 600_000_000
+
+
+_STATIC_HISTORY_WORKER_SUPPORT=None
+
+
+def _initialize_static_history_worker(support_wkb):
+    """Build the immutable surveyed-road predicate once in its own process."""
+    global _STATIC_HISTORY_WORKER_SUPPORT
+    _STATIC_HISTORY_WORKER_SUPPORT=prep(wkb.loads(support_wkb))
+
+
+def _select_static_history_wkb(shapes_wkb):
+    support=_STATIC_HISTORY_WORKER_SUPPORT
+    if support is None:raise RuntimeError('static-history worker not initialized')
+    return tuple(index for index,payload in enumerate(shapes_wkb)
+        if support.intersects(wkb.loads(payload)))
+
+
+class _CombinedStaticHistorySelection:
+    """Expose two independent GEOS workers as one ordered selection future."""
+    def __init__(self,parts):self.parts=tuple(parts)
+    def done(self):return all(future.done() for _,future in self.parts)
+    def result(self):
+        selected=[]
+        for offset,future in self.parts:
+            selected.extend(offset+index for index in future.result())
+        return tuple(selected)
 
 
 class LazyCollisionMetadata(dict):
@@ -125,6 +155,53 @@ class DrivableStaticHistoryFilter:
         if self._support.is_empty or not self._support.is_valid:
             raise ValueError('valid static-history road support required')
         self._prepared=prep(self._support)
+        self._executor=None;self._owner_pid=os.getpid()
+
+    @property
+    def async_enabled(self):
+        return self._executor is not None and os.getpid()==self._owner_pid
+
+    def start_async(self):
+        """Move only history classification off the essential safety plan.
+
+        Current raw collision geometry never crosses this worker boundary and
+        is indexed synchronously.  The worker returns row indices, not a path,
+        speed or free-space decision.
+        """
+        if os.getpid()!=self._owner_pid:
+            raise RuntimeError('static-history worker belongs to owner process')
+        if self._executor is None:
+            # The exact surveyed union has many disconnected boundaries.
+            # Two immutable workers keep one 10 Hz source classification
+            # below a source period without sharing Planning's Python state.
+            self._executor=ProcessPoolExecutor(max_workers=2,
+                mp_context=get_context('spawn'),
+                initializer=_initialize_static_history_worker,
+                initargs=(self._support.wkb,))
+            self._executor.submit(_select_static_history_wkb,())
+            self._executor.submit(_select_static_history_wkb,())
+
+    def submit_prepared(self,rows):
+        if not self.async_enabled:
+            raise RuntimeError('static-history worker not started')
+        payload=tuple(row[2].wkb for row in rows)
+        if not payload:
+            future=Future();future.set_result(());return future
+        middle=(len(payload)+1)//2
+        parts=((0,self._executor.submit(_select_static_history_wkb,
+                    payload[:middle])),
+               (middle,self._executor.submit(_select_static_history_wkb,
+                    payload[middle:])))
+        return _CombinedStaticHistorySelection(parts)
+
+    def close(self):
+        executor=self._executor;self._executor=None
+        if executor is not None:
+            executor.shutdown(wait=True,cancel_futures=True)
+
+    def __getstate__(self):
+        state=dict(self.__dict__);state['_executor']=None
+        state['_owner_pid']=os.getpid();return state
 
     def select(self,pieces,padding):
         selected=[]
@@ -1542,10 +1619,52 @@ def _mapped_missed_unknown_raw_shape(track, previous, runs, islands,
 class SceneMemory:
     def __init__(self,provider,*,cached_observation_properties=False,
             static_history_filter=None):
-        self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={};self.timing_ms={};self._coalesced_missed_aliases={};self._unknown_alias_edges={};self._proved_pinned_islands={};self._collision_parts={};self._static_raw_shapes={};self.static_history_filter=static_history_filter;self._static_history_filter_debug={}
+        self.provider=provider;self.static=DStaticObservationMemory();self.vehicles={};self.geometry=GeometryCollection();self.tree=STRtree([]);self.debug={};self.timing_ms={};self._coalesced_missed_aliases={};self._unknown_alias_edges={};self._proved_pinned_islands={};self._collision_parts={};self._static_raw_shapes={};self.static_history_filter=static_history_filter;self._static_history_filter_debug={};self._static_history_future=None;self._static_history_payload=None;self._static_history_last_submitted_source=None;self._static_history_last_completed_source=None;self._pending_static_rows={};self._static_history_worker_error=None
         if cached_observation_properties:
             from .observation_properties import CachedObservationProperties
             self.static=CachedObservationProperties()
+
+    def _apply_ready_static_history(self):
+        """Commit a completed history-only classification between plans.
+
+        Pending raw shapes remain collision solids until this exact source is
+        committed.  A worker failure therefore retains occupancy instead of
+        inventing free space.  It never publishes or renews a Planning output.
+        """
+        future=self._static_history_future
+        if future is None or not future.done():return None
+        payload=self._static_history_payload
+        self._static_history_future=None;self._static_history_payload=None
+        try:
+            positions=tuple(future.result())
+            rows=payload['rows']
+            if (any(type(position)is not int or not 0<=position<len(rows)
+                    for position in positions) or
+                    len(set(positions))!=len(positions)):
+                raise ValueError('invalid static-history worker result')
+        except Exception as error:
+            self._static_history_worker_error=repr(error)
+            return dict(error=repr(error),applied=False)
+        selected=tuple(rows[position] for position in positions)
+        raw_shapes=getattr(self,'_static_raw_shapes',{})
+        for piece,_,shape in selected:
+            raw_shapes[id(shape)]=(shape,tuple(tuple(float(value)
+                for value in point[:2]) for point in piece))
+        static_input=([row[2] for row in selected]
+            if getattr(self.static,'accepts_prepared_shapes',False) else
+            [row[0] for row in selected])
+        self.static.update(static_input,payload['index'],payload['ego'],
+            payload['rear'],payload['padding'],pose=payload['pose'],
+            stamp=payload['source'],now=payload['now'])
+        completed=payload['source']
+        if type(completed)is int:
+            self._pending_static_rows={piece_key:row for piece_key,row in
+                self._pending_static_rows.items()
+                if type(row[0])is not int or row[0]>completed}
+        self._static_history_last_completed_source=completed
+        self._static_history_worker_error=None
+        return dict(applied=True,source_ns=completed,
+            submitted_rows=len(rows),selected_rows=len(selected))
     @property
     def tracks(self):return self.static.tracks
     @property
@@ -1802,6 +1921,10 @@ class SceneMemory:
             margin_only_face_keys)
         timing['mapped_decode']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         static_started=mark
+        async_history=self._apply_ready_static_history()
+        timing['static_async_apply']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
+        if async_history is not None:
+            timing['static_async_result']=async_history
         retired_static_history=0
         pruned_static_history=0
         if mapped_keys and static_islands:
@@ -1875,6 +1998,7 @@ class SceneMemory:
                 self.static.tracks=retained
         timing['static_retirement']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         static_covered_keys=set()
+        async_filter=False
         if source is not None and source==value.get('source_stamp_ns'):
             owned={key(piece) for t in value.get('tracks',[]) if t['observed_ns']==source for piece in t.get('source_footprints_raw',[])}
             unowned_rows=[]
@@ -1888,33 +2012,77 @@ class SceneMemory:
                         observed_shapes_by_key[piece_key]=shape
                     unowned_rows.append((piece,piece_key,shape))
             unfiltered_count=len(unowned_rows)
-            if self.static_history_filter is not None:
-                unowned_rows=self.static_history_filter.select_prepared(
-                    unowned_rows)
-            drivable_count=len(unowned_rows)
-            # Retain the exact raw footprint beside each immutable prepared
-            # shape.  This lets the rare clear-history path ask the pinned C3
-            # resolver later without scanning every current source polygon.
             raw_shapes=getattr(self,'_static_raw_shapes',{})
-            for piece,_,shape in unowned_rows:
-                raw_shapes[id(shape)]=(shape,tuple(tuple(float(value)
-                    for value in point[:2]) for point in piece))
-            self._static_history_filter_debug=dict(
-                basis=(self.static_history_filter.BASIS
-                    if self.static_history_filter is not None else
-                    'UNFILTERED_FAIL_CLOSED'),
-                current_unowned_raw=unfiltered_count,
-                current_drivable_raw=drivable_count,
-                admitted_to_static_history=len(unowned_rows),
-                current_raw_collision_preserved=True,
-                c3_physical_hard_gate_preserved=True,
-                tracked_vehicle_history_unchanged=True)
+            history_filter=self.static_history_filter
+            async_filter=bool(history_filter is not None and
+                getattr(history_filter,'async_enabled',False))
+            if async_filter:
+                # Classification changes temporal history only.  Keep every
+                # candidate as pending collision occupancy while a dedicated
+                # process evaluates the surveyed-road predicate.  Repeated
+                # keys replace geometry with the newest raw source, bounding
+                # memory without removing any not-yet-classified solid.
+                for piece,piece_key,shape in unowned_rows:
+                    self._pending_static_rows[piece_key]=(source,shape,
+                        tuple(tuple(float(value) for value in point[:2])
+                            for point in piece))
+                scheduled=False
+                if (self._static_history_future is None and
+                        source!=self._static_history_last_submitted_source):
+                    try:
+                        self._static_history_future=\
+                            history_filter.submit_prepared(unowned_rows)
+                        self._static_history_payload=dict(rows=tuple(
+                            unowned_rows),index=index,ego=ego,rear=rear,
+                            padding=padding,pose=tuple(pose),source=source,
+                            now=now)
+                        self._static_history_last_submitted_source=source
+                        scheduled=True
+                    except Exception as error:
+                        self._static_history_worker_error=repr(error)
+                        self._static_history_future=None
+                        self._static_history_payload=None
+                self._static_history_filter_debug=dict(
+                    basis=history_filter.BASIS,
+                    execution='LATEST_VALUE_PROCESS_V1',
+                    current_unowned_raw=unfiltered_count,
+                    current_drivable_raw=None,
+                    admitted_to_static_history=0,
+                    worker_scheduled=scheduled,
+                    worker_busy=self._static_history_future is not None,
+                    worker_error=self._static_history_worker_error,
+                    last_completed_source_ns=
+                        self._static_history_last_completed_source,
+                    pending_raw_solids=len(self._pending_static_rows),
+                    pending_raw_collision_preserved=True,
+                    current_raw_collision_preserved=True,
+                    c3_physical_hard_gate_preserved=True,
+                    tracked_vehicle_history_unchanged=True)
+            else:
+                if history_filter is not None:
+                    unowned_rows=history_filter.select_prepared(unowned_rows)
+                drivable_count=len(unowned_rows)
+                # Retain the exact raw footprint beside each immutable
+                # prepared shape for the lazy pinned-C3 proof below.
+                for piece,_,shape in unowned_rows:
+                    raw_shapes[id(shape)]=(shape,tuple(tuple(float(value)
+                        for value in point[:2]) for point in piece))
+                self._static_history_filter_debug=dict(
+                    basis=(history_filter.BASIS if history_filter is not None
+                        else 'UNFILTERED_FAIL_CLOSED'),
+                    current_unowned_raw=unfiltered_count,
+                    current_drivable_raw=drivable_count,
+                    admitted_to_static_history=len(unowned_rows),
+                    current_raw_collision_preserved=True,
+                    c3_physical_hard_gate_preserved=True,
+                    tracked_vehicle_history_unchanged=True)
             timing['static_partition']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
-            static_input=([row[2] for row in unowned_rows]
-                if getattr(self.static,'accepts_prepared_shapes',False) else
-                [row[0] for row in unowned_rows])
-            self.static.update(static_input,index,ego,rear,padding,
-                pose=pose,stamp=source,now=now)
+            if not async_filter:
+                static_input=([row[2] for row in unowned_rows]
+                    if getattr(self.static,'accepts_prepared_shapes',False)
+                    else [row[0] for row in unowned_rows])
+                self.static.update(static_input,index,ego,rear,padding,
+                    pose=pose,stamp=source,now=now)
             # Confirmed road-edge tiles used to survive twelve clear frames.
             # Once three distinct fresh, unobstructed views have already
             # removed a tile for at least 0.6 s, pay for a map proof only for
@@ -1980,7 +2148,8 @@ class SceneMemory:
             # a new track.  This is an exact same-transaction covers proof;
             # retain it by source key so the final collision index need not
             # rediscover the relationship with one STRtree query per solid.
-            static_covered_keys={row[1] for row in unowned_rows}
+            if not async_filter:
+                static_covered_keys={row[1] for row in unowned_rows}
         timing['static_update']=(time.perf_counter()-mark)*1000.
         timing['static_memory']=(time.perf_counter()-static_started)*1000.;mark=time.perf_counter()
         static_timing=getattr(self.static,'timing_ms',None)
@@ -2253,6 +2422,9 @@ class SceneMemory:
         vehicle_shapes=[record['shape'] for _,record in vehicle_rows]
         current_shapes=[(shape,piece_key)
                         for _,piece_key,shape in collision_rows]
+        current_shape_ids={id(shape) for shape,_ in current_shapes}
+        pending_static_rows=list(self._pending_static_rows.values())
+        pending_static_shapes=[row[1] for row in pending_static_rows]
         # A first-source unowned raw polygon is inserted into static memory
         # as the exact same immutable prepared Polygon.  The collision index
         # then drops its redundant CURRENT_RAW copy because that static shape
@@ -2304,6 +2476,20 @@ class SceneMemory:
                 elif recent_raw and len(recent_raw)==len(recent):
                     static_history_raw_pieces[id(part)]=dict(
                         static_history_recent_raw_pieces=tuple(recent_raw))
+        pending_static_parts=[]
+        pending_static_metadata=[]
+        for pending_source,shape,_ in pending_static_rows:
+            # The newest current source already owns this exact immutable
+            # geometry below.  Keep it in the pending set for future frames,
+            # but do not duplicate it in this frame's STRtree.
+            if id(shape) in current_shape_ids:continue
+            for part in remembered_collision_parts(shape):
+                pending_static_parts.append(part)
+                pending_static_metadata.append(dict(
+                    solid_source='PENDING_STATIC_RAW',
+                    source_ns=pending_source,
+                    classification_pending=True,
+                    fail_closed_full_margin=True))
         vehicle_parts=[]
         vehicle_metadata=[]
         for name,record in vehicle_rows:
@@ -2339,8 +2525,9 @@ class SceneMemory:
                     raw_bounds=(tuple(float(value) for value in raw.bounds)
                         if raw is not None else None),
                     proved_pinned_island_count=len(proved_pinned_islands)))
-        remembered_parts=static_parts+vehicle_parts
-        remembered_metadata=static_metadata+vehicle_metadata
+        remembered_parts=static_parts+vehicle_parts+pending_static_parts
+        remembered_metadata=(static_metadata+vehicle_metadata+
+            pending_static_metadata)
         current_parts=[(part,piece_key) for shape,piece_key in current_shapes
                        for part in collision_parts(shape)]
         # Current raw geometry remains in ``geometry`` byte-for-byte.  For the
@@ -2349,9 +2536,6 @@ class SceneMemory:
         # neither lower distance nor add an intersection.  Removing only that
         # duplicate keeps every final predicate exact while shrinking the
         # high-density STRtree queried hundreds of times per callback.
-        static_tree=getattr(self.static,'tree',None)
-        current_static_ids={id(shape) for shape in static_shapes}
-        vehicle_tree=STRtree(vehicle_shapes) if vehicle_shapes else None
         indexed_current=[]
         indexed_current_metadata=[]
         current_piece_by_key={piece_key:tuple(tuple(float(value)
@@ -2359,13 +2543,16 @@ class SceneMemory:
             for piece,piece_key,_ in collision_rows}
         indexed_current_raw_pieces={}
         for part,piece_key in current_parts:
+            # Only the same-source static update can prove an exact duplicate
+            # without more GEOS work.  Previous-history and vehicle ``covers``
+            # scans were merely an index-size optimization: a miss kept the
+            # current raw solid, while a hit removed only an exact union
+            # duplicate.  Dense scenes spent up to 160 ms rediscovering that
+            # relation and blocked fresh Planning output.  Keep every other
+            # current raw part instead; this enlarges neither free space nor
+            # any safety threshold, and the dense path join is already
+            # bounded against the resulting collision set.
             covered=piece_key in static_covered_keys
-            if not covered:covered=bool(static_tree is not None and any(
-                id(candidate) in current_static_ids and candidate.covers(part)
-                for candidate in static_tree.query(part)))
-            if (not covered and vehicle_tree is not None):
-                covered=any(candidate.covers(part)
-                    for candidate in vehicle_tree.query(part))
             if not covered:
                 indexed_current.append(part)
                 indexed_current_metadata.append(dict(
@@ -2383,13 +2570,14 @@ class SceneMemory:
         static_index_union=False
         indexed_static=static_parts
         indexed_static_metadata=static_metadata
-        indexed_shapes=indexed_static+vehicle_parts+indexed_current
+        indexed_shapes=(indexed_static+vehicle_parts+pending_static_parts+
+            indexed_current)
         indexed_metadata=(indexed_static_metadata+vehicle_metadata+
-            indexed_current_metadata)
+            pending_static_metadata+indexed_current_metadata)
         all_shapes=remembered_parts+[part for part,_ in current_parts]
         self.tree=STRtree(indexed_shapes);self.geometry=GeometryCollection(all_shapes)
         self._indexed_collision_shapes=tuple(indexed_shapes)
-        retained_shapes=static_shapes+vehicle_shapes
+        retained_shapes=static_shapes+vehicle_shapes+pending_static_shapes
         self._collision_parts={id(shape):collision_cache[id(shape)]
             for shape in retained_shapes if id(shape) in collision_cache and
             collision_cache[id(shape)][0] is shape}
@@ -2409,6 +2597,7 @@ class SceneMemory:
         timing['static_index_union']=static_index_union
         timing['static_index_input_solids']=len(static_parts)
         timing['static_index_solids']=len(indexed_static)
+        timing['pending_static_raw_solids']=len(pending_static_parts)
         timing['collision_solids_all']=len(all_shapes)
         timing['collision_solids_indexed']=len(indexed_shapes)
         timing['total']=(time.perf_counter()-started)*1000.
