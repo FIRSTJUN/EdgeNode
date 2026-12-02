@@ -2018,14 +2018,28 @@ class SceneMemory:
                 getattr(history_filter,'async_enabled',False))
             if async_filter:
                 # Classification changes temporal history only.  Keep every
-                # candidate as pending collision occupancy while a dedicated
-                # process evaluates the surveyed-road predicate.  Repeated
-                # keys replace geometry with the newest raw source, bounding
-                # memory without removing any not-yet-classified solid.
+                # candidate from the in-flight source and the newest source
+                # as pending collision occupancy while a dedicated process
+                # evaluates the surveyed-road predicate.  Intermediate
+                # sources are neither classifier inputs nor confirmed static
+                # history; retaining all of them made a slow worker grow an
+                # unbounded collision index.  Current raw geometry is still
+                # indexed below, the in-flight source remains fail-closed,
+                # and confirmed history is unchanged.
+                pending={}
+                payload=self._static_history_payload
+                if (self._static_history_future is not None and
+                        isinstance(payload,dict)):
+                    pending_source=payload.get('source')
+                    for piece,piece_key,shape in payload.get('rows',()):
+                        pending[piece_key]=(pending_source,shape,
+                            tuple(tuple(float(value) for value in point[:2])
+                                for point in piece))
                 for piece,piece_key,shape in unowned_rows:
-                    self._pending_static_rows[piece_key]=(source,shape,
+                    pending[piece_key]=(source,shape,
                         tuple(tuple(float(value) for value in point[:2])
                             for point in piece))
+                self._pending_static_rows=pending
                 scheduled=False
                 if (self._static_history_future is None and
                         source!=self._static_history_last_submitted_source):

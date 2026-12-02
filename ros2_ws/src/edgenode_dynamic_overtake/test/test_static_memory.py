@@ -54,6 +54,14 @@ class _ImmediateAsyncHistoryFilter:
         return future
 
 
+class _ControlledAsyncHistoryFilter:
+    BASIS='TEST_CONTROLLED_ASYNC_STATIC_HISTORY'
+    async_enabled=True
+    def __init__(self):self.futures=[]
+    def submit_prepared(self,rows):
+        future=Future();self.futures.append(future);return future
+
+
 def test_async_history_keeps_pending_raw_until_worker_result_is_committed():
     source={'value':None};piece=_octagon(20.,1.)
     memory=SceneMemory(lambda:source['value'],
@@ -77,6 +85,35 @@ def test_async_history_keeps_pending_raw_until_worker_result_is_committed():
     assert memory._pending_static_rows=={}
     assert memory.tree.query(Polygon(piece))
     assert memory.timing_ms['static_async_result']['applied'] is True
+
+
+def test_async_history_bounds_pending_to_inflight_and_latest_sources():
+    source={'value':None};history=_ControlledAsyncHistoryFilter()
+    memory=SceneMemory(lambda:source['value'],
+        cached_observation_properties=True,
+        static_history_filter=history)
+    index=PolylineIndex([(0.,0.,0.),(100.,0.,0.)])
+    pieces=(_octagon(20.,1.),_octagon(40.,1.),_octagon(60.,1.))
+    for stamp,piece in enumerate(pieces,1):
+        source['value']=dict(source_stamp_ns=stamp,
+            tracker_session_id='session',tracks=[],
+            observation_scene=dict(source_ns=stamp,points=list(piece)))
+        memory.update((piece,),index,0.,1.12,.1,
+            pose=(0.,0.,0.),stamp=stamp,now=stamp/10.)
+    pending_sources={row[0] for row in memory._pending_static_rows.values()}
+    assert pending_sources=={1,3}
+    assert len(memory._pending_static_rows)==2
+    assert len(history.futures)==1
+
+    history.futures[0].set_result((0,))
+    source['value']=dict(source_stamp_ns=4,tracker_session_id='session',
+        tracks=[],observation_scene=dict(source_ns=4,points=[]))
+    memory.update((),index,0.,1.12,.1,
+        pose=(0.,0.,0.),stamp=4,now=.4)
+    assert len(memory.static.tracks)==1
+    assert memory._static_history_last_completed_source==1
+    assert memory._pending_static_rows=={}
+    assert len(history.futures)==2
 
 
 def test_drivable_history_filter_keeps_latest_raw_safety_but_not_offroad_history():
