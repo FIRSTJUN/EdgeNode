@@ -7,6 +7,8 @@ from bisect import bisect_right
 import math
 import time
 
+from shapely.errors import ShapelyError
+
 from edgenode_control.dynamic_lookahead import calculate_lookahead_distance, path_lookahead_distance
 from edgenode_control.pure_pursuit import PurePursuit
 from edgenode_control.steering_command import to_morai_front_steer, limit_steering_change
@@ -20,6 +22,43 @@ from .lane_continuation import continuation
 from .maneuver_selection import ManeuverSelection,Situation,Strategy
 from .planning_provenance import implementation_sha256
 from .search_budget import check as check_search_budget
+
+
+class CertifiedStaticPathCorridor:
+    """Exact immutable-map proof reused only by a complete-path PP rollout.
+
+    The fixed path must already have passed the tracking-margin-expanded road
+    and physical-boundary sweep. Coverage never proves live obstacle
+    clearance, tracking, steering, or lateral acceleration; those gates keep
+    running for every simulated pose. A context change or coverage miss falls
+    back to the ordinary map checks.
+    """
+    def __init__(self, owner, points):
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        from shapely.prepared import prep
+        if not owner._tracking_margin_map_proven():
+            raise ValueError('tracking-margin map proof unavailable')
+        margin=owner.config.tracking_limit_m+owner._planning_tracking_reserve
+        shapes=[];path_poses=poses(points)
+        for first,second in zip(path_poses,path_poses[1:]):
+            swept=owner._fixed_body_geometry(first,second)[0]
+            shape=Polygon(owner._inflate(swept,margin))
+            if shape.is_empty or not shape.is_valid:
+                raise ValueError('invalid certified path sweep')
+            shapes.append(shape)
+        if not shapes:raise ValueError('empty certified path corridor')
+        geometry=unary_union(shapes)
+        if geometry.is_empty or not geometry.is_valid:
+            raise ValueError('invalid certified path corridor union')
+        self.context=owner._map_geometry_context()
+        self.prepared=prep(geometry)
+
+    def covers(self, owner, geometry):
+        from shapely.geometry import Polygon
+        if self.context!=owner._map_geometry_context():return False
+        shape=Polygon(geometry[0])
+        return shape.is_valid and self.prepared.covers(shape)
 
 
 @dataclass(frozen=True)
@@ -269,11 +308,17 @@ class StaticObstaclePlanner:
 
     def _body_safety(self, first, second, obstacles, *, prepared=None):
         geometry=self._body_geometry(first,second) if prepared is None else prepared
+        certificate=getattr(self,'_static_rollout_map_corridor',None)
+        if self._check_phase=='PP_ROLLOUT' and certificate is not None:
+            if certificate.covers(self,geometry):
+                # Only immutable map/boundary work is certified. Current
+                # LiDAR solids retain the unchanged body/reference gates.
+                return self._obstacle_safety(first,second,obstacles,prepared=geometry)
         # Immutable-map proof is independent of changing LiDAR observations.
         # Only fixed sampled sweeps use this cache; rollout poses are always
         # checked from the current measured state. Never cache solid clearance.
         boundaries=getattr(self.network,'boundaries',None)
-        key=(self._geometry_context(),tuple(first),tuple(second)) if prepared is not None else None
+        key=(self._map_geometry_context(),tuple(first),tuple(second)) if prepared is not None else None
         if key is not None and key in self._map_sweep_cache:
             reason,context=self._map_sweep_cache[key]
             self._map_sweep_cache.move_to_end(key)
@@ -364,6 +409,28 @@ class StaticObstaclePlanner:
                 self.config,self._observation_curvature_limit,self._road_area,self._planning_tracking_reserve,
                 bool(getattr(self,'_complete_return_proof_active',False)),
                 bool(getattr(self.selected,'complete_return',False)))
+
+    def _map_geometry_context(self):
+        """Return only dependencies of immutable road/boundary proofs."""
+        return (self.network,getattr(self.network,'boundaries',None),self.body,
+                self._road_area,self.config.tracking_limit_m,
+                self._planning_tracking_reserve,
+                bool(self.config.native_obstacle_geometry),
+                bool(getattr(self,'complete_offset_search',False)),
+                bool(getattr(self,'_complete_return_proof_active',False)),
+                bool(getattr(self.selected,'complete_return',False)))
+
+    def _tracking_margin_map_proven(self):
+        # _map_sweep_reason expands both road and physical-boundary checks in
+        # this exact mode. Without that stronger admission the rollout retains
+        # ordinary per-pose map checks.
+        return (getattr(self,'complete_offset_search',False)
+                and self._road_area is not None)
+
+    def _make_static_rollout_map_corridor(self,points):
+        try:return CertifiedStaticPathCorridor(self,points)
+        except (AttributeError,TypeError,ValueError,ArithmeticError,ShapelyError):
+            return None
 
     def _path_safety(self, points, obstacles, speed, geometry_check=True, body_cache=None, curvature_points=None,
                      native_reference=False, geometry_station_range=None):
@@ -921,6 +988,54 @@ class StaticObstaclePlanner:
             (row[0],row[1] if early or not getattr(self,'complete_offset_search',False)
              else -row[1])))
 
+    def _integrated_offset_reference(self,current_link_id,pose,route_link_ids,
+            route_link_index,maximum_station_m):
+        """Return only the needed route span of the production reference.
+
+        The full mission can contain later junctions/revisits that are outside
+        this maneuver and are not one continuous LocalPath extraction.  Road
+        offset proof needs the current verified link span only; clipping at the
+        endpoint of the last map link covering its finite horizon also keeps
+        link ownership and boundary checks exact.
+        """
+        if not getattr(self,'complete_offset_search',False):return None
+        path=getattr(self,'_global_path',())
+        link=self.network.links.get(current_link_id)
+        if len(path)<2 or link is None:return None
+        try:
+            global_index=PolylineIndex(path)
+            raw_index=PolylineIndex(link['points'])
+            global_station=global_index.project(pose[:2])
+            raw_station=raw_index.project(pose[:2])
+            start=max(0.,global_station-max(0.,raw_station))
+            if route_link_index is None:
+                if tuple(route_link_ids).count(current_link_id)!=1:return None
+                route_link_index=tuple(route_link_ids).index(current_link_id)
+            if (not 0<=route_link_index<len(route_link_ids) or
+                    route_link_ids[route_link_index]!=current_link_id):return None
+            cumulative=0.;end=None;previous=start
+            for key in route_link_ids[route_link_index:]:
+                route_link=self.network.links.get(key)
+                if route_link is None:break
+                cumulative+=arc(route_link['points'])[-1]
+                endpoint=route_link['points'][-1]
+                station=global_index.project(endpoint[:2])
+                row=sample(path,station,lengths=global_index.lengths)
+                if (row is None or station<=previous+1e-6 or
+                        math.dist(row[0][:2],endpoint[:2])>.75):return None
+                end=station;previous=station
+                if maximum_station_m is None or cumulative>=maximum_station_m:break
+            if end is None:return None
+            reference=center_suffix(path,start,end)
+        except (ValueError,TypeError,IndexError,OverflowError):return None
+        if (len(reference)<2 or
+                math.dist(reference[0][:2],link['points'][0][:2])>.75):return None
+        self._entry_context['road_offset_reference']=dict(
+            source='INTEGRATED_NORMAL_GLOBAL_PATH',start_station_m=start,
+            end_station_m=end,raw_pose_station_m=raw_station,
+            maximum_station_m=maximum_station_m)
+        return reference
+
     def _generate_entry(self, pair, pose, speed, actual_curvature, front, body_cache=None):
         """Search both transition length and entry position, without refitting
         an approved maneuver. Every accepted entry is tracked to completion.
@@ -958,6 +1073,19 @@ class StaticObstaclePlanner:
         self._planning_tracking_reserve=(self.config.tracking_limit_m
             if getattr(pair,'mode','lane')=='road_offset' else 0.)
         deferred=self.config.continuous_lane_follow and self.config.optimize_entry_onset and not self._entry_replan_guide
+        if (self.config.continuous_lane_follow and
+                getattr(pair,'mode','lane')=='road_offset'):
+            # This measured-state preparation is shared by every lateral
+            # offset and transition length in the family.  If its curvature
+            # is already infeasible, enumerating and sweeping every complete
+            # candidate can only repeat the same hard rejection.  Preserve
+            # CURVATURE so the existing bounded original-guide reacquisition
+            # path retries from a fresh measured pose; no gate is relaxed.
+            shared_reason=self._path_safety(prefix,(),speed,geometry_check=False)
+            if shared_reason=='CURVATURE':
+                return [LatticeCandidate(pair.side,prefix,prepared_s,
+                    math.nan,math.nan,0.,math.inf,{},shared_reason,
+                    prefix,(),prefix,mode='road_offset')]
         def generate(length, offset):
             check_search_budget(self)
             entry=path=();end=prepared_s+offset+length;cost=math.inf;terms={};clearance=0.
@@ -1008,7 +1136,9 @@ class StaticObstaclePlanner:
                         curvature_points=kinematic_curve)
                 if not reason:reason=self._path_safety(path,obstacles,speed,body_cache=body_cache,
                     curvature_points=kinematic_curve)
-                if not reason:
+                complete_offset=(getattr(self,'complete_offset_search',False) and
+                    getattr(pair,'mode','lane')=='road_offset')
+                if not reason and not complete_offset:
                     duration=arc(entry)[-1]/(max(speed,self.config.avoid_speed_kmh)/3.6)+self.config.rollout_seconds
                     if getattr(pair,'mode','lane')=='road_offset':
                         duration=max(duration,(arc(path)[-1]-reserve)/(max(speed,self.config.avoid_speed_kmh)/3.6)+self.config.rollout_seconds)
@@ -1169,6 +1299,13 @@ class StaticObstaclePlanner:
             roads=[]
             self._entry_context['road_offset_search_skipped']='VALID_NATIVE_LANE'
         complete_search=getattr(self,'complete_offset_search',False)
+        offset_maximum=None
+        if self.config.continuous_lane_follow:
+            at=PolylineIndex(self.network.links[current_link_id]['points']).project(pose[:2])
+            offset_maximum=max(0.,at)+self.config.prediction_distance_m+2*max(
+                self.config.transition_lengths_m)
+        integrated_reference=self._integrated_offset_reference(current_link_id,pose,
+            route_link_ids,route_link_index,offset_maximum)
         early_offset_proofs={}
         for road in roads:
             if not road.covers(self._inflate(self.body.polygon(*pose),2*self.config.tracking_limit_m)):
@@ -1187,12 +1324,9 @@ class StaticObstaclePlanner:
                     continue
                 explored={};offset_rejections={};offset_collision_counts={};offset_map_counts={}
                 def evaluate_offset(offset):
-                    maximum=None
-                    if self.config.continuous_lane_follow:
-                        at=PolylineIndex(self.network.links[current_link_id]['points']).project(pose[:2])
-                        maximum=max(0.,at)+self.config.prediction_distance_m+2*max(self.config.transition_lengths_m)
                     pair=road.offset_pair(self.network,current_link_id,side,list(route_link_ids),
-                        offset,route_link_index,maximum_station_m=maximum)
+                        offset,route_link_index,maximum_station_m=offset_maximum,
+                        reference=integrated_reference)
                     if pair is None:return
                     front_s=min(pair.original_index.project(p) for o in self._hazards for p in o)
                     cs=self._generate_entry(pair,pose,speed_kmh,actual_curvature,front_s,body_cache)
@@ -1350,7 +1484,16 @@ class StaticObstaclePlanner:
         probe._fixed_sweep_cache=type(self._fixed_sweep_cache)()
         last=pair.original_index.project(candidate.entry_path[-1])
         rear=max(pair.original_index.project(p) for o in self._hazards for p in o)
-        start=max(candidate.entry_end_s,rear+self.body.rear_overhang_m+self.config.return_margin_m)
+        # Do not start returning immediately after the last visible face.
+        # One full Ego length on the already-validated passing guide exposes
+        # a second obstacle hidden behind the first and provides many fresh
+        # 10 Hz sources for the unchanged static confirmation gate.  The old
+        # 0.5 m margin could begin the return while that scene was occluded.
+        observation_support=max(self.config.lookahead_min_m,
+            self.body.wheelbase_m+self.body.front_overhang_m+
+            self.body.rear_overhang_m)
+        start=max(candidate.entry_end_s,rear+self.body.rear_overhang_m+
+            self.config.return_margin_m+observation_support)
         for advance in range(0,9,2):
             station=start+advance
             if station>last:break
@@ -1363,7 +1506,8 @@ class StaticObstaclePlanner:
             reason=probe._generate_return(pose,speed,curvature_at(pair.adjacent,row['adjacent_s']),{})
             if not reason:
                 return dict(source='LIVE_LIDAR_AND_VERIFIED_MAP',station_m=station,
-                            transition_length_m=probe.selected.transition_length_m)
+                            transition_length_m=probe.selected.transition_length_m,
+                            return_observation_support_m=observation_support)
         return None
 
     def _return_permission(self, start, end):
@@ -1387,6 +1531,21 @@ class StaticObstaclePlanner:
         if start<0 or end>self.pair.length:return 'RETURN_OUTSIDE_LANE_SUPPORT'
         return ''
 
+    def _ordered_return_lengths(self):
+        lengths=(tuple(sorted(self._entry_lengths(),
+            key=lambda v:(abs(v-min(self.config.transition_lengths_m)),v)))
+            if self.config.continuous_lane_follow else self.config.transition_lengths_m)
+        if (getattr(self,'_complete_return_proof_active',False) and
+                getattr(self.selected,'mode',None)=='road_offset'):
+            # A complete road-offset proof already has a fully validated entry
+            # transition.  Test its symmetric return first instead of spending
+            # the bounded worker window on successively sharper 12/10/14 m
+            # returns.  This changes only finite search order; every length and
+            # every unchanged map/body/PP gate remain available.
+            target=self.selected.transition_length_m
+            lengths=tuple(sorted(lengths,key=lambda v:(abs(v-target),v<target,v)))
+        return lengths
+
     def _generate_return(self, pose, speed, actual_curvature, body_cache):
         """STEP 4 only, from the measured pose to the saved Global Path."""
         reference=self._global_path;index=PolylineIndex(reference)
@@ -1395,8 +1554,7 @@ class StaticObstaclePlanner:
         prepared,prefix=self._preparation(pose,speed,actual_curvature,row[0][2])
         start=index.project(prepared[:2]);reserve=self._rollout_distance(speed)
         candidates=[]
-        lengths=(tuple(sorted(self._entry_lengths(),key=lambda v:(abs(v-min(self.config.transition_lengths_m)),v)))
-                 if self.config.continuous_lane_follow else self.config.transition_lengths_m)
+        lengths=self._ordered_return_lengths()
         cache=getattr(self,'_return_component_cache',None)
         # Component proofs are independent of the preceding entry. Include
         # every observed solid and controller/map context; the joined-path
@@ -1425,7 +1583,10 @@ class StaticObstaclePlanner:
                     curve=prefix+recovery[1:];path=curve+center_suffix(reference,end,end+reserve)[1:]
                     reason=self._path_safety(path,(),speed,geometry_check=False,curvature_points=curve)
                     if not reason:reason=self._path_safety(path,self.remembered,speed,body_cache=body_cache,curvature_points=curve)
-                    if not reason:
+                    joined_validator=(getattr(self,'_complete_return_validator',None)
+                        if getattr(self,'_complete_return_validator_covers_component_rollout',False)
+                        else None)
+                    if not reason and joined_validator is None:
                         duration=arc(curve)[-1]/(max(speed,self.config.avoid_speed_kmh)/3.6)+self.config.rollout_seconds
                         reason=self._rollout(path,pose,speed,actual_curvature,self.remembered,duration_s=duration)
                     if not reason or not self.config.continuous_lane_follow:

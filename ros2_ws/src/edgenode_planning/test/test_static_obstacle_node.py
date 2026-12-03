@@ -21,7 +21,7 @@ PLANNING_TOPICS=('target_error','target_speed','state','current_link','map_match
     'map_match_distance','map_match_heading_diff','global_path','local_path','local_path_index',
     'local_path_progress_m','recommended_speed','speed_mode','speed_curvature','speed_max_curvature',
     'drive_status','fsm_state','runtime_cruise_speed','runtime_curve_speed','runtime_sharp_curve_speed',
-    'runtime_max_drive_speed','obstacles','avoidance_state','avoidance_debug','lattice_candidate_markers',
+    'runtime_max_drive_speed','obstacles','avoidance_state','avoidance_control_state','avoidance_debug','lattice_candidate_markers',
     'original_lane_center','left_lane_center','right_lane_center','avoidance_selected_path',
     'avoidance_return_path','avoidance_stage','reset_avoidance')
 

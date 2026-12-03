@@ -25,21 +25,23 @@ def test_d_armed_control_suppresses_only_optional_lane_candidate_view():
     assert DynamicPlanningNode.lane_candidate_visualization_allowed(owner(True)) is False
 
 
-def test_publish_avoidance_skips_view_but_keeps_state_and_path_diagnostics(monkeypatch):
+def test_publish_avoidance_uses_bounded_diagnostics_while_armed(monkeypatch):
     import edgenode_planning.planning_node as module
 
-    published=[];view_calls=[]
+    published=[];view_calls=[];marker_calls=[]
     class Publisher:
         def __init__(self,name):self.name=name
         def publish(self,message):published.append(self.name)
 
     monkeypatch.setattr(module,'candidate_markers',
-        lambda result,stamp,ids:(SimpleNamespace(markers=[]),ids))
+        lambda result,stamp,ids:(marker_calls.append(result) or
+            (SimpleNamespace(markers=[]),ids)))
     clock=SimpleNamespace(now=lambda:SimpleNamespace(
         nanoseconds=10_000_000_000,to_msg=lambda:Time()))
     node=SimpleNamespace(
         get_clock=lambda:clock,get_logger=lambda:SimpleNamespace(info=lambda *a,**k:None),
         avoidance_state_pub=Publisher('state'),avoidance_stage_pub=Publisher('stage'),
+        avoidance_control_state_pub=Publisher('control'),
         avoidance_debug_pub=Publisher('debug'),lane_candidates_pub=Publisher('lane'),
         candidate_pub=Publisher('markers'),latest_pose=(0.,0.,0.),
         _lane_candidates_next_publish=0.,_candidate_marker_ids=set(),
@@ -56,5 +58,5 @@ def test_publish_avoidance_skips_view_but_keeps_state_and_path_diagnostics(monke
 
     PlanningNode.publish_avoidance(node,result)
 
-    assert view_calls==[] and 'lane' not in published
-    assert {'state','stage','debug','markers','avoidance_selected_path'}<=set(published)
+    assert view_calls==[] and marker_calls==[] and 'lane' not in published
+    assert {'state','stage','control','debug','markers','avoidance_selected_path'}<=set(published)

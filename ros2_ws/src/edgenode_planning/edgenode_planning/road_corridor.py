@@ -155,13 +155,14 @@ class VerifiedRoadCorridor:
             else:merged.append((low,high))
         return tuple(merged)
 
-    def offset_pair(self, network, current, side, route, offset, route_index=None,maximum_station_m=None):
+    def offset_pair(self, network, current, side, route, offset, route_index=None,
+            maximum_station_m=None,reference=None):
         if side not in self.allowed_sides or not math.isfinite(offset) or offset<=0:return None
         if route_index is None:
             if route.count(current)!=1:return None
             route_index=route.index(current)
         if not 0<=route_index<len(route) or route[route_index]!=current:return None
-        original=[];ids=[];ends=[];previous=None
+        original=[];ids=[];ends=[];keys=[];previous=None
         for key in route[route_index:]:
             if key not in self.link_ids or key not in network.valid:break
             link=network.links[key]
@@ -170,15 +171,44 @@ class VerifiedRoadCorridor:
             if previous is not None and (previous['to_node_idx']!=link['from_node_idx'] or
                     math.dist(original[-1][:2],link['points'][0][:2])>1e-7):break
             original.extend(tuple(p) for p in link['points'][bool(original):])
-            ids.append((key,key));ends.append(arc(original)[-1]);previous=link
+            ids.append((key,key));keys.append(key);ends.append(arc(original)[-1]);previous=link
             if maximum_station_m is not None and ends[-1]>=maximum_station_m:
-                lengths=arc(original)
-                from bisect import bisect_left
-                cut=bisect_left(lengths,maximum_station_m)
-                endpoint=sample(original,maximum_station_m,lengths=lengths)[0]
-                original=original[:cut]+[tuple(endpoint)];ends[-1]=maximum_station_m
+                if reference is None:
+                    lengths=arc(original)
+                    from bisect import bisect_left
+                    cut=bisect_left(lengths,maximum_station_m)
+                    endpoint=sample(original,maximum_station_m,lengths=lengths)[0]
+                    original=original[:cut]+[tuple(endpoint)];ends[-1]=maximum_station_m
                 break
         if len(original)<2:return None
+        if reference is not None:
+            # Normal driving may use a surveyed, boundary-clear reference that
+            # differs from raw MGeo between unchanged link endpoints. Offset
+            # maneuvers must continue from that same reference; snapping back
+            # to raw MGeo creates an artificial high-curvature preparation.
+            # Link IDs still provide permission and section ownership, while
+            # every resulting body remains subject to exact road/boundary proof.
+            from .lane_geometry import PolylineIndex
+            from .lattice_path import center_suffix
+            reference=tuple(tuple(p) for p in reference)
+            if len(reference)<2 or math.dist(reference[0][:2],
+                    network.links[current]['points'][0][:2])>.75:return None
+            index=PolylineIndex(reference);mapped=[];previous_end=-math.inf
+            for key in keys:
+                endpoint=network.links[key]['points'][-1]
+                station=max(0.,min(index.lengths[-1],index.project(endpoint[:2])))
+                row=sample(reference,station,lengths=index.lengths)
+                if (row is None or math.dist(row[0][:2],endpoint[:2])>.75 or
+                        station<=previous_end+1e-6):return None
+                mapped.append(station);previous_end=station
+            total=mapped[-1]
+            if maximum_station_m is not None:total=min(total,maximum_station_m)
+            original=list(center_suffix(reference,0.,total))
+            retained=[];section_ends=[]
+            for ids_row,end in zip(ids,mapped):
+                retained.append(ids_row);section_ends.append(min(end,total))
+                if end>=total-1e-9:break
+            ids,ends=retained,section_ends
         lengths=arc(original);total=lengths[-1];target=[];sign=1 if side=='left' else -1
         for i in range(math.ceil(total/.5)+1):
             p,t=sample(original,min(total,i*.5),lengths=lengths)

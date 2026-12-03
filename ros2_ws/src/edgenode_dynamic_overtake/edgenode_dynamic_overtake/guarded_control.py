@@ -29,7 +29,10 @@ class GuardedControl(ControlNode):
         for name,value in [('d_lateral_command_mps2',LATERAL_COMMAND_MPS2),('d_speed_reserve_kmh',SPEED_RESERVE_KMH),('d_nominal_speed_kmh',NOMINAL_SPEED_KMH),('d_prediction_time_sec',D_PREDICTION_TIME_SEC)]:
             self.declare_parameter(name,value,ParameterDescriptor(read_only=True))
             if self.get_parameter(name).value!=value:raise ValueError('D command/model constants differ: '+name)
-        self.create_subscription(String,'/planning/avoidance_debug',self.d_debug,10)
+        # Do not deserialize the unbounded visualization/diagnostic payload in
+        # the control executor. Planning publishes this bounded control-only
+        # state before constructing the full debug message.
+        self.create_subscription(String,'/planning/avoidance_control_state',self.d_debug,10)
         self._d_envelope_pub=self.create_publisher(String,'/control/phase_d_command_envelope',10)
         self.create_timer(1.,self.publish_envelope)
     def d_debug(self,message):

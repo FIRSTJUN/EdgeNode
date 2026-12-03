@@ -236,12 +236,40 @@ class Static20Planner(LaneCandidatePlanner):
             reserve_m=reserve,required_m=required,candidates=rows)
         return evaluated
 
+    def _native_return_slice_deadline(self,remaining_options):
+        """Share one worker budget without starving the proved offset fallback."""
+        deadline=getattr(self,'_search_deadline_sec',None)
+        budget=float(getattr(self,'_worker_search_budget_sec',0.) or 0.)
+        corridor=getattr(self.network,'road_corridor',None)
+        if (deadline is None or budget<=0. or remaining_options<=0 or
+                not getattr(self,'complete_offset_search',False) or corridor is None):
+            return deadline,None
+        now=time.perf_counter()
+        # Native lanes remain first choice, but an unprovable return family
+        # cannot consume the whole episode. Reserve 60% for the independent
+        # road-offset/return proof and share the rest across native options.
+        fallback_reserve=.6*budget
+        available=max(0.,deadline-now-fallback_reserve)
+        window=available/remaining_options
+        sliced=min(deadline,now+window)
+        return sliced,dict(window_s=window,remaining_options=remaining_options,
+            fallback_reserve_s=fallback_reserve,global_remaining_s=max(0.,deadline-now))
+
     def _search_entry(self,reference,pose,speed_kmh,actual_curvature,current_link_id,
                       route_link_ids,route_link_index,distance,body_cache=None,*,_native_only=False):
         self._complete_offsets={}
         self._complete_offset_proofs={}
         self._return_component_cache={}
         self._entry_proof_origin=(tuple(pose),actual_curvature)
+        if getattr(self,'_entry_native_exhausted_episode',False):
+            if _native_only:return self._block('NO_VALID_ADJACENT_LANE')
+            result=self._offset_speed_search(reference,pose,speed_kmh,actual_curvature,
+                current_link_id,route_link_ids,route_link_index,distance,body_cache,
+                lane_search_exhausted=True)
+            self._entry_context['native_lane_episode_reuse']=dict(
+                classification='SAME_BOUNDED_OBSTACLE_EPISODE',
+                action='SKIP_DUPLICATE_NATIVE_GEOMETRY_AND_REPROVE_ROAD_OFFSET')
+            return self._adopt_complete_offset(result)
         if (self.network.links.get(current_link_id,{}).get('link_type') not in ('6',6) or
                 self.selected is not None and self.selected.mode=='road_offset'):
             if _native_only:return self._block('NO_VALID_ADJACENT_LANE')
@@ -258,7 +286,7 @@ class Static20Planner(LaneCandidatePlanner):
                  current_link_id in {a for a,b in o.pair.ids}]
         options.sort(key=lambda o:(o.hops,o.continuation.merge_station_m is None,o.lane_id))
         generated=[]
-        for option in options:
+        for option_index,option in enumerate(options):
             check=dict(lane_id=option.lane_id,hops=option.hops,reason=option.exit_reason)
             self._entry_context['candidate_checks'].append(check)
             if option.exit_reason:continue
@@ -283,15 +311,31 @@ class Static20Planner(LaneCandidatePlanner):
             if ((getattr(self,'_route_waypoints',()) and not self._natural_waypoints_preserved(chosen,option,pose)) or
                     option.continuation.merge_station_m is None and
                     option.pair.length-chosen.entry_end_s<=reserve):
-                for proposed in sorted(safe,key=lambda c:c.cost):
-                    proof=self._complete_return_proof(proposed,option.pair,speed_kmh)
-                    if proof is not None:
-                        chosen=self._complete_offsets.pop(id(proposed));original_chosen=proposed
-                        self._entry_context['native_return_proof']=proof
-                        break
+                global_deadline=getattr(self,'_search_deadline_sec',None)
+                sliced,budget_row=self._native_return_slice_deadline(len(options)-option_index)
+                proved=None;budget_exhausted=False
+                if budget_row is not None:
+                    budget_row['lane_id']=option.lane_id
+                    self._entry_context.setdefault('native_return_budget_slices',[]).append(budget_row)
+                    self._search_deadline_sec=sliced
+                try:
+                    for proposed in sorted(safe,key=lambda c:c.cost):
+                        proof=self._complete_return_proof(proposed,option.pair,speed_kmh)
+                        if proof is not None:
+                            proved=(self._complete_offsets.pop(id(proposed)),proposed,proof)
+                            break
+                except SearchBudgetExceeded:
+                    budget_exhausted=True
+                finally:
+                    self._search_deadline_sec=global_deadline
+                if proved is not None:
+                    chosen,original_chosen,proof=proved
+                    self._entry_context['native_return_proof']=proof
                 else:
-                    check['reason']='NATIVE_RETURN_OPENING_UNPROVEN'
-                    generated=[replace(c,rejection='NATIVE_RETURN_OPENING_UNPROVEN')
+                    reason=('NATIVE_RETURN_SEARCH_BUDGET_EXHAUSTED' if budget_exhausted
+                            else 'NATIVE_RETURN_OPENING_UNPROVEN')
+                    check['reason']=reason
+                    generated=[replace(c,rejection=reason)
                                if any(c is item for item in safe) else c for c in generated]
                     continue
             # Commit one validated lane; future bank updates cannot change it.
@@ -345,6 +389,11 @@ class Static20Planner(LaneCandidatePlanner):
                     classification='BOUNDED_SEARCH_NOT_A_PHYSICAL_IMPOSSIBILITY_PROOF'))
                 continue
             probe=copy(self);probe.config=replace(self.config,avoid_speed_kmh=speed)
+            # Speed changes invalidate controller/kinematic proofs, not exact
+            # fixed-body map sweeps. Reuse only those bounded immutable caches
+            # inside this one worker episode; live obstacles remain uncached.
+            probe._map_sweep_cache=self._map_sweep_cache
+            probe._fixed_sweep_cache=self._fixed_sweep_cache
             probe._search_deadline_sec=min(deadline,time.perf_counter()+window)
             probe_args=list(args)
             # A lower-speed proof is CONDITIONAL on adoption at that speed.
@@ -362,6 +411,8 @@ class Static20Planner(LaneCandidatePlanner):
                     if result['blocked']:
                         tier_deadline=probe._search_deadline_sec
                         probe=copy(self);probe.config=replace(self.config,avoid_speed_kmh=speed)
+                        probe._map_sweep_cache=self._map_sweep_cache
+                        probe._fixed_sweep_cache=self._fixed_sweep_cache
                         probe._search_deadline_sec=tier_deadline
                         result=StaticObstaclePlanner._search_entry(probe,*probe_args,**kwargs)
                 else:result=StaticObstaclePlanner._search_entry(probe,*probe_args,**kwargs)
@@ -381,7 +432,17 @@ class Static20Planner(LaneCandidatePlanner):
                 return self._result(result['points'],speed_cap=result.get('speed_cap_kmh'))
             if result['reason'] not in ('NO_SAFE_ENTRY','OFFSET_RETURN_UNPROVEN','ENTRY_SEARCH_BUDGET_EXHAUSTED','NO_VALID_ADJACENT_LANE'):break
         if last is not None:
-            self._entry_context=last[1]._entry_context
+            failed=last[1]
+            # A failed speed probe is still the authoritative bounded search
+            # result. Preserve its candidate/rejection state so the owner can
+            # distinguish retryable geometry from a hard map/body rejection
+            # instead of blindly repeating the same opaque NO_SAFE_ENTRY job.
+            for name in ('candidates','left_lane','right_lane',
+                    'candidate_lane_batches','_collision_context','_failure_context'):
+                setattr(self,name,getattr(failed,name))
+            self.generated_transition_count=max(
+                self.generated_transition_count,failed.generated_transition_count)
+            self._entry_context=failed._entry_context
             self._entry_context['offset_speed_probes']=probes
             return self._block(last[0]['reason'])
         self._entry_context['offset_speed_probes']=probes

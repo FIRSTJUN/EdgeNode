@@ -12,6 +12,8 @@ from edgenode_planning.lattice_path import heading_error
 from edgenode_planning.lane_geometry import PolylineIndex,sample,curvature_at,arc
 from edgenode_planning.lattice_path import center_suffix,transition
 from edgenode_planning.search_budget import SearchBudgetExceeded
+from edgenode_planning.entry_search import (
+    RESULT_DELIVERY_GRACE_S,bounded_result_delivery)
 
 
 def matched_approach_prefix(guide,pose,curvature,station,advance):
@@ -22,6 +24,15 @@ def matched_approach_prefix(guide,pose,curvature,station,advance):
     and turn instead; every ordinary curvature/body/PP gate still applies.
     """
     return transition(pose[:2],pose[2],curvature,guide,station+advance,advance)
+
+
+def reference_tracking_error(reference,pose):
+    """Distance to the presently validated guide before lateral search."""
+    index=PolylineIndex(reference)
+    station=max(0.,min(index.lengths[-1],index.project(pose[:2])))
+    row=sample(reference,station)
+    if row is None:return math.inf
+    return math.dist(pose[:2],row[0][:2])
 
 
 ENTRY_RESULT_FIELDS=('config','candidates','_entry_context','left_lane','right_lane',
@@ -84,7 +95,9 @@ class EntrySearch:
         self._anchor={}
         self._episode_context=None
         self._episode_started=None
+        self._episode_native_lane_exhausted=False
         self._future_has_approach=False
+        self._result_delivery_deadline=None
 
     @property
     def active(self):
@@ -97,7 +110,11 @@ class EntrySearch:
         self._pending_prefix=()
         self._anchor={}
         self._future_has_approach=False
-        if reset_episode:self._episode_context=self._episode_started=None
+        self._result_delivery_deadline=None
+        if reset_episode:
+            self._episode_context=self._episode_started=None
+            self._episode_native_lane_exhausted=False
+            self.elapsed_ms=0.
 
     def close(self, *, wait=False):
         self.cancel()
@@ -136,7 +153,11 @@ class EntrySearch:
         if context!=self._context:self.cancel(reset_episode=False)
         if context!=self._episode_context:
             self._episode_context=context;self._episode_started=None
-        if self.budget_s and self._episode_started is not None and time.monotonic()-self._episode_started>=self.budget_s:
+            self._episode_native_lane_exhausted=False
+        now=time.monotonic()
+        if (self.budget_s and self._episode_started is not None and
+                now-self._episode_started>=self.budget_s and not
+                bounded_result_delivery(self._future,now,self._result_delivery_deadline)):
             planner._entry_context['search_budget']=dict(limit_s=self.budget_s,
                 classification='COMPUTATION_LIMIT_NOT_PHYSICAL_IMPOSSIBILITY',
                 scope='TOTAL_ENTRY_EPISODE_INCLUDING_REJECTED_ATTEMPTS')
@@ -187,6 +208,60 @@ class EntrySearch:
             # ahead of the first authorized moving search.
             if planner.config.continuous_lane_follow and not planner._motion_authorized:
                 return pending()
+            if planner.config.continuous_lane_follow:
+                tracking_error=reference_tracking_error(reference,pose)
+                # The tracking limit is the hard execution envelope, not a
+                # good origin for a multi-second immutable geometry search.
+                # Capture at half that envelope so a marginal pose which is
+                # still converging does not consume the whole episode proving
+                # curves that are obsolete a few control ticks later.
+                capture_tracking_limit=.5*planner.config.tracking_limit_m
+                if tracking_error>capture_tracking_limit:
+                    # Every lateral candidate starts with the same measured
+                    # pose.  Searching while Control is still acquiring the
+                    # validated normal guide duplicates the same infeasible
+                    # preparation curve across every lane/offset candidate.
+                    # Follow the already safety-checked detection path until
+                    # the unchanged active-path tracking contract is met.
+                    planner._entry_context['entry_reference_acquisition']=dict(
+                        tracking_error_m=tracking_error,
+                        limit_m=capture_tracking_limit,
+                        execution_limit_m=planner.config.tracking_limit_m,
+                        action='FOLLOW_VALIDATED_REFERENCE_BEFORE_LATERAL_SEARCH')
+                    result=pending()
+                    # Reserve the same finite proof-origin support used by a
+                    # running worker.  Without this pacing the no-future branch
+                    # can accelerate to the 20 km/h avoidance cap while still
+                    # correcting a large initial lateral error, even though no
+                    # lateral maneuver has yet been proved.
+                    proof_speed=planner.config.avoid_speed_kmh
+                    proof_cap=float(getattr(planner,'road_offset_proof_speed_cap_kmh',0.) or 0.)
+                    if proof_cap>0.:proof_speed=min(proof_speed,proof_cap)
+                    initial_horizon=max(3.,planner.config.normal_detection_latency_s+
+                        planner.config.command_delay_s+planner.config.reaction_time_s)
+                    from .search_pacing import approach_cap,search_origin_advance
+                    index=PolylineIndex(reference)
+                    progress=max(0.,index.project(pose[:2]))
+                    total_support=search_origin_advance(proof_speed,initial_horizon)
+                    origin=self._anchor.setdefault('reference_acquisition_origin_m',progress)
+                    travelled=max(0.,progress-origin)
+                    remaining=max(0.,total_support-travelled-planner.config.tracking_limit_m)
+                    # Normal-guide acquisition is a bounded motion precondition,
+                    # not high-cost candidate work.  Its own finite distance
+                    # closes to a stop independently; the unchanged search
+                    # budget starts only when lateral computation can begin.
+                    episode_left=self.budget_s if self.budget_s else None
+                    cap,horizon=approach_cap(remaining,planner.config.reaction_time_s+
+                        planner.config.command_delay_s,planner.config.deceleration_mps2,
+                        self.elapsed_ms,episode_left)
+                    result['speed_cap_kmh']=min(result['speed_cap_kmh'],cap)
+                    planner._entry_context['entry_reference_acquisition'].update(
+                        approach_support_m=total_support,
+                        approach_remaining_m=remaining,speed_cap_kmh=cap,
+                        pacing_horizon_s=horizon,episode_remaining_s=episode_left)
+                    planner.reason='ENTRY_REFERENCE_ACQUISITION_PENDING'
+                    result['reason']=planner.reason
+                    return result
             # STOP must settle before capturing an expensive search origin.
             # Speed is km/h. Keep servicing live inputs while coasting ends.
             if not math.isfinite(speed) or (not planner.config.continuous_lane_follow and abs(speed)>.2):return pending()
@@ -202,7 +277,8 @@ class EntrySearch:
                 initial_horizon=max(3.,planner.config.normal_detection_latency_s+
                     planner.config.command_delay_s+planner.config.reaction_time_s)
                 horizon=max(initial_horizon,self.elapsed_ms/1000.+1.)
-                advance=max(4.,max(speed,planner.config.avoid_speed_kmh)/3.6*horizon)
+                from .search_pacing import search_origin_advance
+                advance=search_origin_advance(max(speed,planner.config.avoid_speed_kmh),horizon)
                 requested_advance=advance
                 if planner.config.optimize_entry_onset:
                     target_speed=planner.config.avoid_speed_kmh/3.6;velocity=max(0.,speed)/3.6
@@ -249,7 +325,10 @@ class EntrySearch:
                             planner.config.tracking_limit_m-planner.config.observation_padding_m)
                         if lower_budget>budget:
                             budget=lower_budget
+                            conditional_advance=search_origin_advance(floor,horizon)
+                            advance=min(advance,conditional_advance)
                             self._anchor['approach_speed_cap_kmh']=floor
+                            self._anchor['conditional_speed_origin_advance_m']=conditional_advance
                     advance=min(advance,budget)
                     self._anchor.update(requested_advance_m=requested_advance,advance_m=advance,
                         available_obstacle_gap_m=distance,transition_reserve_m=transition,
@@ -297,18 +376,21 @@ class EntrySearch:
                         search_current=key;search_index=i;break
             snapshot=copy(planner);snapshot._obstacle_bounds=dict(planner._obstacle_bounds)
             if self._episode_started is None:self._episode_started=time.monotonic()
-            snapshot._worker_search_budget_sec=(max(1e-9,self.budget_s-(time.monotonic()-self._episode_started))
+            now=time.monotonic()
+            snapshot._worker_search_budget_sec=(max(1e-9,self.budget_s-(now-self._episode_started))
                 if self.budget_s else 0.)
+            self._result_delivery_deadline=(now+snapshot._worker_search_budget_sec+
+                RESULT_DELIVERY_GRACE_S if self.budget_s else None)
             snapshot._entry_context=dict(planner._entry_context)
+            snapshot._entry_native_exhausted_episode=self._episode_native_lane_exhausted
             snapshot._validated_paths={}
             snapshot._map_sweep_cache=type(planner._map_sweep_cache)()
             snapshot._fixed_sweep_cache=type(planner._fixed_sweep_cache)()
             self._future_has_approach=bool(prefix and getattr(planner,'complete_offset_search',False))
             if self._future_has_approach:
-                # Predict the whole path from the measured state, reserving
-                # an original-lane approach while computation runs. Starting
-                # the PP proof at a guessed future pose misses controller lead
-                # from the approach into the lateral bend.
+                # Prove the complete measured-state approach.  Starting at a
+                # guessed future onset changes controller preparation and can
+                # miss the only bounded, boundary-clear return combination.
                 snapshot._entry_onset_floor_xy=search_pose[:2]
                 search_pose=pose;search_curvature=curvature
                 search_current=current;search_index=route_index
@@ -357,6 +439,14 @@ class EntrySearch:
         if anchor:planner._entry_context['entry_search_anchor']=anchor
         if result['blocked']:
             if planner.config.continuous_lane_follow:
+                if planner._entry_context.get('lane_search_exhausted'):
+                    # The same bounded obstacle episode already spent one
+                    # worker proving every native lane family unavailable.
+                    # Preserve that result across the fresh-pose retry so the
+                    # remaining budget can prove the independent road-offset
+                    # path. The returned path still receives all current
+                    # map/body/PP and live-input adoption checks.
+                    self._episode_native_lane_exhausted=True
                 if result['reason'] in ('OFFSET_RETURN_UNPROVEN','ENTRY_SEARCH_BUDGET_EXHAUSTED'):
                     return planner._block(result['reason'])
                 if planner._entry_context.get('road_origin_pruning') and all(

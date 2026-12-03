@@ -4,7 +4,8 @@ from threading import Event
 from unittest.mock import patch
 from dataclasses import replace
 
-from edgenode_planning.entry_search import EntrySearch
+from concurrent.futures import Future
+from edgenode_planning.entry_search import EntrySearch,bounded_result_delivery
 from edgenode_planning.static_obstacle_planner import StaticObstaclePlanner
 from test_static_obstacle_planner import setup, plan
 
@@ -16,6 +17,25 @@ def test_shared_obstacle_executor_is_not_shutdown_by_entry_search():
     executor=Shared();search=EntrySearch(executor,shutdown_executor=False)
     search.close()
     assert executor.shutdown_calls==[]
+
+
+def test_search_runtime_history_is_scoped_to_one_obstacle_episode():
+    search=EntrySearch(DeferredSearch())
+    try:
+        search.elapsed_ms=6614.
+        search.cancel(reset_episode=False)
+        assert search.elapsed_ms==6614.
+        search.cancel()
+        assert search.elapsed_ms==0.
+    finally:search.close()
+
+
+def test_bounded_worker_result_gets_delivery_grace_but_unfinished_work_does_not_run_unbounded():
+    future=Future()
+    assert bounded_result_delivery(future,12.5,13.)
+    assert not bounded_result_delivery(future,13.,13.)
+    future.set_result(None)
+    assert bounded_result_delivery(future,20.,13.)
 
 
 def test_continuous_budget_exhaustion_latches_instead_of_restarting_same_search():
@@ -130,6 +150,21 @@ def test_pending_approach_speed_cap_survives_small_pid_overspeed():
         result=plan(p,point,[],speed=10.3,now=.2,entry_search=search)
         assert result['reason']=='ENTRY_SEARCH_PENDING'
         assert result['speed_cap_kmh']<10. and p._entry_context['search_approach_cap_kmh']==result['speed_cap_kmh']
+    finally:search.close()
+
+
+def test_complete_search_proves_the_measured_approach_before_adoption():
+    p,point,obstacle=setup()
+    p.config=replace(p.config,continuous_lane_follow=True,avoid_speed_kmh=10.)
+    p.complete_offset_search=True
+    plan(p,point,[obstacle()],speed=10.)
+    search=EntrySearch(DeferredSearch(),budget_s=12.)
+    try:
+        plan(p,point,[],speed=10.,now=.1,entry_search=search)
+        assert search._prefix and abs(search._pose[0])<1e-9
+        assert search._future_has_approach
+        assert search._anchor['path_origin_kind']=='MEASURED_POSE_WITH_RESERVED_APPROACH'
+        assert search._executor.values[2][1]==search._pose
     finally:search.close()
 
 

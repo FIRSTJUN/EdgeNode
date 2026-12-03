@@ -1,6 +1,6 @@
 import math
 import pytest
-from edgenode_static20_experiment.search_pacing import approach_cap
+from edgenode_static20_experiment.search_pacing import approach_cap,search_origin_advance
 
 
 def test_first_slow_search_does_not_spend_a_seven_second_approach_in_two_seconds():
@@ -30,3 +30,11 @@ def test_original_unbudgeted_horizon_and_invalid_input_behavior():
     assert approach_cap(10.,.4,4.,7000.,3.)[1]==8.
     for values in [(-1.,.4,4.,0.),(1.,.4,0.,0.),(math.nan,.4,4.,0.)]:
         with pytest.raises(ValueError):approach_cap(*values)
+
+
+def test_conditional_proof_speed_uses_the_same_search_origin_horizon():
+    assert search_origin_advance(20.,3.)==pytest.approx(16.6666666667)
+    assert search_origin_advance(10.,3.)==pytest.approx(8.3333333333)
+    assert search_origin_advance(1.,3.)==4.
+    for values in [(-1.,3.),(10.,-1.),(math.nan,3.)]:
+        with pytest.raises(ValueError):search_origin_advance(*values)

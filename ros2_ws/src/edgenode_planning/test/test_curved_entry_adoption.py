@@ -55,3 +55,41 @@ def test_offset_approach_keeps_the_straight_guide_after_preparation_has_finished
     # The measured turn belongs to the completed preparation. Reinjecting
     # it creates an unnecessary second bend before any lateral maneuver.
     assert max(abs(point[1]) for point in approach)<1e-5
+
+
+def test_road_offset_continues_from_integrated_normal_reference():
+    from edgenode_planning.road_corridor import VerifiedRoadCorridor
+    p,_,_=setup()
+    road=VerifiedRoadCorridor([((-20.,-8.),(150.,-8.),(150.,8.),(-20.,8.))],
+        source='synthetic surveyed straight road',link_ids=('O0','O1'),allowed_sides=('left',))
+    raw=road.offset_pair(p.network,'O0','left',['O0','O1'],3.5,0)
+    total=arc(raw.original)[-1]
+    corrected=tuple((x,.4*math.sin(math.pi*s/total),z)
+        for (x,_,z),s in zip(raw.original,arc(raw.original)))
+    pair=road.offset_pair(p.network,'O0','left',['O0','O1'],3.5,0,
+        reference=corrected)
+    assert pair is not None
+    corrected_index=PolylineIndex(corrected)
+    assert max(math.dist(point[:2],sample(corrected,
+        corrected_index.project(point[:2]),corrected_index.lengths)[0][:2])
+        for point in pair.original)<1e-7
+    assert max(abs(point[1]) for point in pair.original)>.39
+    assert pair.ids==raw.ids and len(pair.section_ends)==len(raw.section_ends)
+
+
+def test_integrated_offset_reference_clips_unrelated_mission_tail():
+    p,_,_=setup();p.complete_offset_search=True
+    route=['O0','O1']
+    path=[]
+    for key in route:
+        for point in p.network.links[key]['points']:
+            point=tuple(point)
+            if not path or point!=path[-1]:path.append(point)
+    # A later mission branch may reverse near this route. It is unrelated to
+    # the finite offset proof and makes whole-mission extraction invalid.
+    p._global_path=tuple(path)+((139.,0.,0.),(130.,0.,0.))
+    reference=p._integrated_offset_reference('O0',(0.,0.,0.),route,0,70.)
+    assert reference is not None
+    assert math.dist(reference[0][:2],p.network.links['O0']['points'][0][:2])<1e-9
+    assert math.dist(reference[-1][:2],p.network.links['O1']['points'][-1][:2])<1e-9
+    assert p._entry_context['road_offset_reference']['maximum_station_m']==70.

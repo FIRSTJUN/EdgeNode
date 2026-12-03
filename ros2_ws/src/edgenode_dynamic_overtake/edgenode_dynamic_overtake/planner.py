@@ -1828,6 +1828,52 @@ class DynamicPlanner(Static20Planner):
                 moving_traffic_not_relaxed=True,
                 missing_geometry_not_relaxed=True)
         return False
+    def _revalidate_committed_static_unknown(self,reference,groups,pose,
+            value,route_waypoints,static_kwargs,memory):
+        """Keep a static maneuver live through unrelated UNKNOWN fragments.
+
+        The complete B/E planner first repeats its current-source raw-body,
+        committed-path, boundary and controller checks.  Only an exact UNKNOWN
+        shape proved clear of that returned path may be ignored by the traffic
+        label.  An UNKNOWN which is still forward-relevant closes motion until
+        a newer source revalidates it, without terminally destroying the
+        already-safe static maneuver.  Confirmed MOVING traffic never enters
+        this helper and retains the existing terminal stop below.
+        """
+        previous_state=self.state
+        result=self._run_static_plan(reference,groups,pose,value,
+            route_waypoints,static_kwargs)
+        self.dynamic_debug=dict(result.get('dynamic_debug',{}))
+        self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
+            getattr(self.normal_guard.occupancy,'timing_ms',{}))
+        self.dynamic_debug['normal_safety_timing_ms']=dict(
+            getattr(self.normal_guard,'timing_ms',{}))
+        self.dynamic_debug['mapped_filter_timing_ms']=dict(
+            getattr(self,'_last_mapped_filter_timing_ms',{}))
+        if result.get('blocked'):
+            result['dynamic_debug']=self.dynamic_debug
+            return result
+        points=result.get('points')
+        path=(points if isinstance(points,(list,tuple)) and len(points)>=2
+            else reference)
+        forward_relevant=self._forward_uncertainty(
+            value,memory,pose,path)
+        proof=dict(previous_stage=previous_state,current_stage=self.state,
+            complete_static_plan_revalidated=True,
+            current_raw_collision_safety_preserved=True,
+            physical_boundary_checks_preserved=True,
+            forward_relevant=forward_relevant,
+            next_fresh_source_required=forward_relevant)
+        if forward_relevant:
+            proof.update(zero_speed_required=True,terminal_latch=False)
+            result=dict(result,blocked=False,active=True,
+                reason='D_COMMITTED_STATIC_UNKNOWN_REVALIDATION_HOLD',
+                speed_cap_kmh=0.)
+        else:
+            proof.update(route_clear=True,normal_speed_cap_unchanged=True)
+        self.dynamic_debug['committed_static_unknown_revalidation']=proof
+        result['dynamic_debug']=self.dynamic_debug
+        return result
     def _phase_f_adjacent_moving_traffic(self,value,reference,pose,
             fragment_partition,memory=None):
         """Prove current moving tracks are outside the original lane.
@@ -2843,6 +2889,12 @@ class DynamicPlanner(Static20Planner):
                 result['dynamic_debug']=self.dynamic_debug
                 return result
             if self.state!='DETECT':
+                unknown_only=(not current_moving and not retained_moving and
+                    (current_unknown or retained_unknown))
+                if unknown_only:
+                    return self._revalidate_committed_static_unknown(
+                        reference,groups,pose,value,route_waypoints,
+                        static_kwargs,memory)
                 envelope=getattr(self,'_committed_static_traffic_envelope',None)
                 current=[]
                 for track in tracks:

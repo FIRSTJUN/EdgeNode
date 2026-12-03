@@ -334,15 +334,27 @@ class LaneCandidatePlanner(StaticObstaclePlanner):
                 velocity=max(speed,self.config.avoid_speed_kmh)/3.6
                 duration=max(self.config.rollout_seconds,
                     (arc(path)[-1]-self._rollout_distance(speed))/velocity+self.config.rollout_seconds)
-                reason=probe._rollout(path,origin,speed,origin_curvature,self.remembered,duration_s=duration)
+                previous=getattr(probe,'_static_rollout_map_corridor',None)
+                probe._static_rollout_map_corridor=probe._make_static_rollout_map_corridor(path)
+                try:
+                    reason=probe._rollout(path,origin,speed,origin_curvature,
+                        self.remembered,duration_s=duration)
+                finally:probe._static_rollout_map_corridor=previous
                 if reason:return 'COMPLETE_PP:'+reason
                 joined['path']=path;return ''
             # Enumerate return lengths until the first WHOLE maneuver passes.
             # A good component is insufficient, and unrelated safe components
             # need not all be simulated before admitting that complete proof.
             probe._complete_return_validator=validate_complete
+            # validate_complete performs the full joined-path PP rollout from
+            # the measured entry origin.  It strictly contains the entry and
+            # return component trajectories, so those component rollouts must
+            # not be repeated before this mandatory whole-maneuver proof.
+            probe._complete_return_validator_covers_component_rollout=True
             try:reason=probe._generate_return(pose,speed,curvature_at(pair.adjacent,row['adjacent_s']),{})
-            finally:probe._complete_return_validator=None
+            finally:
+                probe._complete_return_validator=None
+                probe._complete_return_validator_covers_component_rollout=False
             if reason:
                 reject(reason)
                 for proposed in probe.candidates:
@@ -376,12 +388,33 @@ class LaneCandidatePlanner(StaticObstaclePlanner):
         elif self.state=='AVOID_ENTRY' and self._acquired(pose,self.pair.adjacent,self.selected.entry_end_s,progress):
             self.state='AVOID_HOLD';self.reason='FIXED_OBSTACLE_PASSAGE';self.confirmations=0
         if self.state=='RETURN':
-            station=PolylineIndex(self._global_path).project(pose[:2])
-            if self._acquired(pose,self._global_path,self.selected.return_end_s,station):
+            # ``return_end_s`` and ``progress`` are both stations on the
+            # committed pair's original reference.  Comparing that local
+            # station with a whole-mission projection mixed coordinate
+            # origins and could declare completion on a nearby parallel leg.
+            # Require measured lateral/heading acquisition on the exact
+            # maneuver reference before handing control back to NORMAL.
+            if self._acquired(pose,self.pair.original,
+                    self.selected.return_end_s,progress):
+                try:
+                    # The normal LocalPathPlanner keeps monotonic progress
+                    # while Ego is beside the route.  That progress can be a
+                    # few metres ahead of the actual rejoin.  Keep the already
+                    # validated maneuver suffix for this handoff cycle, then
+                    # ask PlanningNode to reacquire normal progress from the
+                    # measured pose on the next cycle.
+                    handoff=control_local_path(path,pose,
+                        getattr(self,'_control_horizon_m',self.config.prediction_distance_m))
+                except ValueError:
+                    return self._block('NORMAL_HANDOFF_PATH_UNAVAILABLE')
+                handoff_speed=self.config.avoid_speed_kmh
                 self.state='NORMAL';self.reason='';self.remembered=();self.selected=None;self.pair=None
                 self.candidates=();self._hold_path=();self._return_path=();self._hazards=();self._road_area=None
                 self._hold_started=None;self._last_progress=None;self._validated_paths.clear()
-                return self._result(normal_reference)
+                result=self._result(handoff,speed_cap=handoff_speed)
+                result.update(normal_progress_reacquire=True,
+                    normal_handoff_source='PREVALIDATED_COMPLETE_MANEUVER_SUFFIX')
+                return result
         return self._result(path)
 
     def _hold(self,pose,speed,actual_curvature,body_cache):

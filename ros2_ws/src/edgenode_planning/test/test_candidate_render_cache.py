@@ -1,4 +1,5 @@
 """Large diagnostic geometry must not delay live safety callbacks on HOLD."""
+import json
 from unittest.mock import patch
 
 from visualization_msgs.msg import Marker
@@ -32,3 +33,14 @@ def test_hold_text_updates_do_not_rebuild_or_republish_fixed_candidates(node):
         node.publish_avoidance(dict(result, candidates=()))
         assert render.call_count == 2
         assert any(m.action == Marker.DELETE for m in node.candidate_pub.publish.call_args.args[0].markers)
+
+
+def test_not_ready_debug_keeps_runtime_fingerprint(node):
+    node.publish_avoidance(dict(state='BLOCKED',points=(),blocked=True,
+        reason='PLANNING_NOT_READY',active=False))
+
+    control=json.loads(node.avoidance_control_state_pub.publish.call_args.args[0].data)
+    assert control==dict(selected_strategy=None,state='BLOCKED',blocked=True,
+        kinematic_time_hold=False)
+    debug=json.loads(node.avoidance_debug_pub.publish.call_args.args[0].data)
+    assert debug['implementation_sha256']==node.avoidance_planner._implementation_sha256

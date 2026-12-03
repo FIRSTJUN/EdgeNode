@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from edgenode_static20_experiment.entry_search import (
     ENTRY_RESULT_FIELDS,EntrySearch,bind_owner_road_area,
-    compact_entry_snapshot)
+    compact_entry_snapshot,reference_tracking_error)
 
 
 def snapshot_with_map_payload(size=200_000):
@@ -26,6 +26,23 @@ def test_integrated_shared_geometry_executor_keeps_owner_lifecycle():
     executor=Shared();search=EntrySearch(executor,shutdown_executor=False)
     search.close()
     assert executor.shutdown_calls==[]
+
+
+def test_native_exhaustion_hint_survives_only_the_same_entry_episode():
+    class Shared:
+        def shutdown(self,**kwargs):pass
+    search=EntrySearch(Shared(),shutdown_executor=False)
+    search._episode_native_lane_exhausted=True
+    search.cancel(reset_episode=False)
+    assert search._episode_native_lane_exhausted
+    search.cancel(reset_episode=True)
+    assert not search._episode_native_lane_exhausted
+
+
+def test_reference_tracking_error_uses_the_live_validated_guide():
+    reference=((0.,0.,0.),(5.,0.,0.),(10.,0.,0.))
+    assert reference_tracking_error(reference,(2.,.14,0.))==.14
+    assert reference_tracking_error(reference,(2.,.41,0.))==.41
 
 
 def test_worker_result_drops_full_map_and_rebinds_exact_owner_corridor():

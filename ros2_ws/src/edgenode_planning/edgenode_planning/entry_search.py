@@ -13,6 +13,15 @@ from .lattice_path import center_suffix,transition
 from .search_budget import SearchBudgetExceeded
 
 
+RESULT_DELIVERY_GRACE_S=1.
+
+
+def bounded_result_delivery(future,now,deadline):
+    """Let bounded worker output cross the process boundary without new work."""
+    return bool(future is not None and (future.done() or
+        deadline is not None and now<deadline))
+
+
 def matched_approach_prefix(guide,pose,curvature,station,advance):
     """Fixed C2 bridge from the measured pose to the future search origin.
 
@@ -40,6 +49,7 @@ class EntrySearch:
         self._episode_context=None
         self._episode_started=None
         self._future_has_approach=False
+        self._result_delivery_deadline=None
 
     @property
     def active(self):
@@ -52,7 +62,10 @@ class EntrySearch:
         self._pending_prefix=()
         self._anchor={}
         self._future_has_approach=False
-        if reset_episode:self._episode_context=self._episode_started=None
+        self._result_delivery_deadline=None
+        if reset_episode:
+            self._episode_context=self._episode_started=None
+            self.elapsed_ms=0.
 
     def close(self, *, wait=False):
         self.cancel()
@@ -90,7 +103,10 @@ class EntrySearch:
         if context!=self._context:self.cancel(reset_episode=False)
         if context!=self._episode_context:
             self._episode_context=context;self._episode_started=None
-        if self.budget_s and self._episode_started is not None and time.monotonic()-self._episode_started>=self.budget_s:
+        now=time.monotonic()
+        if (self.budget_s and self._episode_started is not None and
+                now-self._episode_started>=self.budget_s and not
+                bounded_result_delivery(self._future,now,self._result_delivery_deadline)):
             planner._entry_context['search_budget']=dict(limit_s=self.budget_s,
                 classification='COMPUTATION_LIMIT_NOT_PHYSICAL_IMPOSSIBILITY',
                 scope='TOTAL_ENTRY_EPISODE_INCLUDING_REJECTED_ATTEMPTS')
@@ -207,18 +223,20 @@ class EntrySearch:
                         search_current=key;search_index=i;break
             snapshot=copy(planner);snapshot._obstacle_bounds=dict(planner._obstacle_bounds)
             if self._episode_started is None:self._episode_started=time.monotonic()
-            snapshot._worker_search_budget_sec=(max(1e-9,self.budget_s-(time.monotonic()-self._episode_started))
+            now=time.monotonic()
+            snapshot._worker_search_budget_sec=(max(1e-9,self.budget_s-(now-self._episode_started))
                 if self.budget_s else 0.)
+            self._result_delivery_deadline=(now+snapshot._worker_search_budget_sec+
+                RESULT_DELIVERY_GRACE_S if self.budget_s else None)
             snapshot._entry_context=dict(planner._entry_context)
             snapshot._validated_paths={}
             snapshot._map_sweep_cache=type(planner._map_sweep_cache)()
             snapshot._fixed_sweep_cache=type(planner._fixed_sweep_cache)()
             self._future_has_approach=bool(prefix and getattr(planner,'complete_offset_search',False))
             if self._future_has_approach:
-                # Predict the whole path from the measured state, reserving
-                # an original-lane approach while computation runs. Starting
-                # the PP proof at a guessed future pose misses controller lead
-                # from the approach into the lateral bend.
+                # Prove the complete measured-state approach.  Starting at a
+                # guessed future onset changes controller preparation and can
+                # miss the only bounded, boundary-clear return combination.
                 snapshot._entry_onset_floor_xy=search_pose[:2]
                 search_pose=pose;search_curvature=curvature
                 search_current=current;search_index=route_index

@@ -173,6 +173,47 @@ def test_tracking_reset_null_epoch_holds_the_current_path_without_latching_or_ch
     assert result['points'] is fixed and result['speed_cap']==0. and planner.state=='AVOID_HOLD'
     assert planner.dynamic_debug['source_age_s'] is None
 
+def test_committed_static_unknown_clear_of_revalidated_path_does_not_abort():
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.state='RETURN';planner.dynamic_debug={}
+    planner.normal_guard=SimpleNamespace(occupancy=SimpleNamespace(timing_ms={}),
+        timing_ms={})
+    planner._last_mapped_filter_timing_ms={}
+    path=[(0.,1.,0.),(20.,1.,0.)]
+    planner._run_static_plan=lambda *args,**kwargs:dict(
+        points=path,blocked=False,active=True,reason='',speed_cap_kmh=20.,
+        dynamic_debug={})
+    planner._forward_uncertainty=lambda value,memory,pose,reference:False
+    result=planner._revalidate_committed_static_unknown(
+        [(0.,0.,0.),(20.,0.,0.)],[],(0.,1.,0.),{},(),{},
+        SimpleNamespace())
+    assert result['points'] is path and result['speed_cap_kmh']==20.
+    assert result['reason']=='' and not result['blocked']
+    proof=result['dynamic_debug']['committed_static_unknown_revalidation']
+    assert proof['route_clear'] and proof['complete_static_plan_revalidated']
+
+def test_committed_static_forward_unknown_holds_without_terminal_latch():
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.state='AVOID_HOLD';planner.dynamic_debug={}
+    planner.normal_guard=SimpleNamespace(occupancy=SimpleNamespace(timing_ms={}),
+        timing_ms={})
+    planner._last_mapped_filter_timing_ms={}
+    path=[(0.,1.,0.),(20.,1.,0.)]
+    planner._run_static_plan=lambda *args,**kwargs:dict(
+        points=path,blocked=False,active=True,reason='',speed_cap_kmh=20.,
+        dynamic_debug={})
+    planner._forward_uncertainty=lambda value,memory,pose,reference:True
+    result=planner._revalidate_committed_static_unknown(
+        [(0.,0.,0.),(20.,0.,0.)],[],(0.,1.,0.),{},(),{},
+        SimpleNamespace())
+    assert result['points'] is path and result['speed_cap_kmh']==0.
+    assert not result['blocked']
+    assert result['reason']=='D_COMMITTED_STATIC_UNKNOWN_REVALIDATION_HOLD'
+    proof=result['dynamic_debug']['committed_static_unknown_revalidation']
+    assert proof['zero_speed_required'] and not proof['terminal_latch']
+
 def test_source_owned_vehicle_motion_does_not_leave_static_ghosts_and_unowned_static_history_survives():
     from edgenode_dynamic_overtake.scene_memory import SceneMemory
     from edgenode_planning.lane_geometry import PolylineIndex

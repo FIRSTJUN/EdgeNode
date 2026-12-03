@@ -5,10 +5,15 @@ from edgenode_dynamic_overtake.source_retry import run_with_source_retry
 
 
 def test_obstacle_worker_affinity_is_disjoint_and_keeps_owner_capacity():
-    from edgenode_dynamic_overtake.node import partition_obstacle_worker_affinity
+    from edgenode_dynamic_overtake.node import (
+        partition_obstacle_worker_affinity,split_obstacle_worker_affinity)
     owner,workers=partition_obstacle_worker_affinity((7,4,6,5))
-    assert owner==(4,5,6) and workers==(7,)
+    assert owner==(4,5) and workers==(6,7)
     assert set(owner).isdisjoint(workers)
+    maneuver,proposal=split_obstacle_worker_affinity(workers)
+    assert maneuver==(6,) and proposal==(7,)
+    assert set(maneuver).isdisjoint(proposal)
+    assert partition_obstacle_worker_affinity((4,5,6))==((4,5),(6,))
     with pytest.raises(ValueError):partition_obstacle_worker_affinity((4,))
 
 

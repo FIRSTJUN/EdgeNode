@@ -1,5 +1,6 @@
 import pathlib,runpy
 from dataclasses import replace
+from types import SimpleNamespace
 from shapely.geometry import Polygon
 from edgenode_static20_experiment.static20_planner import Static20Planner
 from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
@@ -20,6 +21,26 @@ def test_clear_normal_path_keeps_phase_a_guard_and_never_invokes_lateral_plannin
         assert not result['blocked'] and not result['active'] and result['points']==PATH
         assert result['phase_a_normal_guard_implementation_sha256'] and result['phase_b_implementation_sha256']
         assert result['phase_a_normal_visibility_authority']
+    finally:p.close()
+
+
+def test_complete_return_handoff_keeps_validated_suffix_and_requests_normal_reacquire(monkeypatch):
+    p=planner();path=tuple((float(x),0.,0.) for x in range(61))
+    p.state='RETURN';p._control_horizon_m=30.
+    p.selected=SimpleNamespace(entry_path=path,return_start_s=20.,return_end_s=40.,complete_offset=True)
+    original=tuple((float(x),0.,0.) for x in range(51))
+    p.pair=SimpleNamespace(original=original)
+    monkeypatch.setattr(p,'_validate_active',lambda *args:'')
+    acquired=[]
+    monkeypatch.setattr(p,'_acquired',lambda *args:acquired.append(args) or True)
+    try:
+        result=p._follow_complete_maneuver(path[-5:],(40.,0.,0.),10.,0.,40.,None)
+        assert acquired==[((40.,0.,0.),original,40.,40.)]
+        assert result['state']=='NORMAL' and result['normal_progress_reacquire']
+        assert result['normal_handoff_source']=='PREVALIDATED_COMPLETE_MANEUVER_SUFFIX'
+        assert result['speed_cap_kmh']==p.requested_avoidance_kmh
+        assert result['points'][0][:2]==[40.,0.]
+        assert result['points']!=path[-5:]
     finally:p.close()
 
 

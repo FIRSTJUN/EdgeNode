@@ -28,6 +28,7 @@ from edgenode_localization.map_heading import grid_convergence
 from s4_async_jsonl import JsonlWriter
 from s4_d_actuator_ack import (ActuatorAcknowledgement,
     neutral_stopped_with_brake, neutral_stop_command_acknowledged)
+from s4_d_actual_stop import stop_with_actual_ack
 
 ACTUATOR_COMMAND_DEPTH = 64
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
@@ -244,6 +245,8 @@ class Recorder(Monitor):
   raise RuntimeError('planned stop crawl threshold not reached')
  def record(self,start):
   snapshot=self.snapshot();values=snapshot['values'];debug=dict(values.get('/planning/avoidance_debug',{}))
+  production_candidate_count=debug.get('candidate_count')
+  production_rejection_counts=debug.get('candidate_rejection_counts')
   candidates=debug.pop('candidates',[])
   key=(debug.get('generated_transition_count'),debug.get('candidate_lane_batches'),
        debug.get('entry_commits'),debug.get('return_commits'),len(candidates),
@@ -255,8 +258,10 @@ class Recorder(Monitor):
    self._candidate_key=key;self._candidate_ref='c'+str(self._candidate_serial);self._candidate_serial+=1
    self._candidate_counts=dict(Counter(c.get('rejection','') for c in candidates))
    writer.emit('candidate_sets',dict(id=self._candidate_ref,t=time.monotonic()-start,candidates=candidates))
-  debug.update(candidate_set_id=self._candidate_ref,candidate_count=len(candidates),
-               candidate_rejection_counts=self._candidate_counts)
+  debug.update(candidate_set_id=self._candidate_ref,
+      candidate_count=(len(candidates) if candidates else production_candidate_count or 0),
+      candidate_rejection_counts=(self._candidate_counts if candidates else
+          production_rejection_counts or {}))
   values['/planning/avoidance_debug']=debug
   return dict(t=time.monotonic()-start,solids=self.solids,
    local_path_points=self.paths.get('control_local_path',[]),**snapshot)
@@ -362,6 +367,8 @@ try:
  ego=call('actor.Actor','GetActorState',dict(id={'value':'Ego'},object_type='OBJECT_TYPE_VEHICLE'))
  initial_ids={x['actor_info']['id']['value'] for x in inventory.get('states',[])}
  summary['expected_implementation_sha256']=implementation_sha256()
+ n.wait(lambda:isinstance(n.values.get('/planning/avoidance_debug'),dict)
+        and n.values['/planning/avoidance_debug'].get('implementation_sha256'))
  summary['runtime_implementation_sha256']=n.values.get('/planning/avoidance_debug',{}).get('implementation_sha256')
  if summary['runtime_implementation_sha256']!=summary['expected_implementation_sha256']:
   raise RuntimeError('runtime Planning source fingerprint differs from the built trial code; reload the single stopped Planning node')
@@ -384,6 +391,11 @@ try:
   # This is experiment placement only. The planner receives no actor location.
   (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actors=[]),indent=2))
   summary['preparation_relocation']=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=transform))
+  if a.verify_actual_actuator:
+   summary['preparation_stop_ack']=stop_with_actual_ack(
+       n,ego['actor_info'],call)
+   if not summary['preparation_stop_ack']['success']:
+    raise RuntimeError('preparation relocation actual stop ACK failed')
   n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and 'pose' in n.values and math.dist(n.values['pose'][:2],xyz[:2])<.4,15.)
   n.reset()
   prepared_route=trial_route(planner,saved)
@@ -395,6 +407,46 @@ try:
   n.set_parameters_remote(dict(route_start_link_id=a.link,route_node_ids=prepared_route['remaining_waypoints'],cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
   n.spin(.8);n.reset()
   n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.paths.get('global_path') and n.values.get('/planning/s4_sensor_state',{}).get('ready'),30.)
+  # The integrated stack can use a surveyed normal reference shifted from the
+  # raw MGeo centerline for physical-boundary clearance. A short trial that
+  # starts on raw MGeo otherwise spends its only legal avoidance onset merely
+  # acquiring that reference, unlike a vehicle arriving through normal drive.
+  # Align to the currently published production path before spawning actors;
+  # this is placement only and supplies no obstacle truth to Planning.
+  normal_path=tuple(map(tuple,n.paths.get('control_local_path',())))
+  normal_index=PolylineIndex(normal_path)
+  normal_s=max(0.,min(normal_index.lengths[-1],normal_index.project(xyz[:2])))
+  normal_xyz,normal_tangent=sample(normal_path,normal_s)
+  normal_shift=math.dist(xyz[:2],normal_xyz[:2])
+  summary['mgeo_target']=transform
+  summary['normal_reference_alignment']=dict(shift_m=normal_shift,
+      source='LIVE_INTEGRATED_PLANNING_LOCAL_PATH',station_m=normal_s)
+  if normal_shift>.02:
+   aligned=dict(location=dict(x=normal_xyz[0],y=normal_xyz[1],z=normal_xyz[2]+.35),
+       rotation=dict(z=math.degrees(math.atan2(normal_tangent[1],normal_tangent[0]))))
+   for actor in inventory.get('states',[]):
+    if actor['actor_info']['id']['value']=='Ego':continue
+    location=actor['transform']['location']
+    assert math.hypot(aligned['location']['x']-location['x'],aligned['location']['y']-location['y'])>10.,'aligned trial start overlaps an original actor'
+   n.paths.pop('control_local_path',None)
+   summary['normal_reference_relocation']=call('actor.Actor','SetTransform',
+       dict(actor_info=ego['actor_info'],transform=aligned))
+   if a.verify_actual_actuator:
+    summary['normal_reference_stop_ack']=stop_with_actual_ack(n,ego['actor_info'],call)
+    if not summary['normal_reference_stop_ack']['success']:
+     raise RuntimeError('normal-reference relocation actual stop ACK failed')
+   xyz=normal_xyz;transform=aligned;summary['target']=transform
+   n.wait(lambda:n.fresh() and n.stopped() and
+       n.values.get('/planning/current_link')==a.link and 'pose' in n.values and
+       math.dist(n.values['pose'][:2],xyz[:2])<.2,15.)
+   n.reset()
+   n.wait(lambda:n.fresh() and n.stopped() and
+       n.values.get('/planning/current_link')==a.link and
+       n.values.get('/planning/fsm_state')=='READY' and
+       n.values.get('/planning/map_match_status')=='MATCHED' and
+       n.values.get('/planning/local_path',{}).get('points',0)>2 and
+       n.paths.get('control_local_path') and
+       n.values.get('/planning/s4_sensor_state',{}).get('ready'),30.)
   if summary['s4_parameters'].get('static_avoidance_method')=='lane_candidates':
    n.wait(lambda:n.values.get('/planning/avoidance_debug',{}).get('lane_candidate_bank_ready'),15.)
   summary['candidate_preparation_before_spawn']=n.snapshot()
@@ -443,6 +495,11 @@ try:
  (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actor=new_actor,new_actors=spawned_actors),indent=2))
  if not a.prepare_before_spawn:
   summary['relocation']=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=transform))
+  if a.verify_actual_actuator:
+   summary['relocation_stop_ack']=stop_with_actual_ack(
+       n,ego['actor_info'],call)
+   if not summary['relocation_stop_ack']['success']:
+    raise RuntimeError('trial relocation actual stop ACK failed')
  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and 'pose' in n.values and math.dist(n.values['pose'][:2],xyz[:2])<.4,15.)
  n.reset()
  route=trial_route(planner,saved)
@@ -670,7 +727,12 @@ finally:
    summary['planned_follow_stop']=getattr(n,'planned_follow_stop',None)
    summary['success']=False;summary['error']='planned follow stop: '+str(error)
  summary['supervisor_stop_requested_ros_ns']=n.get_clock().now().nanoseconds
- try:summary['stop_confirmed']=n.stop()
+ try:
+  if a.verify_actual_actuator and ego is not None:
+   summary['actual_ack_supervised_stop']=stop_with_actual_ack(
+       n,ego['actor_info'],call)
+   summary['stop_confirmed']=summary['actual_ack_supervised_stop']['success']
+  else:summary['stop_confirmed']=n.stop()
  except Exception as error:summary['stop_error']=str(error)
  if a.verify_actual_actuator:
   try:
@@ -711,10 +773,17 @@ finally:
    target['rotation']['z']+=math.degrees(grid_convergence(Proj(32652),lon,lat))
    restoration=[]
    for attempt in range(3):
-    reply=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=target));n.spin(.8)
+    reply=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=target))
+    stop_ack=None
+    if a.verify_actual_actuator:
+     stop_ack=stop_with_actual_ack(n,ego['actor_info'],call)
+     if not stop_ack['success']:
+      raise RuntimeError('Ego pose restoration actual stop ACK failed')
+    n.spin(.8)
     actual=call('actor.Actor','GetActorState',ego['actor_info'])
     error=math.degrees(math.atan2(math.sin(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z'])),math.cos(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z']))))
-    restoration.append(dict(reply=reply,yaw_error_deg=error,actual=actual))
+    restoration.append(dict(reply=reply,stop_ack=stop_ack,
+        yaw_error_deg=error,actual=actual))
     actual_location=actual['transform']['location']
     position_error=math.hypot(actual_location['x']-desired['location']['x'],actual_location['y']-desired['location']['y'])
     if abs(error)<.02 and position_error<.05:break
@@ -722,7 +791,11 @@ finally:
    if abs(error)>=.02 or position_error>=.05:raise RuntimeError('Ego pose restoration not confirmed')
    summary['restore_ego']=restoration
   n.spin(3.)
-  summary['final_stop_confirmed']=n.stop()
+  if a.verify_actual_actuator:
+   summary['actual_ack_final_stop']=stop_with_actual_ack(
+       n,ego['actor_info'],call)
+   summary['final_stop_confirmed']=summary['actual_ack_final_stop']['success']
+  else:summary['final_stop_confirmed']=n.stop()
   if a.verify_actual_actuator:
    summary['final_actual_actuator']=call(
        'actor.Actor','GetActorState',ego['actor_info'])

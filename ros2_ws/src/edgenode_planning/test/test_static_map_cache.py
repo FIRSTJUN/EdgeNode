@@ -101,6 +101,44 @@ def test_speed_and_observation_scope_still_apply_to_cached_geometry():
     assert p._path_safety(curved, (), 100.) == 'LATERAL_ACCELERATION'
 
 
+def test_motion_limit_change_reuses_map_but_rechecks_lateral_acceleration():
+    lanes, point, _ = world()
+    lanes.boundaries = Mock()
+    lanes.boundaries.swept_reason.return_value = ''
+    p = StaticObstaclePlanner(lanes)
+    p._road_area = corridor()
+    curved = tuple((x, .002*x*x, 0.) for x in [i*.5 for i in range(81)])
+    assert p._path_safety(curved, (), 3.) == ''
+    calls = lanes.boundaries.swept_reason.call_count
+    p.config = replace(p.config, max_lateral_acceleration_mps2=.001)
+    assert p._path_safety(curved, (), 3.) == 'LATERAL_ACCELERATION'
+    assert lanes.boundaries.swept_reason.call_count == calls
+
+
+def test_explicit_complete_path_certificate_skips_only_immutable_map_work():
+    lanes, point, _ = world()
+    lanes.boundaries = Mock()
+    lanes.boundaries.swept_reason.return_value = ''
+    p = StaticObstaclePlanner(lanes)
+    p.complete_offset_search = True
+    p._road_area = corridor()
+    path = tuple(point(i*.25, 0.) for i in range(81))
+    assert p._path_safety(path, (), 3.) == ''
+    certificate = p._make_static_rollout_map_corridor(path)
+    assert certificate is not None
+    p._static_rollout_map_corridor = certificate
+    p._check_phase = 'PP_ROLLOUT'
+    first, second = tuple(path[5]), tuple(path[6])
+    with patch.object(p, '_map_sweep_reason', wraps=p._map_sweep_reason) as maps:
+        assert p._body_safety(first, second, ()) == ''
+        assert maps.call_count == 0
+        assert p._body_safety(first, second, (rect(1., 2., -.5, .5),)) == 'BODY_COLLISION'
+        assert maps.call_count == 0
+        p._planning_tracking_reserve = .1
+        assert p._body_safety(first, second, ()) == ''
+        assert maps.call_count == 1
+
+
 def test_cross_sections_keep_holes_merge_shared_cells_and_respect_rotation():
     road = corridor([rect(-5, 5, -5, -2), rect(-5, 5, 0, 2), rect(-5, 5, 2, 5)])
     assert road.cross_section((0., 0.), (0., 1.)) == ((-5., -2.), (0., 5.))

@@ -363,6 +363,8 @@ class PlanningNode(Node):
             self.traffic_tracks_pub=self.create_publisher(String,'/planning/traffic_tracks',1)
         self.avoidance_state_pub = self.create_publisher(String, '/planning/avoidance_state', 10)
         self.avoidance_stage_pub = self.create_publisher(String, '/planning/avoidance_stage', 10)
+        self.avoidance_control_state_pub = self.create_publisher(
+            String, '/planning/avoidance_control_state', 10)
         self.avoidance_debug_pub = self.create_publisher(String, '/planning/avoidance_debug', 10)
         self.candidate_pub = self.create_publisher(MarkerArray, '/planning/lattice_candidate_markers', 10)
         for name in ('runtime_cruise_speed','runtime_sharp_curve_speed'):
@@ -960,8 +962,60 @@ class PlanningNode(Node):
             self._last_avoidance_state_key=state_key
         self.avoidance_state_pub.publish(String(data=result['state']))
         self.avoidance_stage_pub.publish(String(data=stage))
-        debug=diagnostic(result);debug.setdefault('stage',stage)
-        self.avoidance_debug_pub.publish(String(data=json.dumps(debug,allow_nan=False)))
+        # Control consumes only this bounded interface.  The full diagnostic
+        # can contain candidate paths and scene geometry; deserializing it in
+        # Control's single-threaded executor would delay the 30 Hz command
+        # timer and violate the unchanged 0.6 s actuator freshness contract.
+        control_state=dict(
+            selected_strategy=result.get('selected_strategy'),
+            state=result['state'],
+            blocked=bool(result.get('blocked',False)),
+            kinematic_time_hold=result.get('kinematic_time_hold') is True)
+        self.avoidance_control_state_pub.publish(String(
+            data=json.dumps(control_state,allow_nan=False,separators=(',',':'))))
+        full_diagnostics=self.lane_candidate_visualization_allowed()
+        if full_diagnostics:
+            debug=diagnostic(result);debug.setdefault('stage',stage)
+        else:
+            # Armed driving publishes a bounded operational summary. Candidate
+            # paths, SceneMemory snapshots and nested collision geometry are
+            # optional diagnostics; walking/serializing them in the serialized
+            # planning group can prevent the sensor watchdog from renewing its
+            # unchanged 0.6 s safety state.
+            keys=('state','reason','blocked','active','speed_cap_kmh',
+                'selected_strategy','selected_mode','selected_side','selected_lane',
+                'boundary_contact_reason','boundary_check_mode',
+                'detected_object_count','path_obstacle_count','remembered_object_count',
+                'entry_commits','return_commits','natural_rejoins',
+                'validation_elapsed_ms','work_timing_ms','generated_transition_count',
+                'candidate_lane_batches')
+            debug={key:result[key] for key in keys if key in result}
+            debug['stage']=stage
+            candidates=result.get('candidates',())
+            from collections import Counter
+            debug['candidate_count']=len(candidates)
+            debug['candidate_rejection_counts']=dict(Counter(
+                candidate.rejection for candidate in candidates))
+            dynamic=result.get('dynamic_debug')
+            if isinstance(dynamic,dict):
+                debug['dynamic_debug']={key:dynamic[key] for key in ('decision','reason')
+                    if key in dynamic}
+            debug=json_safe(debug)
+        fingerprint=getattr(self.avoidance_planner,'_implementation_sha256',None)
+        if fingerprint:
+            debug.setdefault('implementation_sha256',fingerprint)
+        self.avoidance_debug_pub.publish(String(data=json.dumps(
+            debug,allow_nan=False,separators=(',',':'))))
+        if not full_diagnostics:
+            self.candidate_pub.publish(MarkerArray(markers=[
+                candidate_state_marker(result,stamp)]))
+            if not getattr(self,'_armed_diagnostics_suppressed',False):
+                empty=Path();empty.header.frame_id='map';empty.header.stamp=stamp
+                for publisher in self._avoidance_path_publishers.values():
+                    publisher.publish(empty)
+            self._armed_diagnostics_suppressed=True
+            return
+        self._armed_diagnostics_suppressed=False
         view=getattr(self.avoidance_planner,'lane_candidates_view',None)
         now=time.monotonic()
         if (view is not None and self.lane_candidates_pub is not None and self.latest_pose is not None and
@@ -1326,22 +1380,43 @@ class PlanningNode(Node):
                     if prepared is None or prepared[0] is not self._route_result:
                         self._prepared_route=(self._route_result,
                             self.local_path_planner.prepare(self._route_result['points']))
+                    normal_reacquire=bool(getattr(self,'_normal_progress_reacquire_pending',False))
+                    previous_index=(getattr(self,
+                        '_normal_progress_reacquire_index',self._progress_index)
+                        if normal_reacquire else self._progress_index)
+                    previous_arc=(getattr(self,
+                        '_normal_progress_reacquire_arc_m',self._progress_arc_m)
+                        if normal_reacquire else self._progress_arc_m)
                     local_result = self.local_path_planner.extract(
                         self._prepared_route[1], x, y,
                         horizon_m=self.get_parameter('local_path_length_m').value,
-                        previous_index=self._progress_index,
+                        previous_index=previous_index,
                         search_back=self.get_parameter('local_path_search_back').value,
                         search_forward=self.get_parameter('local_path_search_forward').value,
                         resample_spacing_m=self.get_parameter('local_path_resample_spacing_m').value,
-                        previous_arc_m=self._progress_arc_m,
+                        previous_arc_m=previous_arc,
                     )
+                    maximum_start_distance=getattr(
+                        self,'_max_local_path_start_distance',math.inf)
+                    if normal_reacquire:
+                        # A verified avoidance return may roll normal progress
+                        # back only inside the existing bounded search window.
+                        # It must never attach to a nearby parallel occurrence
+                        # of the full mission route.  Reuse the unchanged
+                        # lateral acquisition contract for this handoff only.
+                        maximum_start_distance=min(maximum_start_distance,
+                            self.avoidance_planner.config.acquisition_lateral_m)
                     if (local_result is not None and self.avoidance_planner.state in ('NORMAL','DETECT')
-                            and local_result['nearest_distance_m']>getattr(self,'_max_local_path_start_distance',math.inf)):
+                            and local_result['nearest_distance_m']>maximum_start_distance):
                         self.get_logger().warning('Local path is too far from Ego; relocation/replanning required',throttle_duration_sec=5.)
                         local_result=None;state_value='LOCAL_PATH_OUT_OF_RANGE'
                     if local_result is not None:
                         self._progress_index = local_result['nearest_index']
                         self._progress_arc_m = local_result['progress_arc_m']
+                        if normal_reacquire:
+                            self._normal_progress_reacquire_pending=False
+                            self._normal_progress_reacquire_index=None
+                            self._normal_progress_reacquire_arc_m=None
                         if getattr(self,'_goal_approach',None) is not None:
                             try:
                                 self._goal_state = self._goal_approach.update(
@@ -1440,6 +1515,22 @@ class PlanningNode(Node):
                                     not isinstance(avoidance_result.get('blocked'),bool) or
                                     'points' not in avoidance_result or 'state' not in avoidance_result):
                                 raise ValueError('missing avoidance result')
+                            if avoidance_result.get('normal_progress_reacquire') is True:
+                                # Preserve the current route occurrence and
+                                # permit only the configured bounded rollback.
+                                # Clearing both hints searched the whole 2.44 km
+                                # route and could select a parallel lane after
+                                # an otherwise valid static return.
+                                prepared=self._prepared_route[1]
+                                search_back=self.get_parameter(
+                                    'local_path_search_back').value
+                                current_index=max(0,min(int(self._progress_index),
+                                    len(prepared.cumulative)-1))
+                                anchor=max(0,current_index-search_back)
+                                self._normal_progress_reacquire_index=anchor
+                                self._normal_progress_reacquire_arc_m=\
+                                    float(prepared.cumulative[anchor])
+                                self._normal_progress_reacquire_pending=True
                             if not avoidance_result['blocked'] and avoidance_result.get('active'):
                                 points=avoidance_result['points']
                                 if (len(points)<2 or any(len(p)!=3 or not all(_finite_number(v) for v in p)

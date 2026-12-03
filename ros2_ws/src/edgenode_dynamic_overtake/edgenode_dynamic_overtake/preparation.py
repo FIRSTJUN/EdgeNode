@@ -11,6 +11,13 @@ from copy import copy
 
 _PROTOTYPE=None
 
+def initialize_maneuver_worker(cpu_affinity=()):
+    """Pin ENTRY/RETURN work without sharing the dynamic proposal queue."""
+    if cpu_affinity:
+        os.sched_setaffinity(0,set(cpu_affinity))
+    from .completed_provenance_cache import install_completed_planning_provenance_cache
+    install_completed_planning_provenance_cache()
+
 def initialize(prototype, cpu_affinity=(), static_history_support_wkb=None):
     global _PROTOTYPE
     if cpu_affinity:

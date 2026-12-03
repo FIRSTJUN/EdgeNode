@@ -7,7 +7,8 @@ import math
 import numpy as np
 from edgenode_dynamic_tracking.tracker import TrafficTracker
 from edgenode_dynamic_tracking.kinematics import Observation,observations_from_frame
-from edgenode_dynamic_tracking.stationary_hypothesis import StationaryHypothesis
+from edgenode_dynamic_tracking.stationary_hypothesis import (
+    StationaryHypothesis,StationaryCandidate)
 from .vehicle_observation import vehicle_observation
 from .exact_native_projection import nearest_native
 from .surface_owner import bounded_surface_owner
@@ -26,8 +27,13 @@ class ViewConsistentTracker(TrafficTracker):
     @classmethod
     def from_existing(cls,tracker):
         result=cls.__new__(cls);result.__dict__.update(tracker.__dict__)
+        result.stationary_candidates={}
         return result
+    def reset(self):
+        super().reset();self.stationary_candidates={}
     def update(self,envelope,ego=None):
+        if not hasattr(self,'stationary_candidates'):
+            self.stationary_candidates={}
         component_sidecars=None
         if getattr(self,'source_support_association',False):
             from .component_provenance import observations_from_frame_with_provenance
@@ -188,6 +194,30 @@ class ViewConsistentTracker(TrafficTracker):
                 and getattr(self.filter,'source_support_association',False)):
             tracks=self.filter.update(envelope['status']['source_stamp_ns'],observations,source_owners=owner_ids)
         else:tracks=self.filter.update(envelope['status']['source_stamp_ns'],observations)
+        if ego is not None:
+            stamp=envelope['status']['source_stamp_ns']
+            for track in tracks:
+                identity=track.identifier
+                if identity in self.stationary or track.motion=='MOVING':
+                    self.stationary_candidates.pop(identity,None);continue
+                if track.observed_ns!=stamp:
+                    self.stationary_candidates.pop(identity,None);continue
+                candidate=self.stationary_candidates.get(identity)
+                if candidate is None:
+                    if (track.motion=='UNKNOWN' and track.frames>=5 and
+                            track.observation.model_length_m is not None):
+                        matched,yaw,source=self.lane(track)
+                        if yaw is not None:
+                            candidate=StationaryCandidate(track,ego,yaw)
+                            if candidate.admissible:
+                                self.stationary_candidates[identity]=candidate
+                    continue
+                if not candidate.support(stamp,track.observation,ego,
+                        track.observation):
+                    self.stationary_candidates.pop(identity,None)
+                elif candidate.ready(stamp):
+                    self.stationary[identity]=candidate.hypothesis
+                    self.stationary_candidates.pop(identity,None)
         # A reused static anchor is a correlated position hypothesis. New
         # partial surfaces must not collapse its position covariance below
         # the underlying observation variance by repetition alone.
@@ -197,5 +227,7 @@ class ViewConsistentTracker(TrafficTracker):
                 if minimum<self.filter.measurement_var:
                     track.covariance[:2,:2]+=np.eye(2)*(self.filter.measurement_var-minimum)
         self.stationary={k:v for k,v in self.stationary.items() if k in self.filter.tracks}
+        self.stationary_candidates={k:v for k,v in
+            self.stationary_candidates.items() if k in self.filter.tracks}
         self.lanes={k:v for k,v in self.lanes.items() if k in self.filter.tracks}
         return tracks

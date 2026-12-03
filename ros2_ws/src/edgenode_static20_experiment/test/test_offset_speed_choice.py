@@ -8,6 +8,32 @@ def planner():
  p=helpers['planner']();p.config=replace(p.config,avoid_speed_kmh=20.);p.requested_avoidance_kmh=20.
  return p
 
+
+def test_native_return_budget_is_shared_and_preserves_the_independent_offset_proof(monkeypatch):
+ from edgenode_static20_experiment import static20_planner as module
+ monkeypatch.setattr(module.time,'perf_counter',lambda:100.)
+ p=planner();p.complete_offset_search=True;p.network.road_corridor=object()
+ p._search_deadline_sec=112.;p._worker_search_budget_sec=12.
+ try:
+  deadline,row=p._native_return_slice_deadline(2)
+  assert round(deadline,6)==102.4 and round(row['fallback_reserve_s'],6)==7.2
+  assert row['remaining_options']==2 and row['global_remaining_s']==12.
+  p.network.road_corridor=None
+  assert p._native_return_slice_deadline(2)==(112.,None)
+ finally:p.close()
+
+def test_same_episode_native_exhaustion_goes_directly_to_fresh_offset_proof(monkeypatch):
+ calls=[];p=planner();p._entry_native_exhausted_episode=True
+ def offset(*args,**kwargs):
+  calls.append(kwargs);return p._block('NO_SAFE_ENTRY')
+ monkeypatch.setattr(p,'_offset_speed_search',offset)
+ try:
+  result=p._search_entry(PATH,(0.,0.,0.),10.,0.,'unused',(),0,20.)
+  assert result['blocked'] and len(calls)==1
+  assert calls[0]['lane_search_exhausted']
+  assert p._entry_context['native_lane_episode_reuse']['classification']=='SAME_BOUNDED_OBSTACLE_EPISODE'
+ finally:p.close()
+
 def test_proven_twenty_is_selected_without_slower_probes(monkeypatch):
  calls=[]
  def solve(self,*args,**kwargs):calls.append(self.config.avoid_speed_kmh);self.state='AVOID_ENTRY';return self._result(PATH)
@@ -47,6 +73,23 @@ def test_map_rejection_remains_a_hard_rejection_at_all_speeds(monkeypatch):
  def solve(self,*args,**kwargs):calls.append(self.config.avoid_speed_kmh);return self._block('ROAD_AREA_UNPROVEN')
  monkeypatch.setattr(StaticObstaclePlanner,'_search_entry',solve);p=planner()
  try:assert p._offset_speed_search(PATH,(0.,0.,0.),20.)['blocked'] and calls==[20.]
+ finally:p.close()
+
+def test_failed_probe_preserves_candidate_rejections_for_owner_decision(monkeypatch):
+ from types import SimpleNamespace
+ def solve(self,*args,**kwargs):
+  self.candidates=(SimpleNamespace(rejection='CURVATURE'),)
+  self.generated_transition_count=7
+  self._entry_context={'bounded_failure':'CURVATURE'}
+  return self._block('NO_SAFE_ENTRY')
+ monkeypatch.setattr(StaticObstaclePlanner,'_search_entry',solve);p=planner()
+ p.road_offset_proof_speed_cap_kmh=10.
+ try:
+  result=p._offset_speed_search(PATH,(0.,0.,0.),20.)
+  assert result['blocked'] and result['reason']=='NO_SAFE_ENTRY'
+  assert [c.rejection for c in p.candidates]==['CURVATURE']
+  assert p.generated_transition_count==7
+  assert p._entry_context['bounded_failure']=='CURVATURE'
  finally:p.close()
 
 def test_completed_maneuver_releases_the_selected_lower_speed(monkeypatch):

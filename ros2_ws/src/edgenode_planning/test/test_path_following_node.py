@@ -70,6 +70,7 @@ class PlanningNodeTest(unittest.TestCase):
             _entry_search=Mock(),
             _validation_pending_stamp_ns=None,_validation_fresh_stamps=set(),
             _candidate_marker_ids=set(),
+            lane_candidate_visualization_allowed=lambda:False,
             _avoidance_path_publishers={name:Mock() for name in ('original_lane_center','left_lane_center',
                 'right_lane_center','avoidance_selected_path','avoidance_return_path')},
             candidate_pub=Mock(),
@@ -87,7 +88,7 @@ class PlanningNodeTest(unittest.TestCase):
             state='NORMAL',points=reference,blocked=False,reason='',active=False)
         self.node.avoidance_planner.config = SimpleNamespace(
             continuous_lane_follow=False, avoid_speed_kmh=20.,
-            deceleration_mps2=4.)
+            deceleration_mps2=4.,acquisition_lateral_m=.15)
         self.node.avoidance_planner.needs_validation_stop.return_value=False
         self.node.avoidance_planner.state='NORMAL'
         self.node.get_clock.return_value.now.return_value.to_msg.return_value = self.stamp
@@ -102,7 +103,8 @@ class PlanningNodeTest(unittest.TestCase):
             'global_path', 'local_path',
             'recommended_speed', 'speed_mode', 'speed_curvature', 'speed_max_curvature',
             'drive_status','fsm_state','local_path_index','local_path_progress',
-            'avoidance_state','avoidance_stage','avoidance_debug','runtime_cruise_speed','runtime_curve_speed',
+            'avoidance_state','avoidance_stage','avoidance_debug',
+            'avoidance_control_state','runtime_cruise_speed','runtime_curve_speed',
             'runtime_sharp_curve_speed','runtime_max_drive_speed',
         ):
             setattr(self.node, name + '_pub', Mock())
@@ -645,6 +647,47 @@ class PlanningNodeTest(unittest.TestCase):
             self.assertAlmostEqual(self.node._progress_arc_m, 25.0)
             self.assert_local_subdivision([[25, 0, 0], [45, 0, 0]], 20.0)
         self.assertEqual(self.node.local_path_planner.extract.call_args.kwargs['previous_arc_m'], 25.0)
+
+
+    def test_verified_return_handoff_reacquires_normal_progress_from_measured_pose(self):
+        points=[[float(x),0.,0.] for x in range(81)]
+        self.set_speed_route(points);self.node.latest_pose=(25.,0.,0.)
+        normal=lambda reference,*args,**kwargs:dict(
+            state='NORMAL',points=reference,blocked=False,reason='',active=False)
+        first=True
+        def handoff(reference,*args,**kwargs):
+            nonlocal first
+            result=normal(reference)
+            if first:result['normal_progress_reacquire']=True;first=False
+            return result
+        self.node.avoidance_planner.plan.side_effect=handoff
+        PlanningNode.plan(self.node)
+        self.assertTrue(self.node._normal_progress_reacquire_pending)
+        self.node.latest_pose=(23.,0.,0.)
+        PlanningNode.plan(self.node)
+        self.assertAlmostEqual(self.node._progress_arc_m,23.)
+        self.assertFalse(self.node._normal_progress_reacquire_pending)
+        call_kwargs=self.node.local_path_planner.extract.call_args.kwargs
+        self.assertEqual(call_kwargs['previous_index'],22)
+        self.assertAlmostEqual(call_kwargs['previous_arc_m'],22.)
+
+
+    def test_verified_return_handoff_rejects_parallel_route_reacquisition(self):
+        points=[[float(x),0.,0.] for x in range(81)]
+        self.set_speed_route(points);self.node.latest_pose=(25.,0.,0.)
+        self.node.avoidance_planner.plan.side_effect=lambda reference,*args,**kwargs:dict(
+            state='NORMAL',points=reference,blocked=False,reason='',active=False,
+            normal_progress_reacquire=True)
+        PlanningNode.plan(self.node)
+        self.node.avoidance_planner.plan.side_effect=lambda reference,*args,**kwargs:dict(
+            state='NORMAL',points=reference,blocked=False,reason='',active=False)
+        self.node.local_path_planner.extract.return_value={
+            'points':points[22:43],'nearest_index':22,'progress_arc_m':22.,
+            'nearest_distance_m':3.475,'path_length_m':20.}
+        PlanningNode.plan(self.node)
+        self.assertTrue(self.node._normal_progress_reacquire_pending)
+        self.assertEqual(self.output('state'),'LOCAL_PATH_OUT_OF_RANGE')
+        self.assert_stopped()
 
 
     def test_preview_refreshes_each_pose_cycle_using_cached_global_route(self):

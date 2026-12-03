@@ -1,4 +1,5 @@
 from dataclasses import replace
+from unittest.mock import patch
 from test_static_obstacle_planner import setup,enter,acquire
 
 
@@ -26,6 +27,23 @@ def test_another_return_length_is_tried_after_whole_maneuver_rejection():
     assert p._generate_return((45.,3.5,0.),3.,0.,{})==''
     assert len(calls)==2 and p.selected.transition_length_m==calls[-1]
     assert p._return_path and p.candidates[0].rejection=='COMPLETE_PP:TEST_REJECTION'
+
+
+def test_complete_road_offset_tries_symmetric_return_before_sharper_lengths():
+    p=ready();p._complete_return_proof_active=True
+    p.selected=replace(p.selected,mode='road_offset',transition_length_m=24.)
+    lengths=p._ordered_return_lengths()
+    assert lengths[0]==24.
+    expected=(p._entry_lengths() if p.config.continuous_lane_follow
+              else p.config.transition_lengths_m)
+    assert set(lengths)==set(expected)
+
+
+def test_whole_maneuver_validator_owns_the_single_pp_rollout():
+    p=ready();p._complete_return_validator=lambda candidate:''
+    p._complete_return_validator_covers_component_rollout=True
+    with patch.object(p,'_rollout',side_effect=AssertionError('duplicate component rollout')):
+        assert p._generate_return((45.,3.5,0.),3.,0.,{})==''
 
 
 def test_cached_components_still_require_each_new_whole_maneuver_validation():
