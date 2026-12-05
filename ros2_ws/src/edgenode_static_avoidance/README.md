@@ -29,3 +29,15 @@ References inspected on 2026-12-05:
 No Autoware implementation is copied. The Last implementation uses a compact
 quintic lateral blend over the existing MGeo original/adjacent correspondence.
 Autoware's approval waits, yield maneuver and inserted stop points are not used.
+
+`static_avoidance_shadow.launch.py` runs the ROS adapter as a disconnected
+candidate producer. It publishes `/behavior/static/candidate`; the selector
+listens on `/behavior/static/plan`, so this launch cannot take vehicle control.
+It consumes A's public Global Path once and then drops that subscription rather
+than rerunning A's path correction or repeatedly transporting the full route.
+The node retains an adopted path across new sensor frames, recomputes only its
+positive speed envelope, and directly rechecks the remaining swept path against
+the newest complete atomic LiDAR frame. After adoption it depends only on fresh
+localization, actual speed and LiDAR, not on A's original-path progress or
+map-match state. Missing or unsafe input deactivates the candidate and never
+creates a stop command.

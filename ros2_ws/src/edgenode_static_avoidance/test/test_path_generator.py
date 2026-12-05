@@ -5,6 +5,7 @@ from shapely.geometry import Polygon
 from edgenode_planning.lane_geometry import PolylineIndex
 from edgenode_static_avoidance.path_shifter import ShiftProfile, quintic_blend
 from edgenode_static_avoidance.planner import StaticAvoidancePathGenerator
+from edgenode_static_avoidance.reference_path import ReferenceLanePair, reference_slice
 
 
 class StraightLanePair:
@@ -15,7 +16,9 @@ class StraightLanePair:
         self.original = [[0.0, 0.0, 0.0], [length, 0.0, 0.0]]
         self.adjacent = [[0.0, sign * separation, 0.0], [length, sign * separation, 0.0]]
         self.original_index = PolylineIndex(self.original)
+        self.adjacent_index = PolylineIndex(self.adjacent)
         self.separation = sign * separation
+        self.ids = (('original', 'adjacent'),)
 
     def at(self, station):
         if not 0.0 <= station <= self.length:
@@ -99,3 +102,43 @@ def test_full_body_must_fit_inside_drivable_area():
         [box(78.0, 84.0, -1.0, 1.0)],
         box(-10.0, 230.0, -5.0, 5.0), 60.0)
     assert plan is None
+
+
+def test_retained_plan_speed_and_latest_obstacle_validation_are_progress_based():
+    generator = StaticAvoidancePathGenerator()
+    original = box(78.0, 84.0, -1.0, 1.0)
+    plan = generator.plan(
+        {'left': StraightLanePair()}, 0.0, 60.0, [original], road(), 60.0)
+    assert plan is not None
+    assert generator.target_speed(plan, plan.profile.entry_start_m - 20.0, 60.0) > 20.0
+    assert generator.target_speed(plan, plan.profile.entry_start_m, 60.0) == 20.0
+    assert generator.remaining_path_clear(plan, 0.0, [original])
+    assert not generator.remaining_path_clear(
+        plan, 0.0, [original, box(85.0, 90.0, 3.0, 5.0)])
+    assert generator.remaining_path_clear(
+        plan, plan.profile.return_end_m + 2.0,
+        [box(0.0, 4.0, 3.0, 5.0)])
+
+
+def test_live_phase_a_reference_is_paired_to_mgeo_adjacent_geometry():
+    native = StraightLanePair('left', length=220.0, separation=4.0)
+    phase_a = [[float(x), 0.1, 0.0] for x in range(221)]
+    sliced = reference_slice(phase_a, 20.0, 180.0, 0.5)
+    pair = ReferenceLanePair(sliced, native)
+    row = pair.at(30.0)
+    assert pair.length >= 150.0
+    assert row is not None
+    assert row['original'][0][1] == 0.1
+    assert math.isclose(row['separation'], 3.9, abs_tol=1e-6)
+
+
+def test_forbidden_map_boundary_rejects_otherwise_clear_candidate():
+    generator = StaticAvoidancePathGenerator()
+    obstacle = box(78.0, 84.0, -1.0, 1.0)
+
+    def forbidden(solid):
+        return 'FORBIDDEN' if max(point[1] for point in solid) > 2.0 else ''
+
+    assert generator.plan(
+        {'left': StraightLanePair()}, 0.0, 60.0,
+        [obstacle], road(), 60.0, boundary_reason=forbidden) is None

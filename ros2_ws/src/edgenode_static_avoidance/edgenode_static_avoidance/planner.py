@@ -41,6 +41,8 @@ class StaticAvoidancePlan:
     target_obstacle_index: int
     target_speed_kmh: float
     minimum_clearance_m: float
+    swept_solids: tuple
+    swept_shapes: tuple
 
 
 class StaticAvoidancePathGenerator:
@@ -54,7 +56,7 @@ class StaticAvoidancePathGenerator:
 
     def plan(
         self, lane_pairs, ego_station_m, ego_speed_kmh, obstacles,
-        drivable_area, nominal_target_speed_kmh,
+        drivable_area, nominal_target_speed_kmh, boundary_reason=None,
     ):
         if not lane_pairs or drivable_area is None or not obstacles:
             return None
@@ -65,13 +67,7 @@ class StaticAvoidancePathGenerator:
             return None
 
         obstacles = tuple(obstacles)
-        if any(
-            not isinstance(obstacle, Polygon)
-            or obstacle.is_empty
-            or not obstacle.is_valid
-            or obstacle.area <= 0.0
-            for obstacle in obstacles
-        ):
+        if not self._valid_obstacles(obstacles):
             return None
 
         reference_pair = next(iter(lane_pairs.values()))
@@ -85,7 +81,8 @@ class StaticAvoidancePathGenerator:
             candidate = self._candidate(
                 side, lane_pair, ego_station_m, ego_speed_kmh, obstacles,
                 drivable_area, nominal_target_speed_kmh,
-                target_index, obstacle_start_m, obstacle_end_m)
+                target_index, obstacle_start_m, obstacle_end_m,
+                boundary_reason)
             if candidate is not None:
                 candidates.append(candidate)
         if not candidates:
@@ -124,6 +121,7 @@ class StaticAvoidancePathGenerator:
         self, side, lane_pair, ego_station_m, ego_speed_kmh, obstacles,
         drivable_area, nominal_target_speed_kmh,
         target_index, obstacle_start_m, obstacle_end_m,
+        boundary_reason,
     ):
         cfg = self.config
         row = lane_pair.at(0.5 * (obstacle_start_m + obstacle_end_m))
@@ -153,12 +151,22 @@ class StaticAvoidancePathGenerator:
         path_poses = self._poses(path.points)
         if path_poses is None:
             return None
+        swept_solids = []
+        swept_shapes = []
         clearance = math.inf
         for solid, shape in self._swept_solids(path_poses):
             if not self._area_covers(drivable_area, solid):
                 return None
+            if boundary_reason is not None:
+                try:
+                    if boundary_reason(solid):
+                        return None
+                except (TypeError, ValueError):
+                    return None
             if any(shape.intersects(obstacle) for obstacle in obstacles):
                 return None
+            swept_solids.append(solid)
+            swept_shapes.append(shape)
             clearance = min(
                 clearance, *(shape.distance(obstacle) for obstacle in obstacles))
         target_speed = self._target_speed(
@@ -173,7 +181,38 @@ class StaticAvoidancePathGenerator:
             target_obstacle_index=target_index,
             target_speed_kmh=target_speed,
             minimum_clearance_m=clearance,
+            swept_solids=tuple(swept_solids),
+            swept_shapes=tuple(swept_shapes),
         )
+
+    def target_speed(self, plan, ego_station_m, nominal_target_speed_kmh):
+        """Positive speed envelope; it never creates a stop target."""
+        if not isinstance(plan, StaticAvoidancePlan):
+            return None
+        if not all(math.isfinite(value) for value in (
+            ego_station_m, nominal_target_speed_kmh,
+        )) or nominal_target_speed_kmh <= 0.0:
+            return None
+        if ego_station_m < plan.profile.entry_start_m:
+            return self._target_speed(
+                ego_station_m, plan.profile.entry_start_m,
+                nominal_target_speed_kmh)
+        return min(float(nominal_target_speed_kmh), self.config.avoidance_speed_kmh)
+
+    def remaining_path_clear(self, plan, ego_station_m, obstacles):
+        """Validate the retained path against the newest complete footprint frame."""
+        if not isinstance(plan, StaticAvoidancePlan) or not math.isfinite(ego_station_m):
+            return False
+        obstacles = tuple(obstacles)
+        if not self._valid_obstacles(obstacles):
+            return False
+        start_m = ego_station_m - self._rear_extent_m
+        for end_m, shape in zip(plan.stations_m[1:], plan.swept_shapes):
+            if end_m < start_m:
+                continue
+            if any(shape.intersects(obstacle) for obstacle in obstacles):
+                return False
+        return True
 
     def _transition_distance(self, shift_m):
         cfg = self.config
@@ -244,6 +283,16 @@ class StaticAvoidancePathGenerator:
 
     def _sweeps(self, poses):
         return tuple(shape for _, shape in self._swept_solids(poses))
+
+    @staticmethod
+    def _valid_obstacles(obstacles):
+        return not any(
+            not isinstance(obstacle, Polygon)
+            or obstacle.is_empty
+            or not obstacle.is_valid
+            or obstacle.area <= 0.0
+            for obstacle in obstacles
+        )
 
     @staticmethod
     def _area_covers(drivable_area, solid):
