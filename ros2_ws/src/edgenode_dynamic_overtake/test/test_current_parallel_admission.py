@@ -35,6 +35,27 @@ def test_phase_f_prepared_link_continuation_is_forward_and_pair_bounded():
     assert not phase_f_prepared_link_continuation(pair,'a','b',False)
 
 
+def test_independent_d_adopts_exact_forward_paired_link_before_rebuild():
+    p,proposal,path,track,value,kwargs=owner()
+    proposal['pair'].ids=[('old','left-old'),('new','left-new')]
+    proposal['current_link']='old';kwargs['current_link_id']='new'
+    p.independent_warmup_geometry=True
+    p.mixed_traffic_normal_enabled=False
+    regenerated=[]
+    def rebuild(*args):
+        regenerated.append(args)
+        return dict(proposal['dynamic'],approach_end_s=0.),object()
+    p._regenerate_phase_f_owner_plan=rebuild
+
+    assert not p._admit_proposal(
+        proposal,path,(),(5.,0.,0.),dict(track=track),value,kwargs)
+    assert len(regenerated)==1
+    assert proposal['owner_regenerated_path'] is True
+    proof=p.dynamic_debug['prepared_link_forward_continuation']
+    assert proof['prepared_link']=='old' and proof['current_link']=='new'
+    assert proof['current_pose_regeneration_required'] is True
+
+
 def owner():
     path,pair,track=scene();p=DynamicPlanner.__new__(DynamicPlanner)
     p.body=sonata_geometry();p.dynamic=None;p.state='NORMAL';p.dynamic_debug={};p._proposal_generation=3
@@ -271,6 +292,9 @@ def test_owner_regeneration_runs_off_owner_and_collects_without_source_renewal()
 def test_parallel_selection_reserve_warms_owner_path_without_permission(
         monkeypatch):
     p,proposal,path,track,value,kwargs=owner()
+    p.config.avoid_speed_kmh=20.
+    p.mixed_traffic_normal_enabled=True
+    p.dynamic_avoid_speed_kmh=30.
     future=Future();submissions=[]
     p._geometry_executor=SimpleNamespace(
         submit=lambda *args,**options:
@@ -353,11 +377,21 @@ def test_phase_f_parallel_selection_requires_repeatable_internal_offset_only():
     assert not p._parallel_selection_ready(too_wide)
 
     p.mixed_traffic_normal_enabled=False
-    original=dict(selection_ready=True,minimum_gap_m=1.2,
+    original=dict(proven=True,selection_ready=True,minimum_gap_m=1.2,
         candidate_selection_required_gap_m=1.2,
+        selection_required_gap_m=.85,
         lane_internal_offset_applied=True,offset_m=.5)
     assert p._parallel_selection_ready(original)
     assert 'phase_f_minimum_parallel_offset_m' not in original
+
+    completed_d=dict(proven=True,selection_ready=False,
+        minimum_gap_m=.90,required_gap_m=.7,
+        selection_required_gap_m=.85,
+        candidate_selection_required_gap_m=1.2,
+        lane_internal_offset_applied=True,offset_m=.5)
+    assert not p._parallel_selection_ready(completed_d)
+    completed_d['minimum_gap_m']=.84
+    assert not p._parallel_selection_ready(completed_d)
 
 
 def test_owner_rejects_current_unsafe_covariance_even_when_prepared_geometry_was_accepted():
@@ -638,11 +672,14 @@ def test_f_owner_regenerated_nominal_entry_recovers_speed_before_rear_proof(
     assert p.dynamic is None and p.state == 'NORMAL'
 
 
-def test_owner_requires_repeated_view_selection_reserve_and_retains_geometry(monkeypatch):
+def test_owner_requires_selection_reserve_and_refreshes_ranked_offset_without_permission(monkeypatch):
     p,proposal,path,track,value,kwargs=owner();future=Future();future.set_result(dict(proposal,checks=[]))
     p._proposal_future=future;p._proposal_map_context='map';p.lateral_admission_allowed=True
     p._refresh_normal_bank=lambda kwargs:None
     p._prepare_proposal_if_idle=lambda *args:pytest.fail('Transient selection reserve must retain immutable geometry')
+    refreshed=[]
+    p._prepare_refresh_proposal_if_idle=lambda *args,**kw:refreshed.append(
+        (args[2],kw))
     monkeypatch.setattr('edgenode_dynamic_overtake.planner.parallel_clearance',
         lambda *args,**kwargs:dict(proven=True,selection_ready=False,
             minimum_gap_m=.78,required_gap_m=.7,
@@ -655,6 +692,9 @@ def test_owner_requires_repeated_view_selection_reserve_and_retains_geometry(mon
     assert proof['proven'] and not proof['selection_ready']
     assert p.dynamic_debug['proposal_rejected']=='D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN'
     assert p.dynamic_debug['prepared_geometry_retained_for_current_parallel_selection_reserve']
+    assert p.dynamic_debug['prepared_geometry_refresh_for_current_parallel_selection_reserve']
+    assert refreshed==[((5.,0.,0.),{
+        'clearance_offset_exclusive_floor_m':0.})]
     assert p._proposal_future is future and p.dynamic is None and p.state=='NORMAL'
 
 
@@ -770,7 +810,12 @@ def test_phase_f_consumed_owner_path_retains_only_pair_for_current_pose_rebuild(
     retained = future.result()
     p._proposal_future = future; p._proposal_map_context = 'map'
     p.lateral_admission_allowed = True
+    p.independent_warmup_geometry = True
     p.mixed_traffic_normal_enabled = True
+    p.config.avoid_speed_kmh = 20.
+    p.dynamic_avoid_speed_kmh = 30.
+    p.entry_speed_kmh = 30.
+    p.entry_command_speed_kmh = 30.
     p._entry_command_speed = lambda: 30.
     p._owner_regeneration_future = None
     p._owner_regeneration_context = None
@@ -787,6 +832,35 @@ def test_phase_f_consumed_owner_path_retains_only_pair_for_current_pose_rebuild(
     assert retained['owner_regenerated_path'] is False
     assert retained['command_ready_owner_path'] is False
     assert retained['command_ready_compaction'] is False
+    assert 'owner_path_corridor_wkb' not in retained
+    assert p.dynamic_debug[
+        'prepared_pair_retained_for_consumed_owner_rebuild'] is True
+
+
+def test_independent_d_consumed_path_retains_pair_for_current_pose_rebuild():
+    p, proposal, path, track, value, kwargs = owner()
+    proposal.update(owner_regenerated_path=False,
+        owner_live_path_key='old', owner_path_corridor_wkb=b'old',
+        owner_path_obstacle_certificate_wkb=(b'old',))
+    future = Future(); future.set_result(dict(proposal, checks=[]))
+    retained = future.result()
+    p._proposal_future = future; p._proposal_map_context = 'map'
+    p.lateral_admission_allowed = True
+    p.independent_warmup_geometry = True
+    p.mixed_traffic_normal_enabled = False
+    p._owner_regeneration_future = None
+    p._owner_regeneration_context = None
+    p._refresh_normal_bank = lambda kwargs: None
+    p._prepare_proposal_if_idle = lambda *args: pytest.fail(
+        'Independent D must reuse the map-proved pair, not rerun search')
+
+    assert not p._try_entry(path, (), (12., 0., 0.),
+        dict(track=track), value, kwargs)
+    assert p.dynamic_debug['proposal_rejected'] == \
+        'D_PREPARED_APPROACH_CONSUMED'
+    assert p._proposal_future is future
+    assert retained['regenerate_from_current_owner'] is True
+    assert retained['owner_regenerated_path'] is False
     assert 'owner_path_corridor_wkb' not in retained
     assert p.dynamic_debug[
         'prepared_pair_retained_for_consumed_owner_rebuild'] is True
@@ -963,6 +1037,86 @@ def test_final_rear_source_budget_keeps_fast_path_then_uses_warmed_rebuild():
     assert p.dynamic_debug['rear_retry_warmed_owner_rebuild_preserved']
 
 
+def test_independent_d_current_rear_wait_warms_latest_pose_rebuild():
+    p, proposal, path, track, value, kwargs = owner()
+    prepared = dict(proposal, checks=[], owner_regenerated_path=True)
+    future = Future(); future.set_result(prepared)
+    p._proposal_future = future; p._proposal_map_context = 'map'
+    p.lateral_admission_allowed = True
+    p.independent_warmup_geometry = True
+    p.mixed_traffic_normal_enabled = False
+    p.config.avoid_speed_kmh = 20.
+    p.entry_speed_kmh = 18.
+    p.active_source_reserve_s = .4
+    p._refresh_normal_bank = lambda kwargs: None
+    p._prepare_proposal_if_idle = lambda *args: pytest.fail(
+        'A live rear retry must not restart immutable geometry search')
+    warmed = Future()
+    def warm(*args):
+        p._owner_regeneration_future = warmed
+        p._owner_regeneration_context = ('d-current-rear',)
+        return warmed
+    p._schedule_phase_f_owner_plan = warm
+
+    def reject_rear(*args):
+        p.dynamic_debug['proposal_rejected'] = \
+            'D_CURRENT_REAR_COVERAGE_UNPROVEN'
+        return False
+    p._admit_proposal = reject_rear
+    assert not p._try_entry(path, (), (4., 0., 0.), dict(track=track),
+                            value, kwargs)
+    assert '_rear_retry_owner_rebuild_warmed' not in prepared
+    deferred = p.dynamic_debug['current_rear_owner_rebuild_deferred']
+    assert deferred['remaining_approach_m'] == pytest.approx(9.)
+    assert deferred['warm_at_remaining_m'] == pytest.approx(7.5)
+
+    p.dynamic_debug = {}
+    assert not p._try_entry(path, (), (6., 0., 0.), dict(track=track),
+                            value, kwargs)
+    assert p._proposal_future is future
+    assert prepared['_rear_retry_owner_rebuild_warmed'] is True
+    proof = p.dynamic_debug[
+        'current_rear_coverage_owner_rebuild_warmed']
+    assert not proof['motion_permission'] and not proof['entry_permission']
+
+    def consumed(*args):
+        p.dynamic_debug['proposal_rejected'] = \
+            'D_PREPARED_APPROACH_CONSUMED'
+        return False
+    p._admit_proposal = consumed
+    assert not p._try_entry(path, (), (7., 0., 0.), dict(track=track),
+                            value, kwargs)
+    assert p._owner_regeneration_future is warmed
+    assert prepared['regenerate_from_current_owner'] is True
+    assert prepared['owner_regenerated_path'] is False
+    assert p.dynamic_debug['rear_retry_warmed_owner_rebuild_preserved']
+
+
+def test_independent_d_map_path_rebuilds_immediately_after_current_rear_wait():
+    p, proposal, path, track, value, kwargs = owner()
+    prepared = dict(proposal, checks=[], owner_regenerated_path=False)
+    future = Future(); future.set_result(prepared)
+    p._proposal_future = future; p._proposal_map_context = 'map'
+    p.lateral_admission_allowed = True
+    p.independent_warmup_geometry = True
+    p.mixed_traffic_normal_enabled = False
+    p._refresh_normal_bank = lambda kwargs: None
+    p._prepare_proposal_if_idle = lambda *args: pytest.fail(
+        'The retained map pair must use the current-owner rebuild')
+    def reject_rear(*args):
+        p.dynamic_debug['proposal_rejected'] = \
+            'D_CURRENT_REAR_COVERAGE_UNPROVEN'
+        return False
+    p._admit_proposal = reject_rear
+
+    assert not p._try_entry(path, (), (5., 0., 0.), dict(track=track),
+                            value, kwargs)
+    assert prepared['regenerate_from_current_owner'] is True
+    proof = p.dynamic_debug[
+        'current_rear_coverage_owner_rebuild_required']
+    assert not proof['motion_permission'] and not proof['entry_permission']
+
+
 def test_final_rear_refresh_budget_retains_geometry_for_source_wakeup():
     p, proposal, path, track, value, kwargs = owner()
     future = Future(); future.set_result(dict(proposal, checks=[]))
@@ -1087,7 +1241,7 @@ def test_geometry_worker_prioritizes_larger_current_gap_but_grants_no_permission
     monkeypatch.setattr(
         'edgenode_dynamic_overtake.native_section.first_native_section',
         lambda pair,network:pair)
-    def clearance(pair,track,body,source_age_s=.6):
+    def clearance(pair,track,body,source_age_s=.6,**kwargs):
         gap=1.2 if pair.side=='right' else .8
         return dict(proven=True,minimum_gap_m=gap,required_gap_m=.7,
             live_collision_and_tracking_margin_m=.4,source_age_bound_s=.6,
@@ -1130,7 +1284,7 @@ def test_geometry_worker_prefers_smallest_candidate_with_repeated_view_reserve(m
     p.network=SimpleNamespace(road_corridor=None)
     monkeypatch.setattr('edgenode_dynamic_overtake.native_section.first_native_section',lambda pair,network:pair)
     def clearance(candidate,*args,**kwargs):
-        gap={.35:.90,.5:.93}[candidate.clearance_offset_m]
+        gap={.35:.80,.5:.93}[candidate.clearance_offset_m]
         return dict(proven=True,selection_ready=candidate.clearance_offset_m==.5,
             minimum_gap_m=gap,
             required_gap_m=.7,selection_required_gap_m=.85,
@@ -1148,6 +1302,43 @@ def test_geometry_worker_prefers_smallest_candidate_with_repeated_view_reserve(m
         dict(speed_kmh=18.,actual_curvature=0.),geometry_only=True)
     assert order==[.5,.35]
     assert [row['clearance_offset_m'] for row in p.dynamic_debug['candidates']]==[.5,.35]
+
+
+def test_geometry_worker_fallback_prefers_smallest_repeatable_width(monkeypatch):
+    path,pair,track=scene();p=DynamicPlanner.__new__(DynamicPlanner)
+    p.body=sonata_geometry();p.dynamic=None;p.dynamic_debug={}
+    p.independent_warmup_geometry=True;p._refresh_normal_bank=lambda kwargs:None
+    p.approach_distance_m=6.
+    p._lane_snapshot=SimpleNamespace(options=[
+        SimpleNamespace(hops=1,pair=pair,exit_reason='',lane_id='adjacent',crossings=[])])
+    p.lane_clearance_offsets_m=(.2,.35,.5,.6,.65)
+    p.maximum_clearance_offset_m=1.
+    p.network=SimpleNamespace(road_corridor=None)
+    monkeypatch.setattr('edgenode_dynamic_overtake.native_section.first_native_section',lambda pair,network:pair)
+    def clearance(candidate,*args,**kwargs):
+        gap={.2:.72,.35:.76,.5:.80,.6:.82,.65:.84}[
+            candidate.clearance_offset_m]
+        return dict(proven=True,selection_ready=False,
+            minimum_gap_m=gap,required_gap_m=.7,
+            selection_required_gap_m=.85,
+            preferred_repeatable_offset_m=.5,
+            live_collision_and_tracking_margin_m=.4,
+            source_age_bound_s=.6,prediction_s=2.)
+    monkeypatch.setattr('edgenode_dynamic_overtake.planner.parallel_clearance',clearance)
+    order=[]
+    def reject(candidate,*args,**kwargs):
+        order.append(candidate.clearance_offset_m)
+        raise ValueError('D_TEST_ORDER_ONLY')
+    monkeypatch.setattr('edgenode_dynamic_overtake.planner.maneuver',reject)
+    p.config=SimpleNamespace(avoid_speed_kmh=20.)
+    p._rollout_distance=lambda speed:12.;p._entry_speed=lambda:18.
+    assert not p._build_entry(path,(),(5.,0.,0.),dict(track=track),{},
+        dict(speed_kmh=18.,actual_curvature=0.,
+            proposal_clearance_offset_exclusive_floor_m=.2),
+        geometry_only=True)
+    assert order==[.5,.6,.65,.35]
+    assert [row['clearance_offset_m'] for row in
+            p.dynamic_debug['candidates']]==[.5,.6,.65,.35]
 
 
 def test_geometry_worker_defers_dense_transient_occupancy_to_live_owner(monkeypatch):
@@ -1253,10 +1444,12 @@ def test_geometry_priority_fallback_is_stable_and_never_permission(monkeypatch,m
                    is True for row in p.dynamic_debug['candidates'])
 
 
-def test_worker_returns_explicit_nonexecutable_owner_proof_requirement():
+@pytest.mark.parametrize('mixed_traffic',[False,True])
+def test_worker_returns_explicit_nonexecutable_owner_proof_requirement(
+        mixed_traffic):
     path,pair,track=scene()
     p=SimpleNamespace(independent_warmup_geometry=True,
-        mixed_traffic_normal_enabled=True,_map_sweep_cache={},
+        mixed_traffic_normal_enabled=mixed_traffic,_map_sweep_cache={},
         _fixed_sweep_cache={},config='config',body=sonata_geometry(),
         dynamic=None,pair=pair,selected=None,dynamic_debug={})
     def build(*args,**kwargs):

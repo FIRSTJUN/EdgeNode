@@ -40,6 +40,7 @@ from s4_d_interface_guard import verify_process_ipv4
 from s4_d_goal_observation import GoalObservation
 
 ACTUATOR_COMMAND_DEPTH = 64
+NPC_ROUTE_SPEED_HOLD_PERIOD_S = .05
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
 p.add_argument('--autonomous-goal',action='store_true',help='Require production GOAL_REACHED and five seconds of measured stop; supervisor never commands approach deceleration')
@@ -54,6 +55,8 @@ p.add_argument('--alternate-goal-node',help='Temporary directed MGeo route from 
 p.add_argument('--tracking-only-seconds',type=float,help='Keep Ego disarmed while measuring a moving temporary NPC')
 p.add_argument('--actor-motion-kmh',type=float,default=0.)
 p.add_argument('--npc-model',default='2014_Kia_K7',help='Actual MORAI NPC model; setup/audit only, never a Planning input')
+p.add_argument('--npc-route-with-ego',action='store_true',
+ help='Fix the temporary NPC to the same explicit MGeo link sequence as Ego; experiment setup only')
 p.add_argument('--tracking-ego-drive',action='store_true')
 p.add_argument('--stationary-startup-validation-seconds',type=float,default=0.,help='At most3s of sensor-ready validation before any departure; all samples remain recorded')
 p.add_argument('--stationary-npc',action='store_true')
@@ -89,6 +92,8 @@ if not 0.<=a.stationary_startup_validation_seconds<=3. or a.stationary_startup_v
 if not a.tracking_only_seconds:p.error('D runner requires --tracking-only-seconds')
 if a.tracking_ego_drive and not a.verify_actual_actuator:
  p.error('D tracking drive requires live MORAI actuator acknowledgement')
+if a.npc_route_with_ego and (not a.tracking_ego_drive or a.stationary_npc):
+ p.error('NPC route fixing requires an armed moving-NPC trial')
 if a.bus_stop_trial and (not a.tracking_ego_drive or not a.stationary_npc or
   a.actor_motion_kmh!=0. or a.obstacle is None or a.obstacle_scale<1.5):
  p.error('E bus-stop trial requires an armed stationary NPC with footprint scale >= 1.5 and zero actor motion')
@@ -528,7 +533,7 @@ try:
   prepare_before_spawn=a.prepare_before_spawn)
  summary['execution_argv']=list(sys.argv)
  summary['trial_spec']['autonomous_goal']=a.autonomous_goal
- summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,bus_stop_trial=a.bus_stop_trial,phase_f_mixed_traffic=a.phase_f_mixed_traffic,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
+ summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,bus_stop_trial=a.bus_stop_trial,phase_f_mixed_traffic=a.phase_f_mixed_traffic,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,npc_route_with_ego=a.npc_route_with_ego,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
  summary['trial_spec']['phase_f_primary_staging']=a.phase_f_primary_staging
  summary['verification']=('MORAI_F_60_MIXED_TRAFFIC_REQUIRED'
   if a.phase_f_mixed_traffic else
@@ -748,6 +753,24 @@ try:
  if a.tracking_only_seconds:
   summary['npc_motion_setup']=[]
   if not a.stationary_npc:
+   if a.npc_route_with_ego:
+    state=call('actor.Actor','GetActorState',new_actor)
+    current=state.get('vehicle_state',{}).get('current_link_info',{})
+    current_id=current.get('id',{}).get('value')
+    waypoint=current.get('waypoint_idx')
+    link_ids=route.get('link_ids',[])
+    if (current_id!=a.link or type(waypoint)is not int or waypoint<0 or
+        not link_ids or link_ids[0]!=a.link):
+     raise RuntimeError('NPC route start link/waypoint does not match the explicit Ego route')
+    request=dict(actor_info=new_actor,decision_range=10.,links=[
+        dict(id={'value':key},waypoint_idx=(waypoint if index==0 else 0))
+        for index,key in enumerate(link_ids)])
+    response=call('actor.Actor','SetVehicleRoute',request)
+    if response.get('status')!='STATUS_CODE_SUCCESS':
+     raise RuntimeError('NPC explicit route unavailable: '+str(response))
+    summary['npc_route_setup']=dict(request=request,response=response,
+        planning_input=False,experiment_actor_only=True,
+        start_state=state)
    # SetVelocity changes initial velocity only; NPC AI can accelerate again.
    # The SDK specifies this dynamics speed limit in m/s.
    limit=call('actor.Actor','SetVehicleDynamicsSpeedLimit',dict(actor_info=new_actor,
@@ -756,6 +779,24 @@ try:
    summary['npc_motion_setup']=[limit]
    if not a.phase_f_primary_staging:
     summary['npc_motion_setup'].append(call('actor.Actor','SetPause',dict(actor_info=new_actor,enable=False)))
+    if a.npc_route_with_ego:
+     desired_mps=a.actor_motion_kmh/3.6
+     reply=call('actor.Actor','SetVelocity',dict(
+         actor_info=new_actor,velocity=a.actor_motion_kmh))
+     if reply.get('status')!='STATUS_CODE_SUCCESS':
+      raise RuntimeError('NPC route speed hold unavailable: '+str(reply))
+     summary['npc_route_speed_hold']=dict(
+         requested_speed_kmh=a.actor_motion_kmh,
+         requested_speed_mps=desired_mps,
+         set_velocity_sdk_kmh=a.actor_motion_kmh,
+         actor_state_velocity_unit='km/h',
+         period_s=NPC_ROUTE_SPEED_HOLD_PERIOD_S,
+         maximum_observed_speed_mps=None,
+         minimum_observed_speed_mps=None,calls=1,
+         corrective_calls=0,consecutive_excess_samples=0,
+         maximum_consecutive_excess_samples=0,
+         experiment_actor_only=True,planning_input=False,
+         initial_reply=reply)
    else:
     summary['npc_motion_setup'].append(dict(
         delayed_primary_paused=True,
@@ -809,12 +850,23 @@ try:
    summary['post_setup_departure_admission']=dict(success=False,rows=error.rows)
    raise
   try:
+   def maintain_prearm_npc_speed():
+    if not a.npc_route_with_ego:return
+    reply=call('actor.Actor','SetVelocity',dict(
+        actor_info=new_actor,velocity=a.actor_motion_kmh))
+    if reply.get('status')!='STATUS_CODE_SUCCESS':
+     raise RuntimeError('NPC pre-arm route speed hold failed: '+str(reply))
+    summary['npc_route_speed_hold']['calls']+=1
+    summary['npc_route_speed_hold']['last_prearm_reply']=reply
    # The runtime proof is published at 1 Hz.  Dense F sensor callbacks can
    # delay observer delivery without delaying Planning itself, so allow two
    # genuinely new coherent publications to arrive; every zero-output,
-   # freshness and monotonic-source requirement remains unchanged.
+   # freshness and monotonic-source requirement remains unchanged.  Keep the
+   # temporary routed NPC at its configured experiment speed during this
+   # disabled wait; its AI otherwise accelerates before the 50 ms drive-loop
+   # hold starts and leaves the coherent tracking scene.
    summary['prearming_tracking_motion_permission']=await_tracking_motion_permission(
-       n,timeout_s=10.)
+       n,timeout_s=10.,progress=maintain_prearm_npc_speed)
   except MotionPermissionAdmissionError as error:
    summary['prearming_tracking_motion_permission']=dict(
        success=False,rows=error.rows)
@@ -832,6 +884,13 @@ try:
   initial_commands=n.take_actuator_commands()
   now_ns=n.get_clock().now().nanoseconds
   assert any(0<=now_ns-stamp<=350_000_000 for stamp,_ in initial_commands),'출발 전 실제 DDS 제어 원본 시각 확인 실패'
+ if a.npc_route_with_ego:
+  reply=call('actor.Actor','SetVelocity',dict(
+      actor_info=new_actor,velocity=a.actor_motion_kmh))
+  if reply.get('status')!='STATUS_CODE_SUCCESS':
+   raise RuntimeError('NPC pre-arm route speed hold unavailable: '+str(reply))
+  summary['npc_route_speed_hold']['calls']+=1
+  summary['npc_route_speed_hold']['prearm_reply']=reply
  started=time.monotonic();summary['drive_started_ros_ns']=n.get_clock().now().nanoseconds
  actuator_guard=ActuatorAcknowledgement();actuator_next=0.
  phases=[];path_fingerprints={};seen_return=False;seen_avoid=False;sensor_wait_started=None;normal_since=None;safe_stop_since=None
@@ -853,6 +912,8 @@ try:
  f_additional_track_sources={actor['id']['value']:set() for actor in spawned_actors
      if new_actor is None or actor['id']['value']!=new_actor['id']['value']}
  f_primary_deployed=not bool(a.phase_f_primary_staging)
+ npc_route_speed_hold_next=(time.monotonic()
+     if a.npc_route_with_ego else math.inf)
  def phase_f_proof():
   counts={key:len(value) for key,value in f_additional_track_sources.items()}
   return dict(configured_cruise_speed_kmh=a.approach_speed_kmh,
@@ -871,6 +932,15 @@ try:
  n._collision_seen=False
  while time.monotonic()-started<duration:
   n.spin(.05);n.admit_latest_supervision();row=n.record(started);rows.append(row);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
+  if time.monotonic()>=npc_route_speed_hold_next:
+   reply=call('actor.Actor','SetVelocity',dict(
+       actor_info=new_actor,velocity=a.actor_motion_kmh))
+   if reply.get('status')!='STATUS_CODE_SUCCESS':
+    raise RuntimeError('NPC route speed hold failed: '+str(reply))
+   summary['npc_route_speed_hold']['calls']+=1
+   summary['npc_route_speed_hold']['last_reply']=reply
+   npc_route_speed_hold_next=(time.monotonic()+
+       NPC_ROUTE_SPEED_HOLD_PERIOD_S)
   if a.phase_f_mixed_traffic:
    ego_speed=v.get('/ego_vehicle_status',{}).get('speed_kmh',0.)
    target_speed=v.get('/planning/target_speed',0.)
@@ -1149,6 +1219,44 @@ try:
     raise RuntimeError('Actual admitted NPC missing from audit inventory')
    truth=matches[0]
    row['actor_truth_audit_only']=truth;row['all_actor_truth_audit_only']=inventory_now;row['truth_rpc_interval_ns']=truth_interval;row['truth_clock_proof']=truth_clock_proof
+   if a.npc_route_with_ego:
+    velocity=truth.get('velocity',{})
+    # MORAI ActorState and Actor.SetVelocity expose km/h, unlike the
+    # VehicleDynamicsSpeedLimit field whose generated SDK comment specifies
+    # m/s.  Position-derived r271 motion independently confirmed this 3.6x
+    # relationship.  Convert audit samples to m/s before applying the
+    # unchanged physical excess thresholds.
+    actual_speed=math.sqrt(sum(float(velocity.get(axis,0.))**2
+        for axis in ('x','y','z')))/3.6
+    hold=summary['npc_route_speed_hold']
+    previous=hold['maximum_observed_speed_mps']
+    hold['maximum_observed_speed_mps']=(actual_speed if previous is None
+        else max(previous,actual_speed))
+    previous=hold['minimum_observed_speed_mps']
+    hold['minimum_observed_speed_mps']=(actual_speed if previous is None
+        else min(previous,actual_speed))
+    row['npc_route_speed_hold']=dict(
+        requested_speed_mps=hold['requested_speed_mps'],
+        actual_speed_mps=actual_speed)
+    excess=actual_speed-hold['requested_speed_mps']
+    if excess>.75:
+     hold['consecutive_excess_samples']+=1
+     hold['maximum_consecutive_excess_samples']=max(
+         hold['maximum_consecutive_excess_samples'],
+         hold['consecutive_excess_samples'])
+     reply=call('actor.Actor','SetVelocity',dict(
+         actor_info=new_actor,velocity=hold['set_velocity_sdk_kmh']))
+     if reply.get('status')!='STATUS_CODE_SUCCESS':
+      raise RuntimeError('NPC route speed correction failed: '+str(reply))
+     hold['calls']+=1
+     hold['corrective_calls']+=1
+     hold['last_reply']=reply
+    else:
+     hold['consecutive_excess_samples']=0
+    if excess>2. or hold['consecutive_excess_samples']>=3:
+     raise RuntimeError(
+         f'NPC route speed hold exceeded by {excess:.3f} m/s for '
+         f'{hold["consecutive_excess_samples"]} consecutive samples')
    if a.occlusion_at_s is not None and not occlusion_done and row['t']>=a.occlusion_at_s:
     ego_now=next(t for t in inventory_now['states'] if t['actor_info']['id']['value']=='Ego');first=ego_now['transform']['location'];second=truth['transform']['location']
     transform_block=dict(location=dict(x=(first['x']+second['x'])/2,y=(first['y']+second['y'])/2,z=second['z']+.35),rotation=dict(z=math.degrees(math.atan2(second['y']-first['y'],second['x']-first['x']))))

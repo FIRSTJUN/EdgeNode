@@ -19,13 +19,14 @@ from edgenode_planning.lane_candidate_bank import reverse_crossing_reason
 from edgenode_planning.dynamic_traffic import following_speed_kmh
 from edgenode_planning.avoidance_geometry import obstacle_polygons
 from .trajectory import (maneuver,APPROACH_M,PREPARED_APPROACH_M,
-    MAXIMUM_PREPARED_APPROACH_M,transition_length)
+    MAXIMUM_PREPARED_APPROACH_M,transition_length,ManeuverInfeasible)
 from .traffic import assess,rectangle
 from .scene_memory import (SceneMemory,DrivableStaticHistoryFilter,collision_parts,
     historical_unknowns_resolved_by_current_islands,
     moving_same_body_split_ids,moving_same_body_split_owners,
     _exact_track_raw_shape)
 from .lane_clearance import clearance_pair,parallel_clearance
+from .source_body_prior import observed_body_priors
 from .provenance import implementation_sha256
 from .motion_occupancy import future_fixed_pieces
 from .geometry_ops import inflate as exact_inflate
@@ -62,7 +63,40 @@ PHASE_F_PAIRED_NATIVE_HANDOFF_M=15.
 # acceleration to the 30 km/h ENTRY command plus the unchanged source-age
 # reserve.  The same distance is included in the lead-gap proof below.
 PHASE_F_PREPARED_APPROACH_M=30.0
-PHASE_F_TRANSITION_REDUCTION_M=2.
+# The current-owner rebuild already uses this bounded reduction while keeping
+# the complete body, boundary, curvature and PP proofs.  Use the identical
+# geometry in the independent preparation worker so D does not discard a
+# repeatable larger-offset candidate that the owner itself can certify.
+INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M=2.
+
+def _minimum_hold_transition_reduction(error):
+    """Return only the transition shortening needed to recover mapped HOLD."""
+    if (not isinstance(error,ManeuverInfeasible) or
+            str(error)!='D_GEOMETRY_HOLD_SPACE_UNPROVEN'):
+        return None
+    context=getattr(error,'context',{})
+    try:
+        deficit=(float(context['entry_end_s'])+
+            float(context['minimum_hold_m'])-
+            float(context['latest_return_start_s']))
+    except (KeyError,TypeError,ValueError):
+        return None
+    if not math.isfinite(deficit) or deficit<=0.:
+        return None
+    needed=deficit/2.
+    if needed>INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M:
+        return None
+    # Shortening moves ENTRY earlier and RETURN later by the same amount.
+    # Keep a two-centimetre numerical reserve while choosing the smallest
+    # possible change; every body, boundary, curvature and PP proof reruns.
+    return min(INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M,needed+.02)
+
+def _parallel_source_body_priors(value,track):
+    """Expose only validated same-source body evidence to clearance proof."""
+    try:
+        return tuple(proof for _,proof in observed_body_priors(value,track))
+    except (KeyError,TypeError,ValueError,ShapelyError):
+        return ()
 # This is only the point at which the expensive physical rear proof becomes
 # useful.  It grants no ENTRY permission: that proof still uses the exact
 # measured speed and the unchanged 60 km/h rear-traffic/freshness contracts.
@@ -3055,11 +3089,23 @@ class DynamicPlanner(Static20Planner):
     def _native_entry_section(self,pair):
         from .native_section import (first_native_section,
             with_paired_native_handoff)
-        if (getattr(self,'mixed_traffic_normal_enabled',False) and
-                getattr(self,'native_global_handoff_m',0.)>0.):
-            return with_paired_native_handoff(pair,self.network,
-                min(self.native_global_handoff_m,
-                    PHASE_F_PAIRED_NATIVE_HANDOFF_M))
+        extension=getattr(self,'native_global_handoff_m',0.)
+        if extension>0.:
+            if getattr(self,'mixed_traffic_normal_enabled',False):
+                return with_paired_native_handoff(pair,self.network,
+                    min(extension,PHASE_F_PAIRED_NATIVE_HANDOFF_M))
+            if getattr(self,'independent_warmup_geometry',False):
+                # The exact reciprocal successor proof is not specific to
+                # high-speed F.  D can use the same bounded native vertices
+                # to retain a larger, repeatable clearance offset instead of
+                # falling back to a marginal first-section candidate.  A map
+                # that cannot prove both successor lanes keeps the original
+                # first-section behavior; no inferred continuation is used.
+                try:
+                    return with_paired_native_handoff(pair,self.network,
+                        min(extension,PHASE_F_PAIRED_NATIVE_HANDOFF_M))
+                except ValueError:
+                    pass
         return first_native_section(pair,self.network)
     def _build_entry(self,reference,groups,pose,lead,value,kwargs,geometry_only=False):
         self._refresh_normal_bank(kwargs);snapshot=self._lane_snapshot;checks=[]
@@ -3075,9 +3121,18 @@ class DynamicPlanner(Static20Planner):
         if isinstance(source_stamp,int) and not isinstance(source_stamp,bool):
             measured_age=(time.time_ns()-source_stamp)/1e9
             if -.05<=measured_age<=.6:parallel_age=max(0.,measured_age)
+        source_body_priors=_parallel_source_body_priors(value,lead['track'])
+        refresh_floor=kwargs.get(
+            'proposal_clearance_offset_exclusive_floor_m')
+        if (refresh_floor is not None and
+                (isinstance(refresh_floor,bool) or
+                 not isinstance(refresh_floor,(int,float)) or
+                 not math.isfinite(refresh_floor) or refresh_floor<0.)):
+            raise ValueError('D_INVALID_PROPOSAL_CLEARANCE_OFFSET_FLOOR')
         jobs=[(option,offset,None) for option in sorted(
             snapshot.options,key=lambda option:option.hops)
-            for offset in sorted(self.lane_clearance_offsets_m,reverse=True)]
+            for offset in sorted(self.lane_clearance_offsets_m,reverse=True)
+            if refresh_floor is None or offset>refresh_floor+1e-9]
         if geometry_only and getattr(self,'independent_warmup_geometry',False):
             # This transient value changes calculation order only.  It is not
             # retained as a clearance certificate: the owner still reruns the
@@ -3093,7 +3148,9 @@ class DynamicPlanner(Static20Planner):
                             maximum_offset_m=getattr(
                                 self,'maximum_clearance_offset_m',.6))
                         hint=parallel_clearance(
-                            candidate,lead['track'],self.body,parallel_age)
+                            candidate,lead['track'],self.body,parallel_age,
+                            source_body_priors=source_body_priors,
+                            source_stamp_ns=source_stamp)
                     except (KeyError,TypeError,ValueError,ShapelyError):
                         hint=None
                 gap=(hint.get('minimum_gap_m') if isinstance(hint,dict)
@@ -3114,22 +3171,42 @@ class DynamicPlanner(Static20Planner):
                     else:
                         selection_ready=(score>=float(
                             hint.get('selection_required_gap_m',.85)))
+                preferred_offset=.5
+                if isinstance(hint,dict):
+                    hinted_preferred=hint.get(
+                        'preferred_repeatable_offset_m',preferred_offset)
+                    if (isinstance(hinted_preferred,
+                            (int,float,np.integer,np.floating)) and
+                            not isinstance(hinted_preferred,(bool,np.bool_)) and
+                            math.isfinite(float(hinted_preferred)) and
+                            float(hinted_preferred)>=0.):
+                        preferred_offset=float(hinted_preferred)
+                repeatable_width=(proven and
+                    offset>=preferred_offset-1e-9)
                 if (getattr(self,'mixed_traffic_normal_enabled',False) and
                         offset!=0. and not (
                             PHASE_F_MINIMUM_PARALLEL_OFFSET_M<=offset<=
                             PHASE_F_MAXIMUM_PARALLEL_OFFSET_M)):
                     continue
                 ranked.append((option,offset,hint,score,ordinal,proven,
-                    selection_ready))
-            # Prefer the smallest candidate that also carries the repeated-
-            # view reserve.  A merely .7 m-proven smaller candidate cannot
-            # displace it: r10 showed that its remaining gap can be consumed
-            # while drawing alongside. Hints only order immutable geometry;
-            # the owner repeats the current proof below before ENTRY.
-            jobs=[(option,offset,hint) for option,offset,hint,_,_,_,_ in sorted(
-                ranked,key=lambda row:((0,row[1],-row[3],row[4]) if row[6]
-                    else ((1,row[1],-row[3],row[4]) if row[5]
-                    else (2,-row[3],row[4],row[4]))))]
+                    selection_ready,repeatable_width))
+            # Prefer the smallest candidate that already carries the
+            # repeated-view reserve.  If none is ready in this immutable
+            # view, start at the smallest proven repeatable-width offset and
+            # increase only as map/body preparation rejects it.  Scanning
+            # from 1.0 m downward consumed usable link distance on boundary
+            # checks before reaching the 0.5--0.6 m candidates.  Subpreferred
+            # candidates still fall back to largest measured gap so refresh
+            # cannot become pinned on a 0.2 m .7 m-only path.  This changes
+            # search order only: every candidate still has to pass map/body/
+            # PP preparation, and the owner repeats the full current-source
+            # selection, rear and timed-traffic proofs before ENTRY.
+            jobs=[(option,offset,hint)
+                for option,offset,hint,_,_,_,_,_ in sorted(ranked,
+                    key=lambda row:((0,row[1],-row[3],row[4]) if row[6]
+                        else ((1,row[1],-row[3],row[4]) if row[7]
+                        else ((2,-row[3],-row[1],row[4]) if row[5]
+                        else (3,-row[3],-row[1],row[4])))))]
         for option,offset,priority_hint in jobs:
             if option.hops!=1 or option.pair is None or option.exit_reason:continue
             check=dict(lane=option.lane_id,clearance_offset_m=offset);checks.append(check)
@@ -3159,7 +3236,10 @@ class DynamicPlanner(Static20Planner):
                 # the owner proves the SAME reservation on its current input.
                 check['parallel_clearance_deferred_to_owner']=True
             else:
-                parallel=parallel_clearance(pair,lead['track'],self.body,parallel_age);check['parallel_reservation']=parallel
+                parallel=parallel_clearance(pair,lead['track'],self.body,
+                    parallel_age,source_body_priors=source_body_priors,
+                    source_stamp_ns=source_stamp)
+                check['parallel_reservation']=parallel
                 if not parallel['proven']:check['rejected']='D_PARALLEL_CLEARANCE_RESERVATION_UNPROVEN';continue
                 if not self._parallel_selection_ready(parallel):check['rejected']='D_PARALLEL_SELECTION_RESERVE_UNPROVEN';continue
             if not geometry_only:
@@ -3185,7 +3265,39 @@ class DynamicPlanner(Static20Planner):
                     (APPROACH_M if getattr(
                         self,'maximum_rear_traffic_speed_kmh',30.)>=60.
                         else PREPARED_APPROACH_M))
-            try:m=maneuver(pair,pose,kwargs['actual_curvature'],self._dynamic_speed(),lead['track'],self.body,minimum_handoff_tail_m=self._rollout_distance(self._dynamic_speed())+3.,initial_speed_kmh=kwargs['speed_kmh'],entry_speed_kmh=entry_speed_kmh,approach_m=approach_m,geometry_only=independent_geometry,maximum_prepared_approach_m=(PHASE_F_PREPARED_APPROACH_M if phase_f_preparation else PREPARED_APPROACH_M),transition_reduction_m=(PHASE_F_TRANSITION_REDUCTION_M if phase_f_preparation else 0.))
+            maneuver_options=dict(minimum_handoff_tail_m=
+                self._rollout_distance(self._dynamic_speed())+3.,
+                initial_speed_kmh=kwargs['speed_kmh'],
+                entry_speed_kmh=entry_speed_kmh,approach_m=approach_m,
+                geometry_only=independent_geometry,
+                maximum_prepared_approach_m=(PHASE_F_PREPARED_APPROACH_M
+                    if phase_f_preparation else PREPARED_APPROACH_M))
+            transition_reduction=(INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M
+                if phase_f_preparation else 0.)
+            try:
+                m=maneuver(pair,pose,kwargs['actual_curvature'],
+                    self._dynamic_speed(),lead['track'],self.body,
+                    transition_reduction_m=transition_reduction,
+                    **maneuver_options)
+            except ManeuverInfeasible as error:
+                retry=(_minimum_hold_transition_reduction(error)
+                    if independent_geometry and not phase_f_preparation
+                    else None)
+                if retry is None:
+                    check['rejected']=str(error)
+                    check['infeasible_context']=getattr(error,'context',{})
+                    continue
+                check['adaptive_hold_transition_reduction_m']=retry
+                check['adaptive_hold_original_context']=dict(error.context)
+                try:
+                    m=maneuver(pair,pose,kwargs['actual_curvature'],
+                        self._dynamic_speed(),lead['track'],self.body,
+                        transition_reduction_m=retry,**maneuver_options)
+                except ValueError as retry_error:
+                    check['rejected']=str(retry_error)
+                    check['infeasible_context']=getattr(
+                        retry_error,'context',{})
+                    continue
             except ValueError as error:
                 check['rejected']=str(error);check['infeasible_context']=getattr(error,'context',{});continue
             m['lane_clearance_offset_m']=offset
@@ -3195,8 +3307,9 @@ class DynamicPlanner(Static20Planner):
                 if m['entry_end_s']<end<m['return_end_s']]
             paired_evidence=getattr(pair,
                 'native_paired_handoff_evidence',None)
-            if crossed and not (getattr(
-                    self,'mixed_traffic_normal_enabled',False) and
+            if crossed and not ((getattr(
+                    self,'mixed_traffic_normal_enabled',False) or getattr(
+                    self,'independent_warmup_geometry',False)) and
                     isinstance(paired_evidence,dict) and
                     paired_evidence.get('basis')==
                     'EXACT_RECIPROCAL_ORDINARY_PAIRED_SUCCESSOR_PREFIX' and
@@ -3342,6 +3455,14 @@ class DynamicPlanner(Static20Planner):
                 entry*.6+prevalidation_reserve+2.5)
             owner_approach=min(PHASE_F_PREPARED_APPROACH_M,
                 max(PREPARED_APPROACH_M,owner_required))
+        prepared_reduction=(proposal.get('dynamic') or {}).get(
+            'transition_reduction_m',
+            INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M)
+        if (isinstance(prepared_reduction,bool) or not isinstance(
+                prepared_reduction,(int,float)) or not math.isfinite(
+                prepared_reduction) or not 0.<=prepared_reduction<=
+                INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M):
+            prepared_reduction=INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M
         try:
             plan=maneuver(pair,pose,kwargs['actual_curvature'],
                 self._dynamic_speed(),lead['track'],self.body,
@@ -3351,7 +3472,10 @@ class DynamicPlanner(Static20Planner):
                 entry_speed_kmh=self._entry_speed(),
                 approach_m=owner_approach,geometry_only=False,
                 maximum_prepared_approach_m=PHASE_F_PREPARED_APPROACH_M,
-                transition_reduction_m=PHASE_F_TRANSITION_REDUCTION_M,
+                transition_reduction_m=(
+                    INDEPENDENT_PREPARED_TRANSITION_REDUCTION_M
+                    if getattr(self,'mixed_traffic_normal_enabled',False)
+                    else prepared_reduction),
                 owner_current_pose_rebuild=True)
         except ValueError as error:
             self.dynamic_debug['proposal_rejected']=str(error)
@@ -3586,9 +3710,12 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug['proposal_rejected']='D_PREPARED_GENERATION_CHANGED';return False
         pair=proposal.get('pair');current_link=kwargs.get('current_link_id')
         if proposal['current_link']!=current_link:
+            paired_continuation_enabled=(getattr(
+                self,'mixed_traffic_normal_enabled',False) or getattr(
+                self,'independent_warmup_geometry',False))
             continued=phase_f_prepared_link_continuation(pair,
-                proposal['current_link'],current_link,getattr(
-                    self,'mixed_traffic_normal_enabled',False))
+                proposal['current_link'],current_link,
+                paired_continuation_enabled)
             if not continued:
                 self.dynamic_debug['proposal_rejected']=\
                     'D_PREPARED_CURRENT_LINK_CHANGED';return False
@@ -3622,7 +3749,9 @@ class DynamicPlanner(Static20Planner):
                     'D_TRAFFIC_SOURCE_STALE'
                 return False
             parallel=parallel_clearance(pair,lead['track'],self.body,
-                max(0.,measured_age))
+                max(0.,measured_age),source_body_priors=
+                    _parallel_source_body_priors(value,lead['track']),
+                source_stamp_ns=source_stamp)
             self.dynamic_debug['current_parallel_reservation']=parallel
             if not parallel['proven']:
                 self.dynamic_debug['proposal_rejected']=\
@@ -4297,12 +4426,15 @@ class DynamicPlanner(Static20Planner):
         return (self.network,getattr(self.network,'boundaries',None),getattr(self.network,'road_corridor',None),self.config,self.body)
     def _retain_phase_f_pair_for_owner_rebuild(self,proposal,debug_key,
             preserve_warmed_owner=False):
-        if not getattr(self,'mixed_traffic_normal_enabled',False):
+        if not (getattr(self,'mixed_traffic_normal_enabled',False) or
+                getattr(self,'independent_warmup_geometry',False)):
             return False
-        # The map-proved lane pair remains valid when only its pose-relative
-        # executable prefix is consumed.  Keep no old motion permission: the
-        # serialized owner must rebuild from the next current pose and repeat
-        # every live/raw/rear/map/controller gate before ENTRY.
+        # The map-proved lane pair remains valid in D/F when only its
+        # pose-relative executable prefix is consumed.  Keep no old motion
+        # permission: the serialized owner must rebuild from the next current
+        # pose and repeat every live/raw/rear/map/controller gate before
+        # ENTRY.  This is limited to the independent geometry path; legacy
+        # synchronous D behavior remains unchanged.
         proposal['regenerate_from_current_owner']=True
         proposal['owner_regenerated_path']=False
         proposal['command_ready_owner_path']=False
@@ -4327,7 +4459,8 @@ class DynamicPlanner(Static20Planner):
     def _warm_phase_f_rear_retry_owner_rebuild(self,proposal,pose,lead,
             value,kwargs,debug_key):
         """Prepare no permission while the next rear epoch is in flight."""
-        if (not getattr(self,'mixed_traffic_normal_enabled',False) or
+        if (not (getattr(self,'mixed_traffic_normal_enabled',False) or
+                getattr(self,'independent_warmup_geometry',False)) or
                 proposal.get('owner_regenerated_path') is not True):
             return False
         future=self._schedule_phase_f_owner_plan(
@@ -4425,11 +4558,21 @@ class DynamicPlanner(Static20Planner):
             if self.dynamic_debug.get('proposal_rejected')=='D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN':
                 self._proposal_future=pending
                 self.dynamic_debug['prepared_geometry_retained_for_current_parallel_selection_reserve']=True
-                if getattr(self,'mixed_traffic_normal_enabled',False):
-                    self._prepare_refresh_proposal_if_idle(
-                        reference,groups,pose,lead,value,kwargs)
-                    self.dynamic_debug[
-                        'prepared_geometry_refresh_for_current_parallel_selection_reserve']=True
+                # The retained path grants no permission, but its lateral
+                # offset was ranked against an older partial vehicle view.
+                # A later, wider face can still prove the base .7 m gap while
+                # failing the unchanged .85 m repeated-view selection reserve.
+                # Re-rank immutable alternatives from the latest owner pose in
+                # every mode so a larger already-configured offset can be
+                # considered.  All current-source parallel, rear, body, map,
+                # PP and timed-traffic gates still run before ENTRY.
+                current_offset=getattr(proposal.get('pair'),
+                    'clearance_offset_m',0.)
+                self._prepare_refresh_proposal_if_idle(
+                    reference,groups,pose,lead,value,kwargs,
+                    clearance_offset_exclusive_floor_m=current_offset)
+                self.dynamic_debug[
+                    'prepared_geometry_refresh_for_current_parallel_selection_reserve']=True
                 return False
             if self.dynamic_debug.get('proposal_rejected')=='D_FRESH_PASSING_SPACE_UNPROVEN':
                 recovery=getattr(self,'_phase_f_longitudinal_recovery',None) or {}
@@ -4461,6 +4604,53 @@ class DynamicPlanner(Static20Planner):
                     and recovery.get('lateral_permission') is False
                     and recovery.get('entry_permission') is False)
                 if not refresh:
+                    if (getattr(self,'independent_warmup_geometry',False)
+                            and not getattr(
+                                self,'mixed_traffic_normal_enabled',False)):
+                        # D must keep retrying the unchanged current rear
+                        # proof, but a usable rear epoch can arrive only after
+                        # the fixed approach has advanced.  Keep the current
+                        # owner path as the fast retry and prepare exactly one
+                        # no-permission latest-pose replacement in parallel.
+                        # If this is still the map-only worker path, force its
+                        # first owner rebuild on the next cycle.  Once an owner
+                        # path exists, the consumed-path branch adopts only
+                        # the warmed replacement and repeats every live/raw/
+                        # rear/map/controller gate before ENTRY.
+                        if proposal.get('owner_regenerated_path') is True:
+                            owner_dynamic=proposal.get('dynamic',{})
+                            approach_end=owner_dynamic.get('approach_end_s')
+                            pair=proposal.get('pair')
+                            remaining=(float(approach_end)-
+                                pair.original_index.project(pose[:2])
+                                if pair is not None and isinstance(
+                                    approach_end,(int,float,
+                                        np.integer,np.floating)) and
+                                    not isinstance(approach_end,bool) and
+                                    math.isfinite(float(approach_end))
+                                else -math.inf)
+                            travel_speed=max(float(kwargs['speed_kmh']),
+                                self._entry_speed())/3.6
+                            warm_at=2.5+travel_speed*(.6+getattr(
+                                self,'active_source_reserve_s',.4))
+                            if remaining<=warm_at:
+                                self._warm_phase_f_rear_retry_owner_rebuild(
+                                    proposal,pose,lead,value,kwargs,
+                                    'current_rear_coverage_owner_rebuild_warmed')
+                            else:
+                                self.dynamic_debug[
+                                    'current_rear_owner_rebuild_deferred']=dict(
+                                        remaining_approach_m=remaining,
+                                        warm_at_remaining_m=warm_at,
+                                        motion_permission=False,
+                                        entry_permission=False)
+                        else:
+                            proposal['regenerate_from_current_owner']=True
+                            self.dynamic_debug[
+                                'current_rear_coverage_owner_rebuild_required']=dict(
+                                    motion_permission=False,
+                                    entry_permission=False,
+                                    every_live_rear_source_gate_required_again=True)
                     self._proposal_future=pending
                     self.dynamic_debug[
                         'prepared_geometry_retained_for_current_rear_proof']=True
@@ -4599,12 +4789,23 @@ class DynamicPlanner(Static20Planner):
         self._proposal_refresh_map_context=None
         self.dynamic_debug['refreshed_geometry_promoted']=True
         return True
-    def _prepare_refresh_proposal_if_idle(self,reference,groups,pose,lead,value,kwargs):
+    def _prepare_refresh_proposal_if_idle(self,reference,groups,pose,lead,value,
+            kwargs,clearance_offset_exclusive_floor_m=None):
         if (getattr(self,'_proposal_refresh_future',None) is None and
                 self._lane_snapshot is not None):
             self._proposal_refresh_map_context=self._map_identity()
+            task_kwargs=kwargs
+            if clearance_offset_exclusive_floor_m is not None:
+                # A current owner rejection proves only that this candidate
+                # lacks the unchanged repeated-view reserve.  Keep all lower
+                # offsets out of this one immutable refresh so the worker can
+                # test the next configured map-safe alternative.  The result
+                # still grants no permission and every live gate reruns.
+                task_kwargs=dict(kwargs,
+                    proposal_clearance_offset_exclusive_floor_m=float(
+                        clearance_offset_exclusive_floor_m))
             self._proposal_refresh_future=self._proposal_task(
-                reference,pose,lead,value,kwargs)
+                reference,pose,lead,value,task_kwargs)
         self.dynamic_debug['geometry_refresh_pending']=\
             self._proposal_refresh_future is not None
     def _prepare_proposal_if_idle(self,reference,groups,pose,lead,value,kwargs):

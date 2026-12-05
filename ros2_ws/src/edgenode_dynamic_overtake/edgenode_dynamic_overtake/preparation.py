@@ -237,13 +237,15 @@ def prepare(probe,static_records,reference,groups,pose,lead,value,kwargs,generat
             probe.dynamic_debug.get('candidates',[])),lane_options=lane_options,
         # The worker-built path is immutable, non-executable geometry. Keep
         # its exact map/corridor certificate for the first owner admission.
-        # Phase F preparation may take several seconds under the full A~F
-        # stack. Rebuild its pose-relative trajectory exactly once when the
-        # serialized owner first adopts the immutable lane pair; later
+        # Independent preparation may take several seconds while NORMAL keeps
+        # following the lead. Rebuild its pose-relative trajectory exactly
+        # once, after the current parallel reservation has passed, when the
+        # serialized owner adopts the immutable map-proved lane pair. Later
         # source-only retries freeze that owner path and never shift HOLD or
-        # RETURN again. D/E retain the worker path unchanged.
+        # RETURN again. This grants no permission: all current rear, body,
+        # map, controller and timed-traffic gates still run below the owner.
         regenerate_from_current_owner=bool(accepted and getattr(
-            probe,'mixed_traffic_normal_enabled',False)),
+            probe,'independent_warmup_geometry',False)),
         prepared_path_owner_adoptable=bool(accepted),
         parallel_clearance_deferred_to_owner=bool(accepted and getattr(probe,'independent_warmup_geometry',False)),
         generation=generation,current_link=kwargs.get('current_link_id'),

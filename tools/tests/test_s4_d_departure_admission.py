@@ -311,8 +311,11 @@ def test_tracking_permission_waits_disabled_and_rejects_motion_or_new_hold(monke
             return SimpleNamespace(
                 now=lambda:SimpleNamespace(nanoseconds=int(self.t*1e9)))
     monkeypatch.setattr(admission.time,'monotonic',lambda:monitor.t)
-    monitor=Monitor();proof=admission.await_tracking_motion_permission(monitor)
+    monitor=Monitor();progress=[]
+    proof=admission.await_tracking_motion_permission(
+        monitor,progress=lambda:progress.append(monitor.i))
     assert proof['success'] and proof['positive_motion_before_permission'] is False
+    assert progress==list(range(1,monitor.i+1))
     monitor=Monitor('observer_order')
     monkeypatch.setattr(admission.time,'monotonic',lambda:monitor.t)
     proof=admission.await_tracking_motion_permission(monitor)

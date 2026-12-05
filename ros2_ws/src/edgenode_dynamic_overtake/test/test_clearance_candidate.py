@@ -2,6 +2,9 @@
 import pytest
 from edgenode_dynamic_overtake.lane_clearance import clearance_pair,parallel_clearance
 from edgenode_dynamic_overtake.trajectory import transition_length
+from edgenode_dynamic_overtake.trajectory import ManeuverInfeasible
+from edgenode_dynamic_overtake.planner import (
+    _minimum_hold_transition_reduction)
 from edgenode_planning.lane_geometry import LanePair
 
 
@@ -22,6 +25,16 @@ def test_transition_reserves_full_lateral_distance_ratio_for_body_heading():
     original=pair();shifted=clearance_pair(original,.5)
     assert transition_length(shifted,(5.,0.,0.),20.) == pytest.approx(
         transition_length(original,(5.,0.,0.),20.)*4./3.5)
+
+
+def test_hold_retry_uses_only_the_shortage_and_keeps_two_metre_bound():
+    shortage=ManeuverInfeasible('D_GEOMETRY_HOLD_SPACE_UNPROVEN',
+        entry_end_s=80.,latest_return_start_s=90.,minimum_hold_m=12.)
+    assert _minimum_hold_transition_reduction(shortage)==pytest.approx(1.02)
+    excessive=ManeuverInfeasible('D_GEOMETRY_HOLD_SPACE_UNPROVEN',
+        entry_end_s=80.,latest_return_start_s=85.,minimum_hold_m=12.)
+    assert _minimum_hold_transition_reduction(excessive) is None
+    assert _minimum_hold_transition_reduction(ValueError('other')) is None
 
 
 def test_parallel_reservation_uses_current_age_without_relaxing_threshold_or_bound():
@@ -48,6 +61,51 @@ def test_parallel_reservation_uses_current_age_without_relaxing_threshold_or_bou
     assert fresh['source_age_s']==.1 and fresh['source_age_bound_s']==.6
     with pytest.raises(ValueError):parallel_clearance(
         shifted,track,sonata_geometry(),.600001)
+
+
+def test_same_source_two_axis_body_prior_sweeps_current_center_before_credit():
+    import numpy as np
+    from edgenode_planning.vehicle_geometry import sonata_geometry
+    track=dict(id=7,center_xy=(35.,0.),velocity_xy_mps=(2.4,0.),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        heading_rad=0.,road_motion_conditioned=True,
+        covariance=np.diag([.01,.01,.005,.005]).tolist())
+    shifted=clearance_pair(pair(),.5)
+    ordinary=parallel_clearance(shifted,track,sonata_geometry(),.1)
+    proof=dict(basis='SAME_SOURCE_FULLY_OBSERVED_BODY_PRIOR_V1',
+        source_ns=123,track_id=7,center_xy=[35.,.08],heading_rad=0.,
+        all_current_raw_support_contained=True,observed_position_axes=2,
+        length_m=4.93,width_m=2.12,prior_expansion_m=0.)
+    observed=parallel_clearance(shifted,track,sonata_geometry(),.1,
+        source_body_priors=(proof,),source_stamp_ns=123)
+    assert observed['minimum_gap_m']<ordinary['minimum_gap_m']
+    assert observed['required_gap_m']==.7
+    assert observed['candidate_selection_required_gap_m']==.85
+    assert observed['selection_ready']
+    assert observed['live_prediction_repeatability_reserve_m']==0.
+    assert observed['repeated_view_evolution_reserve_m']==.35
+    assert observed['source_body_prior_repeatability_credit_m']==.35
+    assert observed['source_body_prior_repeatability_ready']
+    assert observed['source_body_prior_filter_center_swept']
+
+
+def test_stale_or_incomplete_body_prior_never_changes_repeatability_reserve():
+    import numpy as np
+    from edgenode_planning.vehicle_geometry import sonata_geometry
+    track=dict(id=7,center_xy=(35.,0.),velocity_xy_mps=(2.4,0.),
+        vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,
+        heading_rad=0.,road_motion_conditioned=True,
+        covariance=np.diag([.01,.01,.005,.005]).tolist())
+    proof=dict(basis='SAME_SOURCE_FULLY_OBSERVED_BODY_PRIOR_V1',
+        source_ns=122,track_id=7,center_xy=[35.,.08],heading_rad=0.,
+        all_current_raw_support_contained=True,observed_position_axes=2,
+        length_m=4.93,width_m=2.12,prior_expansion_m=0.)
+    result=parallel_clearance(clearance_pair(pair(),.5),track,
+        sonata_geometry(),.1,source_body_priors=(proof,),
+        source_stamp_ns=123)
+    assert result['candidate_selection_required_gap_m']==1.2
+    assert result['live_prediction_repeatability_reserve_m']==.35
+    assert not result['source_body_prior_repeatability_ready']
 
 
 def test_sub_half_metre_candidate_compensates_missing_offset_with_extra_gap():

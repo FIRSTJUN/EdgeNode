@@ -209,7 +209,7 @@ def await_departure_admission(monitor,timeout_s=5.):
     raise DepartureAdmissionError(rows)
 
 
-def await_tracking_motion_permission(monitor,timeout_s=5.):
+def await_tracking_motion_permission(monitor,timeout_s=5.,progress=None):
     """Prove release of the outer tracking gate without allowing motion.
 
     ``phase_d_runtime`` is published at 1 Hz.  A cached positive sample cannot
@@ -225,6 +225,7 @@ def await_tracking_motion_permission(monitor,timeout_s=5.):
     last_runtime_receipt=initial_runtime_receipt
     while time.monotonic()-started<timeout_s:
         monitor.spin(.05)
+        if progress is not None:progress()
         if hasattr(monitor,'admit_latest_supervision'):
             monitor.admit_latest_supervision()
         values=monitor.values

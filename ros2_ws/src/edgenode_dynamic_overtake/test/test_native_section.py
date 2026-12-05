@@ -89,6 +89,26 @@ def test_phase_f_keeps_paired_return_inside_full_normal_handoff_preview():
     assert normal.native_handoff_evidence['extension_m']==16.
 
 
+def test_independent_d_uses_only_proven_bounded_paired_successor():
+    pair,network,reference=scene();planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.network=network;planner.mixed_traffic_normal_enabled=False
+    planner.independent_warmup_geometry=True
+    planner.native_global_handoff_m=12.
+
+    lateral=planner._native_entry_section(pair)
+    assert lateral.length==176.
+    assert lateral.native_paired_handoff_evidence['extension_m']==12.
+
+    # D keeps its original first-section contract when either reciprocal
+    # successor cannot be proved exactly; nearby lanes are never inferred.
+    network.neighbor=lambda identifier,side:{
+        ('a','left'):'b',('b','right'):'a',
+        ('c','left'):'d'}.get((identifier,side))
+    fallback=planner._native_entry_section(pair)
+    assert fallback.length==164.
+    assert not hasattr(fallback,'native_paired_handoff_evidence')
+
+
 def test_single_section_is_the_identical_existing_pair():
     pair,network,reference=scene();pair.ids=pair.ids[:1]
     assert first_native_section(pair,network)is pair
