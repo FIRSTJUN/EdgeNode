@@ -132,28 +132,42 @@ def test_timed_prediction_rejects_actual_body_conflict_and_stale_tracks():
     assert not assess(points,(0.,0.,0.),20.,[t],body,now_ns=1_700_000_000,source_ns=1_000_000_000)['ready']
 
 def test_stale_track_needs_a_hard_speed_reachability_proof_to_be_irrelevant():
-    points=[(float(i),0.,0.) for i in range(121)];body=sonata_geometry()
-    far=dict(lead(),center_xy=(100.,0.),state_source_ns=1_650_000_000,
+    points=[(float(i),0.,0.) for i in range(151)];body=sonata_geometry()
+    source=2_000_000_000;observed=source-993_000_000
+    far=dict(lead(),id=3,center_xy=(84.7,0.),
+        velocity_xy_mps=(3.922,0.),covariance=np.diag((.64,.64,.1,.1)).tolist(),
+        observed_ns=observed,state_source_ns=source,
         missed=True,motion='MOVING',road_motion_conditioned=True,
         velocity_valid=True)
-    options=dict(now_ns=1_700_000_000,source_ns=1_650_000_000,
-        maximum_stale_track_speed_kmh=60.)
-    result=assess(points,(0.,0.,0.),20.,[far],body,**options)
+    options=dict(now_ns=source+145_000_000,source_ns=source,horizon_s=2.,
+        margin_m=.4,maximum_stale_track_speed_kmh=60.)
+    result=assess(points,(0.,0.,0.),30.,[far],body,**options)
     assert result['ready']
     proof=result['stale_track_reachability_proofs'][0]
     assert proof['reason']=='D_STALE_TRACK_OUTSIDE_PHYSICAL_REACH'
     assert not proof['stale_prediction_used_as_free_space']
-    near=dict(far,center_xy=(40.,0.))
-    blocked=assess(points,(0.,0.,0.),20.,[near],body,**options)
+    assert proof['filter_translation_m']==pytest.approx(3.894546,abs=1e-6)
+    assert proof['unrestricted_physical_reach_m']==pytest.approx(
+        60/3.6*(1.138+2.),abs=1e-6)
+    near=dict(far,center_xy=(75.,0.))
+    blocked=assess(points,(0.,0.,0.),30.,[near],body,**options)
     assert not blocked['ready']
     assert blocked['reason']=='D_TRAFFIC_TRACK_STALE'
     assert blocked['stale_track_reachability']['reason']==\
         'D_STALE_TRACK_CAN_REACH_TIMED_SWEEP'
     too_fast=dict(far,velocity_xy_mps=(20.,0.))
-    assert not assess(points,(0.,0.,0.),20.,[too_fast],body,**options)['ready']
+    assert not assess(points,(0.,0.,0.),30.,[too_fast],body,**options)['ready']
+    uncertain=dict(far,covariance=np.diag((16.,16.,.1,.1)).tolist())
+    assert not assess(points,(0.,0.,0.),30.,[uncertain],body,**options)['ready']
+    protected=assess(points,(0.,0.,0.),30.,[far],body,
+        **dict(options,protected_track_ids=(3,)))
+    assert not protected['ready']
+    assert protected['stale_track_reachability']['reason']==\
+        'D_STALE_TRACK_PROTECTED'
     # The packet source itself never receives this exception.
-    assert assess(points,(0.,0.,0.),20.,[far],body,now_ns=1_700_000_000,
-        source_ns=900_000_000,maximum_stale_track_speed_kmh=60.)['reason']==\
+    assert assess(points,(0.,0.,0.),30.,[far],body,now_ns=source+145_000_000,
+        source_ns=source-700_000_000,
+        maximum_stale_track_speed_kmh=60.)['reason']==\
         'D_TRAFFIC_SOURCE_STALE'
 
 def test_road_motion_keeps_acceleration_response_but_reduces_lateral_noise_and_accepts_a_real_turn():
@@ -1013,6 +1027,14 @@ def test_phase_f_preparation_brake_settles_without_weakening_safety_braking():
     assert phase_f_preparation_brake_limit(30.,29.,.8)==.8
 
 
+def test_time_reacquisition_brake_damps_only_mild_overspeed():
+    from edgenode_dynamic_overtake.guarded_control import (\
+        time_reacquisition_brake_limit)
+    assert time_reacquisition_brake_limit(4.,5.36,.2)==.10
+    assert time_reacquisition_brake_limit(4.,3.9,.2)==.2
+    assert time_reacquisition_brake_limit(4.,6.,.2)==.2
+
+
 def test_phase_f_preparation_brake_scope_requires_exact_nonblocked_normal_target(monkeypatch):
     import json,rclpy
     from std_msgs.msg import String
@@ -1036,6 +1058,32 @@ def test_phase_f_preparation_brake_scope_requires_exact_nonblocked_normal_target
             phase_f_longitudinal_preparation=True,
             phase_f_preparation_target_kmh=30.))))
         node.control_loop();assert seen[-1]==.8
+    finally:node.destroy_node();rclpy.shutdown()
+
+
+def test_time_reacquisition_brake_scope_is_dynamic_nonblocked_only(monkeypatch):
+    import json,rclpy
+    from std_msgs.msg import String
+    from edgenode_control.control_node import ControlNode
+    from edgenode_dynamic_overtake.guarded_control import GuardedControl
+    rclpy.init();node=GuardedControl();seen=[]
+    try:
+        normal=node.get_parameter('low_speed_max_brake_cmd').value
+        monkeypatch.setattr(ControlNode,'control_loop',lambda self:seen.append(
+            self.get_parameter('low_speed_max_brake_cmd').value))
+        node.current_speed_kmh=5.36;node.target_speed_kmh=4.
+        node.d_debug(String(data=json.dumps(dict(
+            selected_strategy='DYNAMIC_OVERTAKE',state='AVOID_ENTRY',
+            blocked=False,time_reacquisition=True))))
+        node.control_loop();assert seen[-1]==.10
+        node.d_debug(String(data=json.dumps(dict(
+            selected_strategy='DYNAMIC_OVERTAKE',state='AVOID_ENTRY',
+            blocked=True,time_reacquisition=True))))
+        node.control_loop();assert seen[-1]==normal
+        node.d_debug(String(data=json.dumps(dict(
+            selected_strategy='NORMAL',state='NORMAL',blocked=False,
+            time_reacquisition=True))))
+        node.control_loop();assert seen[-1]==normal
     finally:node.destroy_node();rclpy.shutdown()
 
 

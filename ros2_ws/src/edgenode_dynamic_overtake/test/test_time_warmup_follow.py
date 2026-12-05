@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from edgenode_dynamic_overtake.planner import DynamicPlanner
+from edgenode_dynamic_overtake.planner import (
+    DynamicPlanner,TIME_HOLD_REACQUISITION_SPEED_KMH)
 from edgenode_planning.dynamic_traffic import following_speed_kmh
 
 
@@ -198,7 +199,7 @@ def test_plan_keeps_continuation_lateral_closed_until_native_time_reacquired(
     assert captured['lead'] is lead
     assert captured['reason'] == 'D_KINEMATIC_TIME_REACQUISITION'
     proof = planner.dynamic_debug['kinematic_time_reacquisition']
-    assert proof['speed_cap_kmh'] == 5.
+    assert proof['speed_cap_kmh'] == TIME_HOLD_REACQUISITION_SPEED_KMH
     assert proof['precision_limit_unchanged'] == .15
     assert not proof['lateral_permission'] and not proof['entry_permission']
 
@@ -447,7 +448,7 @@ def test_phase_f_continuation_stays_below_native_reacquisition_speed():
         REFERENCE, (), POSE, dict(motion_authorized=True), lead=lead,
         reason='D_KINEMATIC_TIME_REACQUISITION')
 
-    assert result['speed_cap_kmh'] == 5.
+    assert result['speed_cap_kmh'] == TIME_HOLD_REACQUISITION_SPEED_KMH
     proof = planner.dynamic_debug['kinematic_time_reacquisition']
     assert proof['precision_limit_unchanged'] == .15
     assert proof['current_raw_lead_and_normal_safety_unchanged'] is True

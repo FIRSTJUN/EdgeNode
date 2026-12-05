@@ -206,7 +206,7 @@ def test_low_speed_gap_carries_only_last_native_rate_at_worst_present_precision(
 def test_low_speed_continuation_tampering_never_creates_reported_time(mutation):
     _,_,_,value=low_speed_continuation_fixture()
     evidence=value['kinematic_time'];proof=evidence['low_speed_continuation']
-    if mutation=='age':proof['age_s']=3.000000001
+    if mutation=='age':proof['age_s']=LOW_SPEED_CONTINUATION_MAX_AGE_NS/1e9+1e-9
     elif mutation=='speed':proof['reported_speed_mps']=1.700000001
     elif mutation=='anchor_source':proof['anchor_source_ns']+=1
     elif mutation=='rate':evidence['rate']+=.001
@@ -227,6 +227,23 @@ def test_low_speed_continuation_expires_and_relocation_clears_its_anchor():
     assert h.add(current+50_000_000,(1000.,1000.),0.)
     assert h._last_native_estimate is None
     assert h.estimate_with_recovery_sources(current+50_000_000) is None
+
+
+def test_low_speed_continuation_keeps_fail_closed_deceleration_plus_native_window():
+    h,anchor_source,current,_=low_speed_continuation_fixture()
+    position=h.rows[-1][1]
+    # A301 r231 needed 5.46 s to pass the native estimator's 0.5 m/s floor
+    # after fail-closed braking and a live-conflict retry. Preserve the full
+    # 2.4 s fixed-window opportunity plus bounded scheduling margin without
+    # treating any carried source as native evidence.
+    reacquisition_end=anchor_source+8_500_000_000
+    for source in range(current+50_000_000,reacquisition_end+1,50_000_000):
+        h.add(source,position,0.)
+    continuation=h.estimate_with_recovery_sources(reacquisition_end)
+    assert continuation is not None
+    assert continuation['low_speed_continuation']['age_s']==8.5
+    assert continuation['rate_std']==.15
+    assert 'recovery_validation_sources' not in continuation
 
 
 @pytest.mark.parametrize('dimensions',[2,4])

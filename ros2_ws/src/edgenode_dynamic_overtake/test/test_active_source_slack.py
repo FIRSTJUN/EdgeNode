@@ -182,7 +182,7 @@ def test_unmeasured_rear_proof_bootstraps_without_guessing_physical_cost():
     # requires 0.4 s on that same source after all measured work completes.
 
 
-def test_final_rear_refresh_never_waits_on_the_realtime_owner():
+def test_final_rear_refresh_never_waits_for_a_future_sensor_epoch():
     now=1_400_000_000;source=[1_000_000_000]
     ray=SimpleNamespace(source_ns=source[0])
     coverage=dict(auxiliary_ready=True,auxiliary_source_ns=source[0],
@@ -214,6 +214,41 @@ def test_final_rear_refresh_never_waits_on_the_realtime_owner():
     assert result['bounded_wait'] is False
     assert waited==[]
     assert node._d_rear_commit_wait_after_source_ns==source[0]
+
+
+def test_final_rear_refresh_adopts_only_an_inflight_bounded_decode():
+    source=1_000_000_000;now=1_400_000_000
+    ray=SimpleNamespace(source_ns=source)
+    coverage=dict(auxiliary_ready=True,auxiliary_source_ns=source,
+        evidence_published_ns=source,
+        rear_sensors=[dict(name='rear',ray=ray)])
+    rear=dict(coverage);advanced=[];joined=[]
+    def join():
+        joined.append(True)
+        fresh=now-50_000_000
+        coverage['auxiliary_source_ns']=fresh
+        coverage['evidence_published_ns']=fresh
+        ray.source_ns=fresh
+        rear['evidence_published_ns']=fresh
+        return True
+    node=SimpleNamespace(rear=rear,
+        _d_final_rear_cost=ValidationBudget(0.,0.),
+        _d_active_minimum_source_slack_s=.4,
+        _d_rear_commit_wait_after_source_ns=None,
+        _d_rear_decode_required=True,
+        _advance_rear_decode=lambda required:advanced.append(required),
+        _await_rear_decode_for_commit=join,
+        coverage=lambda **kwargs:coverage,
+        sensor_guard=SimpleNamespace(max_age_ns=600_000_000,
+            timeout_ns=600_000_000),
+        get_clock=lambda:SimpleNamespace(
+            now=lambda:SimpleNamespace(nanoseconds=now)))
+    result=DynamicPlanningNode._refresh_rear_for_final_proof(node)
+    assert result['ready_for_physical_proof'] is True
+    assert result['bounded_wait'] is True
+    assert result['adopted_newer_epoch'] is True
+    assert result['available_source_reserve_s']==pytest.approx(.55)
+    assert joined==[True] and advanced==[True,True]
 
 
 def test_final_rear_commit_wait_watermark_never_renews_source_time():

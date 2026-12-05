@@ -350,6 +350,46 @@ def test_phase_f_scene_memory_handoff_adopts_only_current_mature_owner():
     assert proof['full_live_path_body_pp_and_traffic_validation_required'] is True
 
 
+def test_phase_f_proven_split_handoff_adopts_current_short_moving_lead_face():
+    source=4_000_000_000;owner,alias=split_bridge_tracks(source)
+    alias.update(motion='MOVING',missed=False,usable=True,
+        velocity_valid=True,road_motion_conditioned=True,frames=7,
+        motion_sigma_mps=.12,velocity_xy_mps=[1.45,.02],
+        observed_ns=source,state_source_ns=source)
+    target,proof=_phase_f_lead_handoff_target([owner,alias],[dict(
+        alias_id=5,owner_id=3,kind='same_body_split')],3,source,True)
+
+    assert target['id']==5 and target['missed'] is False
+    assert target['covariance'][0][0]>alias['covariance'][0][0]
+    assert proof['basis']=='SCENE_MEMORY_PROVEN_SPLIT_MOVING_HANDOFF'
+    assert proof['previous_lead_id']==3 and proof['current_lead_id']==5
+    assert proof['identity_edge_established_while_unknown'] is True
+    assert proof['current_raw_solids_preserved'] is True
+    assert proof['full_live_path_body_pp_and_traffic_validation_required'] is True
+
+
+@pytest.mark.parametrize('mutation',[
+    'alias_missed','alias_immature','alias_stale','alias_unconditioned',
+    'opposite_motion','ambiguous',
+])
+def test_phase_f_proven_split_lead_handoff_fails_closed(mutation):
+    source=4_000_000_000;owner,alias=split_bridge_tracks(source)
+    alias.update(motion='MOVING',missed=False,usable=True,
+        velocity_valid=True,road_motion_conditioned=True,frames=7,
+        motion_sigma_mps=.12,velocity_xy_mps=[1.45,.02],
+        observed_ns=source,state_source_ns=source)
+    rows=[dict(alias_id=5,owner_id=3,kind='same_body_split')]
+    if mutation=='alias_missed':alias['missed']=True
+    elif mutation=='alias_immature':alias['frames']=4
+    elif mutation=='alias_stale':alias['observed_ns']-=1
+    elif mutation=='alias_unconditioned':alias['road_motion_conditioned']=False
+    elif mutation=='opposite_motion':alias['velocity_xy_mps']=[-1.45,0.]
+    else:rows.append(dict(alias_id=6,owner_id=3,kind='same_body_split'))
+
+    assert _phase_f_lead_handoff_target(
+        [owner,alias],rows,3,source,True)==(None,None)
+
+
 @pytest.mark.parametrize('mutation',[
     'disabled','wrong_kind','owner_missed','owner_stale','owner_immature',
 ])
@@ -906,7 +946,9 @@ def test_phase_f_same_body_split_survives_alternating_face_misses():
     assert memory.debug['current_raw_solids'] == 2
 
 
-def test_phase_f_proven_split_survives_short_moving_fit_at_view_boundary():
+@pytest.mark.parametrize('road_conditioned',[False,True])
+def test_phase_f_proven_split_survives_short_moving_fit_at_view_boundary(
+        road_conditioned):
     source=2_550_000_000
     owner=tracked_body(1,(10.,0.),source,mature=True)
     partial=tracked_body(2,(10.6,.1),source,mature=False)
@@ -928,7 +970,7 @@ def test_phase_f_proven_split_survives_short_moving_fit_at_view_boundary():
     owner_missed=dict(owner,missed=True,age_s=.4,
         state_source_ns=later,center_xy=[10.4,0.])
     partial_moving=dict(partial,motion='MOVING',missed=False,usable=True,
-        velocity_valid=True,road_motion_conditioned=True,frames=5,
+        velocity_valid=True,road_motion_conditioned=road_conditioned,frames=5,
         motion_sigma_mps=.8,velocity_xy_mps=[1.1,.01],
         observed_ns=later,state_source_ns=later,age_s=0.,
         center_xy=[10.8,.1])

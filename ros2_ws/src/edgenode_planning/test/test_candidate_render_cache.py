@@ -41,9 +41,22 @@ def test_not_ready_debug_keeps_runtime_fingerprint(node):
 
     control=json.loads(node.avoidance_control_state_pub.publish.call_args.args[0].data)
     assert control==dict(selected_strategy=None,state='BLOCKED',blocked=True,
+        phase_f_longitudinal_preparation=False,
+        phase_f_preparation_target_kmh=None,time_reacquisition=False,
         kinematic_time_hold=False,committed_path_braking_hold=False)
     debug=json.loads(node.avoidance_debug_pub.publish.call_args.args[0].data)
     assert debug['implementation_sha256']==node.avoidance_planner._implementation_sha256
+
+
+def test_armed_debug_keeps_dynamic_completion_counter(node):
+    result=dict(state='NORMAL',stage='NORMAL',points=[(0.,0.,0.),
+        (1.,0.,0.)],blocked=False,active=True,dynamic_completed=1)
+    with patch.object(node,'lane_candidate_visualization_allowed',
+            return_value=False):
+        node.publish_avoidance(result)
+
+    debug=json.loads(node.avoidance_debug_pub.publish.call_args.args[0].data)
+    assert debug['dynamic_completed']==1
 
 
 def test_active_zero_speed_fixed_path_explicitly_retains_braking_steering(node):
@@ -54,3 +67,13 @@ def test_active_zero_speed_fixed_path_explicitly_retains_braking_steering(node):
         node.avoidance_control_state_pub.publish.call_args.args[0].data)
     assert control['committed_path_braking_hold'] is True
     assert control['blocked'] is False
+
+
+def test_active_time_reacquisition_is_forwarded_only_on_bounded_control_state(node):
+    node.publish_avoidance(dict(state='AVOID_ENTRY',points=[(0.,0.,0.),
+        (1.,0.,0.)],blocked=False,active=True,speed_cap_kmh=4.,
+        selected_strategy='DYNAMIC_OVERTAKE',dynamic_debug=dict(
+            tracking_reacquisition=dict(active=True))))
+    control=json.loads(
+        node.avoidance_control_state_pub.publish.call_args.args[0].data)
+    assert control['time_reacquisition'] is True

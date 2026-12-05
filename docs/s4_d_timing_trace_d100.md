@@ -544,3 +544,15 @@ r10은 제어 입력 실패가 아니었다. 실제 경로 추종 오차는 작�
 r215는 출발 직후 ROS가 accel 0.6을 약 1.2초간 29.97Hz로 발행했는데 MORAI 실제 입력은 이전 brake 0.65에 고정되어 최고속도 0km/h로 중단됐다. `/ctrl_cmd` 발행자/구독자 1/1, Wi-Fi 바인딩, control_node UDP drop 0, MORAI Auto 모드를 확인했으므로 알고리즘 출력 실패로 분류하지 않는다. ROS-native P/Keyboard→D/Auto 재초기화도 명령 소비를 복구하지 못했고 Ego가 1.71m/s로 움직여 기존 SDK 비상 제동을 1회 사용했다. 최종 실제 속도 0.0000205m/s·brake 0.8·D단 정지를 확인한 뒤 소유 통합 Launch PID1596040만 종료했으며 `/ctrl_cmd` 발행자는 0이다. 사용자 MORAI Launcher/Simulator에는 신호를 보내지 않았다.
 
 사용자 보고 NVIDIA 드라이버 불일치와 심각한 MORAI 렉으로 호스트 재부팅이 필요하다. 미검증 항목은 최신 command-ready/source-retry 경로와 0.08 준비 제동의 A301 실제 전이, A301 반복 성공, 이후 정적·동적·혼합 통합 주행, 최종 경량화/반복 검증, 장애물 없는 정상 기본 주행 한 바퀴 ROS bag 저장이다. 재부팅 뒤 새 원시 센서와 실제 ROS 제어 ACK를 다시 확인하기 전에는 주행하지 않는다.
+
+### 2026-12-05 재부팅 후 A301 RETURN→NORMAL 실주행 완료
+
+사용자가 재부팅 뒤 원시 센서 수신과 DDS 연결을 이미 확인했으므로 이를 반복하지 않고, 단일 통합 스택의 실제 명령 변화 응답과 출발 조건만 확인했다. ROS-native 재배치는 제어 세션을 끊는 Actor transform 대신 기존 `MultiEgoSetting` 경로를 사용했다. r239의 감독 정지에서 ROS 명령이 accel 0.6에서 brake 0.65로 바뀔 때 실제 MORAI throttle/brake 응답이 함께 바뀌었고 `actual_ack_supervised_stop.success=true`였다. `/ctrl_cmd` 발행자는 1개였다.
+
+`/tmp/s4_dynamic_f_post_reboot_a301_239`에서 A301은 최고 57.8809km/h로 `NORMAL→AVOID_ENTRY→AVOID_HOLD→RETURN→NORMAL`을 실제 완료했다. ENTRY/RETURN/동적 완료 카운터는 각각 1이고, NORMAL 복귀 뒤 3.0486초 유지했으며 최종 검증은 `MORAI_F_60_MIXED_TRAFFIC_OVERTAKE_RETURN_NORMAL` 성공이다. 최종 후방 속도 경계와 추가 이동 차량 36 source도 입증됐다. 실제 정지·brake 0.65 ACK 뒤 원래 장면을 복원했고, 최종 `enable_drive=false`, 실제 brake 0.8 및 정지를 확인했다. Launcher와 Simulator에는 종료·재시작·신호를 보내지 않았다.
+
+실주행 1,019표본의 `matched_source_age_sec`는 p99 0.180965초·최대 0.212173초로 0.35초 운영 지표와 0.6초 안전 한도 안이다. 직접 tracking health는 p99 0.101208초·최대 0.125577초로 후방 ±0.2초 동기화 및 0.6초 runtime gate 안이다. 별도 `tracking_permission_runtime_age_s`는 1Hz 진단 토픽 나이이며 생산 freshness clock이 아니고 감독 상한도 1.5초다. 경로오차는 전체 p99 0.124318m, 5km/h 초과 p99 0.083439m·최대 0.107346m다. 전체 최대 0.273703m는 속도 0.005km/h의 ENTRY 정지·재출발 경로 전환 표본이며, 0.15m 초과 표본은 모두 4.7km/h 미만이었다.
+
+실패 r235에서 첫 짧은 MOVING frame이 road-conditioned가 되기 전에 같은 차체 split identity edge가 사라지는 원인을 확인했다. identity 보존만 첫 짧은 frame까지 유지하고 실제 handoff 허가는 여전히 현재 road-conditioned source를 요구하도록 수정했다. r236~r238의 final-rear source/refresh/coverage 경합에는 현재 검증 경로를 유지하면서 허가 없는 최신-pose owner rebuild를 미리 준비하고, 경로 소비 뒤 모든 live/rear/source gate를 다시 수행하도록 수정했다. 관련 split identity/handoff 집중 10개, final-rear fast-path/warm-backup 집중 5개와 패키지 빌드가 통과했고 안전 기준은 완화하지 않았다.
+
+A301 미검증 항목은 해소됐다. 다음은 최신 통합 코드의 정적 장애물 회피 반복 실주행이며, 기본 주행 재개발이나 추가 90초 정지 검사는 수행하지 않는다.

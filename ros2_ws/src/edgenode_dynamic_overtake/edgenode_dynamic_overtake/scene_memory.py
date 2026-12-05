@@ -380,14 +380,15 @@ def _same_split_alias(record,track,owners):
             track.get('velocity_valid') is False):
         return same_face
     # A face which was first proved to overlap the mature owner may acquire a
-    # short MOVING fit just before leaving the LiDAR view.  Keep that exact
-    # identity edge while its measured body and direction remain coincident;
-    # otherwise the older owner and newer face become two stale vehicles and
-    # alternate STOP permission at the ROI boundary.  This does not remove
-    # either source footprint or turn a miss into a current observation.
+    # short MOVING fit one source before road conditioning becomes ready.
+    # Keep only that exact identity edge while its measured body and direction
+    # remain coincident; the active handoff separately requires a current,
+    # road-conditioned source before it can affect motion. Otherwise the edge
+    # is deleted in that one-source transition and cannot be recovered after
+    # conditioning becomes ready. This does not remove either source
+    # footprint or turn a miss into a current observation.
     return bool(same_face and track.get('motion')=='MOVING' and
         track.get('usable') and track.get('velocity_valid') is True and
-        track.get('road_motion_conditioned') is True and
         _coincident_motion(track,owner,1_200_000_000))
 
 

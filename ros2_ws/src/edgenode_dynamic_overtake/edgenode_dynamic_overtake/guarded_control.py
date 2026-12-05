@@ -13,6 +13,8 @@ from .provenance import implementation_sha256
 PHASE_F_PREPARATION_BRAKE_CMD=.08
 PHASE_F_PREPARATION_SOFT_OVERSPEED_KMH=4.
 PHASE_F_PREPARATION_FULL_BRAKE_OVERSPEED_KMH=6.
+TIME_REACQUISITION_SETTLING_BRAKE_CMD=.10
+TIME_REACQUISITION_FULL_BRAKE_OVERSPEED_KMH=2.
 
 
 def phase_f_preparation_brake_limit(target_kmh,current_kmh,normal_limit):
@@ -35,6 +37,20 @@ def phase_f_preparation_brake_limit(target_kmh,current_kmh,normal_limit):
         ratio*(normal_limit-PHASE_F_PREPARATION_BRAKE_CMD))
 
 
+def time_reacquisition_brake_limit(target_kmh,current_kmh,normal_limit):
+    """Damp only the mild overspeed cycle of the capped time reacquisition."""
+    values=(target_kmh,current_kmh,normal_limit)
+    if (not all(isinstance(value,(int,float)) and not isinstance(value,bool)
+            for value in values) or not all(math.isfinite(value)
+            for value in values) or target_kmh<=0. or normal_limit<=0.):
+        return normal_limit
+    overspeed=current_kmh-target_kmh
+    if (overspeed<0. or
+            overspeed>=TIME_REACQUISITION_FULL_BRAKE_OVERSPEED_KMH):
+        return normal_limit
+    return min(normal_limit,TIME_REACQUISITION_SETTLING_BRAKE_CMD)
+
+
 class _HoldBrakePublisher:
     """Retain D path steering with the proven stopped brake command."""
     def __init__(self,original):self.original=original
@@ -52,6 +68,8 @@ class GuardedControl(ControlNode):
         self._phase_f_longitudinal_preparation=False
         self._phase_f_preparation_target_kmh=None
         self._phase_f_preparation_brake_limit=None
+        self._d_time_reacquisition=False
+        self._d_time_reacquisition_brake_limit=None
         self._d_time_hold_path_steering=False
         self._d_committed_path_braking_hold=False
         super().__init__()
@@ -80,6 +98,10 @@ class GuardedControl(ControlNode):
         strategy=value.get('selected_strategy')
         if strategy=='DYNAMIC_OVERTAKE':
             self._d_active=True
+            self._d_time_reacquisition=bool(
+                value.get('time_reacquisition') is True and
+                value.get('state') in ('AVOID_ENTRY','AVOID_HOLD','RETURN') and
+                not value.get('blocked',False))
             self._d_time_hold_path_steering=bool(
                 value.get('kinematic_time_hold') is True
                 and value.get('state') in ('AVOID_ENTRY','AVOID_HOLD','RETURN')
@@ -91,12 +113,18 @@ class GuardedControl(ControlNode):
         elif strategy is not None:
             self._d_active=False;self._d_time_hold_path_steering=False
             self._d_committed_path_braking_hold=False
+            self._d_time_reacquisition=False
     def get_parameter(self,name):
         parameter=super().get_parameter(name)
         if (self._d_in_control and
                 self._phase_f_preparation_brake_limit is not None and
                 name=='max_brake_cmd'):
             return Parameter(name,value=self._phase_f_preparation_brake_limit)
+        if (self._d_in_control and
+                self._d_time_reacquisition_brake_limit is not None and
+                name=='low_speed_max_brake_cmd'):
+            return Parameter(
+                name,value=self._d_time_reacquisition_brake_limit)
         if self._d_in_control and self._d_active and name in ('max_front_steer_normalized','normal_max_front_steer_normalized'):
             limit=command_limit(self.current_speed_kmh,self.target_speed_kmh,
                 super().get_parameter('wheelbase_m').value,super().get_parameter('max_wheel_angle_rad').value,parameter.value)
@@ -114,6 +142,14 @@ class GuardedControl(ControlNode):
             normal_limit=super().get_parameter('max_brake_cmd').value
             self._phase_f_preparation_brake_limit=\
                 phase_f_preparation_brake_limit(
+                    target,self.current_speed_kmh,normal_limit)
+        if (self._d_time_reacquisition and
+                isinstance(target,(int,float)) and
+                isinstance(self.current_speed_kmh,(int,float))):
+            normal_limit=super().get_parameter(
+                'low_speed_max_brake_cmd').value
+            self._d_time_reacquisition_brake_limit=\
+                time_reacquisition_brake_limit(
                     target,self.current_speed_kmh,normal_limit)
         hold_steering=(self._d_active and
             self._d_committed_path_braking_hold
@@ -135,6 +171,7 @@ class GuardedControl(ControlNode):
             self._avoidance_state=state;self.pure_pursuit=original
             self.target_speed_kmh=target;self.ctrl_pub=publisher
             self._phase_f_preparation_brake_limit=None
+            self._d_time_reacquisition_brake_limit=None
             self._d_in_control=False
     def publish_envelope(self):
         limit=command_limit(self.current_speed_kmh,self.target_speed_kmh,self.get_parameter('wheelbase_m').value,
@@ -143,6 +180,9 @@ class GuardedControl(ControlNode):
             speed_kmh=self.current_speed_kmh,target_kmh=self.target_speed_kmh,lateral_command_mps2=LATERAL_COMMAND_MPS2,
             speed_reserve_kmh=SPEED_RESERVE_KMH,prediction_time_sec=D_PREDICTION_TIME_SEC,
             time_hold_path_steering=self._d_time_hold_path_steering,
+            time_reacquisition=self._d_time_reacquisition,
+            time_reacquisition_settling_brake_cmd=
+                TIME_REACQUISITION_SETTLING_BRAKE_CMD,
             committed_path_braking_hold=
                 self._d_committed_path_braking_hold,
             time_hold_stationary_limit_kmh=TIME_HOLD_STATIONARY_LIMIT_KMH,

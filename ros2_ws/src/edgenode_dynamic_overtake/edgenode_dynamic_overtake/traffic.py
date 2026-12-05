@@ -57,9 +57,9 @@ def _stale_track_outside_reachable_sweep(track,ego_envelope,*,now_ns,
     """Prove that one retained stale track cannot reach this timed sweep.
 
     No stale prediction is treated as current free-space evidence.  Starting
-    from the filter centre at ``source_ns``, the bound pays once for every
-    metre the retained centre could have moved since its last observation and
-    again for every metre the physical vehicle could have moved through now
+    from the filter centre at ``source_ns``, the bound pays for its exact
+    constant-velocity translation since the last observation, then separately
+    pays the configured physical speed bound from that observation through now
     and the complete maneuver horizon.  Direction is unrestricted.  Missing
     provenance, covariance or a measured speed above the configured physical
     bound therefore remains fail-closed.
@@ -106,8 +106,16 @@ def _stale_track_outside_reachable_sweep(track,ego_envelope,*,now_ns,
     position_uncertainty=2.*math.sqrt(max(0.,float(eigenvalues[-1])))
     centre_clearance=Polygon(ego_envelope).distance(Point(center))
     body_radius=math.hypot(length/2.,width/2.)
-    reachable_radius=(speed_bound*(source_prediction_age+track_age+horizon_s)+
-        body_radius+position_uncertainty+margin_m)
+    # A missed Track state is propagated to ``state_source_ns`` with its
+    # unchanged filter velocity.  Its centre translation is therefore the
+    # measured speed times ``source_prediction_age``; charging the physical
+    # maximum for this bookkeeping translation a second time would duplicate
+    # the already unrestricted physical reach from ``observed_ns``.  The
+    # latter remains the hard speed bound for the entire age plus horizon.
+    filter_translation=measured_speed*source_prediction_age
+    physical_reach=speed_bound*(track_age+horizon_s)
+    reachable_radius=(filter_translation+physical_reach+body_radius+
+        position_uncertainty+margin_m)
     return dict(proven=centre_clearance>reachable_radius,
         reason=('D_STALE_TRACK_OUTSIDE_PHYSICAL_REACH' if
             centre_clearance>reachable_radius else
@@ -115,6 +123,8 @@ def _stale_track_outside_reachable_sweep(track,ego_envelope,*,now_ns,
         observed_age_s=track_age,source_prediction_age_s=source_prediction_age,
         horizon_s=horizon_s,maximum_speed_kmh=maximum_speed_kmh,
         measured_speed_mps=measured_speed,
+        filter_translation_m=filter_translation,
+        unrestricted_physical_reach_m=physical_reach,
         centre_clearance_m=float(centre_clearance),
         body_radius_m=body_radius,position_uncertainty_m=position_uncertainty,
         required_clearance_m=reachable_radius,
@@ -122,7 +132,7 @@ def _stale_track_outside_reachable_sweep(track,ego_envelope,*,now_ns,
         source_freshness_limit_unchanged_s=.6)
 
 
-def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std=1.5,horizon_s=2.,margin_m=.25,minimum_speed_kmh=None,maximum_stale_track_speed_kmh=None):
+def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std=1.5,horizon_s=2.,margin_m=.25,minimum_speed_kmh=None,maximum_stale_track_speed_kmh=None,protected_track_ids=()):
     from .physical_state_forecast import PHYSICAL_BASES,TRACK_KEY,PreparedProjection
     age=(now_ns-source_ns)/1e9
     if not -.05<=age<=.6:return dict(ready=False,reason='D_TRAFFIC_SOURCE_STALE')
@@ -150,10 +160,14 @@ def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std
         track_age=(now_ns-track['observed_ns'])/1e9
         if track_age<=.6:
             fresh_tracks.append(track);continue
-        proof=_stale_track_outside_reachable_sweep(track,ego_envelope,
-            now_ns=now_ns,source_ns=source_ns,horizon_s=horizon_s,
-            margin_m=margin_m,
-            maximum_speed_kmh=maximum_stale_track_speed_kmh)
+        if track.get('id') in protected_track_ids:
+            proof=dict(proven=False,reason='D_STALE_TRACK_PROTECTED',
+                track=track.get('id'))
+        else:
+            proof=_stale_track_outside_reachable_sweep(track,ego_envelope,
+                now_ns=now_ns,source_ns=source_ns,horizon_s=horizon_s,
+                margin_m=margin_m,
+                maximum_speed_kmh=maximum_stale_track_speed_kmh)
         if not proof['proven']:
             return dict(ready=False,reason='D_TRAFFIC_TRACK_STALE',
                 track=track.get('id'),stale_track_reachability=proof)

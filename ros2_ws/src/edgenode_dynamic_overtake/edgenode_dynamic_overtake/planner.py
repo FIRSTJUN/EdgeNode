@@ -42,9 +42,13 @@ from .physical_state_forecast import SOURCE_CLOCK,PHYSICAL_BASES,select_basis
 from .kinematic_time import BASIS as KINEMATIC_TIME_BASIS,LONG_WINDOW as KINEMATIC_LONG_WINDOW
 from .native_handoff import MAXIMUM_NATIVE_HANDOFF_EXTENSION_M
 
-TIME_HOLD_REACQUISITION_SPEED_KMH=5.0
+# r222 measured a 6.39 km/h actual peak from the former 5 km/h command,
+# crossing the unchanged 1.7 m/s continuation ceiling before the 2.4 s native
+# window completed.  Keep more than 2 km/h of closed-loop overshoot margin
+# instead of widening that evidence ceiling.
+TIME_HOLD_REACQUISITION_SPEED_KMH=4.0
 TIME_HOLD_STATIONARY_LIMIT_KMH=.15
-TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH=4.5
+TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH=3.5
 PHASE_F_MINIMUM_PARALLEL_OFFSET_M=.95
 PHASE_F_MAXIMUM_PARALLEL_OFFSET_M=.95
 # Keep the lateral return boundary one metre inside the separately certified
@@ -584,18 +588,47 @@ def _phase_f_lead_split_bridge(tracks,lead_id,source_ns,enabled):
 
 def _phase_f_lead_handoff_target(tracks,alias_owners,lead_id,source_ns,
         enabled):
-    """Adopt only a current mature owner from SceneMemory's identity proof."""
+    """Adopt only a current owner from SceneMemory's identity proof.
+
+    A normal handoff uses a fully mature replacement.  A previously proved
+    same-body UNKNOWN split may also become a short current MOVING face before
+    the old lead's missed lease ends.  Reuse the stricter timed-prediction
+    handoff for that transition so lead ownership and collision prediction do
+    not disagree about the same physical body.
+    """
     if (not enabled or type(lead_id)is not int or type(source_ns)is not int or
             not isinstance(alias_owners,list)):
         return None,None
     rows=[row for row in alias_owners if isinstance(row,dict) and
         row.get('alias_id')==lead_id and row.get('kind')=='track_handoff' and
         type(row.get('owner_id'))is int and row['owner_id']!=lead_id]
-    if len(rows)!=1:return None,None
-    owner_id=rows[0]['owner_id']
-    candidates=[track for track in tracks if track.get('id')==owner_id]
-    if len(candidates)!=1:return None,None
-    owner=candidates[0];sigma=owner.get('motion_sigma_mps')
+    split_rows=[row for row in alias_owners if isinstance(row,dict) and
+        row.get('owner_id')==lead_id and row.get('kind')=='same_body_split' and
+        type(row.get('alias_id'))is int and row['alias_id']!=lead_id]
+    if len(rows)+len(split_rows)!=1:return None,None
+    by_id={track.get('id'):track for track in tracks}
+    if split_rows:
+        alias_id=split_rows[0]['alias_id'];owner=by_id.get(lead_id)
+        alias=by_id.get(alias_id)
+        if (not isinstance(alias,dict) or alias.get('missed') is not False or
+                alias.get('observed_ns')!=source_ns):
+            return None,None
+        handed=_phase_f_prediction_moving_split_handoff(
+            owner,alias,source_ns)
+        if handed is None:return None,None
+        return handed,dict(ready=True,
+            basis='SCENE_MEMORY_PROVEN_SPLIT_MOVING_HANDOFF',
+            previous_lead_id=lead_id,current_lead_id=alias_id,
+            source_ns=source_ns,current_owner_observed=True,
+            identity_edge_established_while_unknown=True,
+            covariance_encloses_both_identity_centres=True,
+            same_body_motion_continuity_required=True,
+            current_raw_solids_preserved=True,
+            missing_vehicle_is_not_free_space=True,
+            full_live_path_body_pp_and_traffic_validation_required=True)
+    owner_id=rows[0]['owner_id'];owner=by_id.get(owner_id)
+    if not isinstance(owner,dict):return None,None
+    sigma=owner.get('motion_sigma_mps')
     try:covariance=np.asarray(owner['covariance'],dtype=float)
     except (KeyError,TypeError,ValueError):return None,None
     if (owner.get('missed') is not False or owner.get('usable') is not True or
@@ -1714,6 +1747,31 @@ class DynamicPlanner(Static20Planner):
             self._time_uncertainty_hold_events.append(event)
             del self._time_uncertainty_hold_events[:-16]
         return True
+    def begin_low_speed_time_reacquisition(self,source_ns,session):
+        """Own a continuation immediately, before it can outrun its bound.
+
+        A tracking or traffic hold can slow an already committed maneuver below
+        the native estimator's observability floor without first creating a
+        time-uncertainty hold.  The carried rate is valid only inside its fixed
+        low-speed envelope, so start capped reacquisition as soon as that
+        continuation appears.  This is not a zero-speed hold and grants no
+        recovery source; every live planning gate still runs below.
+        """
+        if self.dynamic is None:return False
+        if self._time_uncertainty_reacquisition_active:return True
+        source_ns=source_ns if type(source_ns)is int else None
+        self._time_uncertainty_reacquisition_active=True
+        self._time_uncertainty_hold_session=session
+        self._time_uncertainty_hold_source_ns=source_ns
+        self._time_uncertainty_validation_sources=[]
+        self._time_uncertainty_hold_events.append(dict(
+            kind='low_speed_continuation_reacquisition',source_ns=source_ns,
+            session=session,zero_speed_required=False,
+            speed_cap_kmh=TIME_HOLD_REACQUISITION_SPEED_KMH,
+            continuation_counts_as_native_recovery=False,
+            full_live_validation_required=True,precision_limit_unchanged=.15))
+        del self._time_uncertainty_hold_events[:-16]
+        return True
     def validate_time_uncertainty_recovery(self,source_ns,session,
             recovery_validation_sources=None,now_ns=None):
         """Require three newer sources that passed the unchanged time gate.
@@ -1966,14 +2024,16 @@ class DynamicPlanner(Static20Planner):
         return result
     def _phase_f_adaptive_live_prediction(self,path,pose,prediction_speed,
             prediction_tracks,prediction_options,risk,measured_speed):
-        """Re-prove a bounded speed for the already committed F entry.
+        """Re-prove a bounded speed for the committed F pass/hold.
 
-        This applies only to the overtaken lead. A different vehicle, stale
-        evidence, or any non-traffic live fault keeps its original response.
+        This applies only to the overtaken lead before RETURN. A different
+        vehicle, stale evidence, or any non-traffic live fault keeps its
+        original response.  The exact source, horizon and margin are reused;
+        an unresolved conflict still commands the existing zero-speed hold.
         """
         dynamic=getattr(self,'dynamic',None) or {}
         eligible=(getattr(self,'mixed_traffic_normal_enabled',False) and
-            self.state=='AVOID_ENTRY' and
+            self.state in ('AVOID_ENTRY','AVOID_HOLD') and
             risk.get('reason')=='D_PREDICTED_TRAFFIC_CONFLICT' and
             risk.get('track')==dynamic.get('lead_id'))
         if not eligible:return risk,None,False
@@ -3172,7 +3232,7 @@ class DynamicPlanner(Static20Planner):
                     all_original_gates_retained=True,no_current_motion_permission=True)
             if reason:check['rejected']=reason;self.selected=None;self.pair=None;self._road_area=None;self._d_path_corridor=None;continue
             if not geometry_only:
-                risk=assess(m['points'],pose,max(kwargs['speed_kmh'],self._dynamic_speed()),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=measured_speed,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None))
+                risk=assess(m['points'],pose,max(kwargs['speed_kmh'],self._dynamic_speed()),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=measured_speed,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None),protected_track_ids=(lead['track']['id'],))
                 check['timed_prediction']=risk
                 if not risk['ready']:check['rejected']=risk['reason'];self.selected=None;self.pair=None;self._road_area=None;self._d_path_corridor=None;continue
             else:check['timed_permission_not_evaluated']=True
@@ -3455,11 +3515,19 @@ class DynamicPlanner(Static20Planner):
         source_lifetime=.6
         required=(acceleration_distance+current*(source_lifetime+
             PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S)+2.5)
-        maximum_slack=6.+(command*
-            PHASE_F_COMMAND_PREVALIDATION_RESERVE_S
-            if acceleration_distance>0. else 0.)
+        compact_required=(command*(source_lifetime+
+            PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S)+2.5)
+        compact_approach=max(4.,math.ceil(compact_required*2.)/2.)
+        # Reuse only when the frozen onset is within one rear-proof grid step
+        # of the latest-pose command-ready path. A longer prefix can add a new
+        # 2 m row to the unchanged 60 km/h rear sweep (r229 added 70 -> 74 m)
+        # while providing no safety benefit. Compaction remains non-executable
+        # and repeats every current-source/live/rear gate before ENTRY.
+        maximum_extra_prefix_m=2.
         slack=float(remaining_approach_m)-required
-        if slack<0. or slack>maximum_slack:return False
+        if (slack<0. or float(remaining_approach_m)>=
+                compact_approach+maximum_extra_prefix_m):
+            return False
         proposal['command_ready_owner_path']=True
         d['command_ready_owner_path']=True
         self.dynamic_debug['command_ready_owner_continuation']=dict(
@@ -3473,7 +3541,9 @@ class DynamicPlanner(Static20Planner):
                 PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S),
             command_source_retry_reserve_s=
                 PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S,
-            maximum_extra_slack_m=maximum_slack,motion_permission=False,
+            compact_command_ready_approach_m=compact_approach,
+            maximum_extra_prefix_m=maximum_extra_prefix_m,
+            rear_proof_grid_step_m=2.,motion_permission=False,
             entry_permission=False,current_source_revalidation_required=True)
         return True
     def _admit_proposal(self,proposal,reference,groups,pose,lead,value,kwargs):
@@ -4094,7 +4164,7 @@ class DynamicPlanner(Static20Planner):
                 all_other_stale_tracks_fail_closed=True)
         mark=time.perf_counter()
         prediction_speed=max(kwargs['speed_kmh'],command_speed)
-        prediction_options=dict(now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],command_speed),horizon_s=2.3,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None))
+        prediction_options=dict(now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],command_speed),horizon_s=2.3,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None),protected_track_ids=(d['lead_id'],))
         risk=assess(d['points'],pose,prediction_speed,
             prediction_tracks,self.body,**prediction_options)
         self.dynamic_debug['latest_admission_prediction']=risk
@@ -4173,6 +4243,15 @@ class DynamicPlanner(Static20Planner):
                 self.dynamic_debug['proposal_rejected']=\
                     'D_FINAL_REAR_SOURCE_BUDGET_UNPROVEN'
                 self._clear_proposed_selection();return False
+        # A rear-source retry may have warmed a non-executable latest-pose
+        # replacement while this current owner path remained eligible for the
+        # fast path. ENTRY makes that backup irrelevant; discard it without
+        # ever adopting its path or permission.
+        owner_backup=getattr(self,'_owner_regeneration_future',None)
+        if owner_backup is not None:owner_backup.cancel()
+        self._owner_regeneration_future=None
+        self._owner_regeneration_context=None
+        proposal.pop('_rear_retry_owner_rebuild_warmed',None)
         self._phase_f_longitudinal_recovery=None
         self._phase_f_staging_gap=None
         self.dynamic=d;self.state='AVOID_ENTRY';self.reason='';self.entry_commits+=1;self.dynamic_pose=pose;self._last_pose=pose
@@ -4181,7 +4260,8 @@ class DynamicPlanner(Static20Planner):
         return True
     def _map_identity(self):
         return (self.network,getattr(self.network,'boundaries',None),getattr(self.network,'road_corridor',None),self.config,self.body)
-    def _retain_phase_f_pair_for_owner_rebuild(self,proposal,debug_key):
+    def _retain_phase_f_pair_for_owner_rebuild(self,proposal,debug_key,
+            preserve_warmed_owner=False):
         if not getattr(self,'mixed_traffic_normal_enabled',False):
             return False
         # The map-proved lane pair remains valid when only its pose-relative
@@ -4200,10 +4280,30 @@ class DynamicPlanner(Static20Planner):
                 'owner_path_obstacle_certificate_wkb'):
             proposal.pop(key,None)
         owner=getattr(self,'_owner_regeneration_future',None)
-        if owner is not None:owner.cancel()
-        self._owner_regeneration_future=None
-        self._owner_regeneration_context=None
+        if not preserve_warmed_owner:
+            if owner is not None:owner.cancel()
+            self._owner_regeneration_future=None
+            self._owner_regeneration_context=None
+        elif owner is not None:
+            self.dynamic_debug[
+                'rear_retry_warmed_owner_rebuild_preserved']=True
         self.dynamic_debug[debug_key]=True
+        return True
+    def _warm_phase_f_rear_retry_owner_rebuild(self,proposal,pose,lead,
+            value,kwargs,debug_key):
+        """Prepare no permission while the next rear epoch is in flight."""
+        if (not getattr(self,'mixed_traffic_normal_enabled',False) or
+                proposal.get('owner_regenerated_path') is not True):
+            return False
+        future=self._schedule_phase_f_owner_plan(
+            proposal,pose,lead,value,kwargs)
+        if future is None:return False
+        proposal['_rear_retry_owner_rebuild_warmed']=True
+        self.dynamic_debug[debug_key]=dict(
+            pending=not future.done(),motion_permission=False,
+            entry_permission=False,current_pose_at_submission=tuple(
+                float(item) for item in pose),
+            every_live_rear_source_gate_required_again=True)
         return True
     def _try_entry(self,reference,groups,pose,lead,value,kwargs):
         self._promote_refreshed_proposal()
@@ -4358,18 +4458,24 @@ class DynamicPlanner(Static20Planner):
                     'D_PREPARED_APPROACH_CONSUMED',
                     'D_PREPARED_APPROACH_RECOVERY_DISTANCE_UNPROVEN') and \
                     self._retain_phase_f_pair_for_owner_rebuild(proposal,
-                        'prepared_pair_retained_for_consumed_owner_rebuild'):
+                        'prepared_pair_retained_for_consumed_owner_rebuild',
+                        preserve_warmed_owner=bool(proposal.pop(
+                            '_rear_retry_owner_rebuild_warmed',False))):
                 # Reusing the immutable pair avoids a whole geometry search
                 # and preserves its safe lateral offset.  The consumed path
                 # itself is never reused and grants no motion permission.
                 self._proposal_future=pending
                 return False
             if self.dynamic_debug.get('proposal_rejected')=='D_FINAL_REAR_COVERAGE_UNPROVEN':
-                # The first live rear epoch expired during admission. Retain
-                # only immutable geometry and repeat every owner gate on the
-                # next fresh epoch; this cycle grants no ENTRY.
+                # Keep a still-live current-owner path for the immediate
+                # source retry, while warming a no-permission replacement in
+                # parallel. If its onset is consumed, the common consumed
+                # branch collects that already-running replacement.
                 if proposal.get('owner_regenerated_path') is not True:
                     proposal['regenerate_from_current_owner']=True
+                else:self._warm_phase_f_rear_retry_owner_rebuild(
+                    proposal,pose,lead,value,kwargs,
+                    'final_rear_coverage_owner_rebuild_warmed')
                 self._proposal_future=pending
                 self.dynamic_debug[
                     'prepared_geometry_retained_for_final_rear_proof']=True
@@ -4379,13 +4485,16 @@ class DynamicPlanner(Static20Planner):
             if self.dynamic_debug.get('proposal_rejected')==\
                     'D_FINAL_REAR_REFRESH_BUDGET_UNPROVEN':
                 # The refresher has already scheduled a strictly newer rear
-                # epoch. Keep the non-executable map geometry in admission so
-                # that source-ready wakeup can repeat every live proof as soon
-                # as that epoch arrives. Rebuilding the identical geometry
-                # changed the phase to preparation, cleared the wakeup wait,
-                # and consumed the short physical passing opportunity.
+                # epoch. Keep an already current-owner path in admission so
+                # source wakeup can immediately repeat every live proof. A
+                # map-only proposal still needs owner regeneration, while a
+                # later coverage/source-budget/consumed rejection discards a
+                # pose-relative path whose physical proof actually expired.
                 if proposal.get('owner_regenerated_path') is not True:
                     proposal['regenerate_from_current_owner']=True
+                else:self._warm_phase_f_rear_retry_owner_rebuild(
+                    proposal,pose,lead,value,kwargs,
+                    'final_rear_refresh_owner_rebuild_warmed')
                 self._proposal_future=pending
                 self.dynamic_debug[
                     'prepared_geometry_retained_for_final_rear_refresh']=True
@@ -4393,8 +4502,16 @@ class DynamicPlanner(Static20Planner):
                     'prepared_geometry_owner_regeneration_after_rear_wait']=True
                 return False
             if self.dynamic_debug.get('proposal_rejected')=='D_FINAL_REAR_SOURCE_BUDGET_UNPROVEN':
+                # The exact proof succeeded but its epoch lacked the active
+                # reserve. Keep the eligible owner path for a fast newer-
+                # source retry and warm a no-permission current-pose backup.
+                # A consumed onset switches to that backup through the common
+                # rebuild branch; every safety gate still repeats.
                 if proposal.get('owner_regenerated_path') is not True:
                     proposal['regenerate_from_current_owner']=True
+                else:self._warm_phase_f_rear_retry_owner_rebuild(
+                    proposal,pose,lead,value,kwargs,
+                    'final_rear_source_budget_owner_rebuild_warmed')
                 self._proposal_future=pending
                 self.dynamic_debug[
                     'prepared_geometry_retained_for_final_rear_source_budget']=True
@@ -4781,8 +4898,12 @@ class DynamicPlanner(Static20Planner):
             kinematic_time_reacquisition=bool(isinstance(
                 value.get('kinematic_time'),dict) and isinstance(
                 value['kinematic_time'].get('low_speed_continuation'),dict))
+            if self.dynamic is not None and kinematic_time_reacquisition:
+                self.begin_low_speed_time_reacquisition(
+                    value.get('source_stamp_ns'),value.get('tracker_session_id'))
             value=select_basis(converted,getattr(self,'prediction_time_basis',SOURCE_CLOCK))
-            if self.dynamic is not None and self._time_uncertainty_hold_active:
+            if (self.dynamic is not None and self._time_uncertainty_hold_active
+                    and not kinematic_time_reacquisition):
                 return self._time_uncertainty_hold_result(
                     'D_KINEMATIC_TIME_RECOVERY_VALIDATION')
         lead=self._lead(value,reference,pose)
@@ -4954,7 +5075,7 @@ class DynamicPlanner(Static20Planner):
                 aliases=prediction_aliases,
                 only_proven_missed_aliases_excluded=True,
                 all_other_stale_tracks_fail_closed=True)
-        prediction_options=dict(now_ns=now,source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],prediction_command),margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None))
+        prediction_options=dict(now_ns=now,source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],prediction_command),margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None),protected_track_ids=(d['lead_id'],))
         risk=assess(path,pose,prediction_speed,prediction_tracks,self.body,**prediction_options);self.dynamic_debug['live_prediction']=risk
         timing['timed_traffic_ms']=(time.perf_counter()-mark)*1000
         if not risk['ready']:

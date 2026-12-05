@@ -869,17 +869,23 @@ class DynamicPlanningNode(Static20PlanningNode):
                         now_ns=now,source_ns=self.traffic.get('source_stamp_ns'),
                         reason=reason,no_positive_permission=True)
                 elif planner._time_uncertainty_hold_active:
-                    self.target_speed_pub.publish(Float32(data=0.))
                     evidence=self.traffic.get('kinematic_time') or {}
-                    # A bounded low-speed continuation can move only after a
-                    # native three-source release.  It is never itself one of
-                    # the three independent recovery measurements.
+                    # A bounded continuation is never one of the three native
+                    # release measurements.  It may, however, run the complete
+                    # active plan on the already committed path so the existing
+                    # 5 km/h cap can make the fixed native window observable
+                    # again.  Any deferral or failed live gate leaves the
+                    # previously published zero target in force.
                     continuation=evidence.get('low_speed_continuation')
-                    time_hold_cycle=(True if continuation is not None else
-                        not planner.validate_time_uncertainty_recovery(
+                    if continuation is not None:
+                        time_hold_cycle=False
+                    else:
+                        time_hold_cycle=not planner.validate_time_uncertainty_recovery(
                             self.traffic.get('source_stamp_ns'),
                             self.traffic.get('tracker_session_id'),
-                            evidence.get('recovery_validation_sources'),now))
+                            evidence.get('recovery_validation_sources'),now)
+                        if time_hold_cycle:
+                            self.target_speed_pub.publish(Float32(data=0.))
             else:time_hold_cycle=False
             if (not time_hold_cycle and phase=='active' and
                     DynamicPlanningNode._rear_decode_handoff_pending(
@@ -1672,10 +1678,12 @@ class DynamicPlanningNode(Static20PlanningNode):
 
         Rear decoding is independent from the serialized Planning owner. A
         result can finish while the owner performs current-lane, path and
-        timed-traffic checks. Collect a completed mailbox once, but never wait
-        for the next sensor/decode epoch on the real-time owner. Insufficient
-        evidence schedules the existing source wakeup and returns NORMAL; the
-        woken transaction repeats every proof before lateral permission.
+        timed-traffic checks. Collect a completed mailbox once and, when the
+        exact next decode is already running, join it only inside the existing
+        20 ms source-retry bound. Never wait for a future sensor epoch on the
+        real-time owner. Insufficient evidence schedules the existing source
+        wakeup and returns NORMAL; the woken transaction repeats every proof
+        before lateral permission.
         """
         before=getattr(self,'rear',{}).get('evidence_published_ns')
         # A physical cost cannot be learned before one real positive sweep.
@@ -1688,26 +1696,37 @@ class DynamicPlanningNode(Static20PlanningNode):
         proof_budget=estimated_cost if cost_measured else 0.
         active_reserve=self._d_active_minimum_source_slack_s
         required=active_reserve+proof_budget
+        def current():
+            value=self.coverage(minimum_remaining_s=required)
+            rows=value.get('rear_sensors',[])
+            now=self.get_clock().now().nanoseconds;guard=self.sensor_guard
+            sources=[value.get('auxiliary_source_ns')]+[
+                row['ray'].source_ns for row in rows]
+            published=value.get('evidence_published_ns')
+            if (value.get('auxiliary_ready') and rows and
+                    all(type(source)is int for source in sources) and
+                    type(published)is int):
+                remaining=min([
+                    source+guard.max_age_ns-now for source in sources]+[
+                    published+guard.timeout_ns-now])/1e9
+            else:remaining=None
+            return value,remaining
         self._advance_rear_decode(True)
-        value=self.coverage(minimum_remaining_s=required)
-        rows=value.get('rear_sensors',[])
-        now=self.get_clock().now().nanoseconds;guard=self.sensor_guard
-        sources=[value.get('auxiliary_source_ns')]+[
-            row['ray'].source_ns for row in rows]
-        published=value.get('evidence_published_ns')
-        if (value.get('auxiliary_ready') and rows and
-                all(type(source)is int for source in sources) and
-                type(published)is int):
-            remaining=min([
-                source+guard.max_age_ns-now for source in sources]+[
-                published+guard.timeout_ns-now])/1e9
-        else:remaining=None
+        value,remaining=current();bounded_wait=False
+        if (remaining is None or remaining<required):
+            # The expensive owner checks can finish just before an already
+            # running rear decode. Join only that bounded in-flight work; this
+            # neither waits for a new physical frame nor renews any clock.
+            bounded_wait=bool(self._await_rear_decode_for_commit())
+            if bounded_wait:
+                self._advance_rear_decode(True)
+                value,remaining=current()
         if remaining is not None and remaining>=required:
             after=getattr(self,'rear',{}).get('evidence_published_ns')
             return dict(ready_for_physical_proof=True,
                 adopted_newer_epoch=(type(after)is int and
                     (type(before)is not int or after>before)),
-                bounded_wait=False,evidence_published_ns=after,
+                bounded_wait=bounded_wait,evidence_published_ns=after,
                 available_source_reserve_s=remaining,
                 required_source_reserve_s=required,
                 measured_proof_budget_s=proof_budget,
@@ -1718,7 +1737,7 @@ class DynamicPlanningNode(Static20PlanningNode):
         after=getattr(self,'rear',{}).get('evidence_published_ns')
         return dict(adopted_newer_epoch=(
             type(after)is int and (type(before)is not int or after>before)),
-            ready_for_physical_proof=False,bounded_wait=False,
+            ready_for_physical_proof=False,bounded_wait=bounded_wait,
             evidence_published_ns=after,
             available_source_reserve_s=remaining,
             required_source_reserve_s=required,

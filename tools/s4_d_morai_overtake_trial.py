@@ -942,7 +942,8 @@ try:
     f_deceleration_seen=True
     f_min_decelerated_speed_kmh=min(f_min_decelerated_speed_kmh,ego_speed)
    rear_rows=[]
-   if isinstance(dynamic_debug.get('latest_rear'),dict):rear_rows.append(dynamic_debug['latest_rear'])
+   for rear_key in ('latest_rear','final_rear'):
+    if isinstance(dynamic_debug.get(rear_key),dict):rear_rows.append(dynamic_debug[rear_key])
    rear_rows.extend(candidate['rear'] for candidate in dynamic_debug.get('candidates',[])
        if isinstance(candidate,dict) and isinstance(candidate.get('rear'),dict))
    if any(rear.get('proven') and rear.get('maximum_rear_speed_kmh',0.)>=59.9

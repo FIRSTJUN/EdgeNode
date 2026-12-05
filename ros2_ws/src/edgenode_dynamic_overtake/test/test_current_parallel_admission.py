@@ -186,15 +186,21 @@ def test_owner_path_becomes_command_ready_without_replacing_live_path():
     assert not p._retain_command_ready_owner_continuation(
         proposal,proposal['dynamic'],8.,28.5,30.)
     assert proposal['command_ready_owner_path'] is False
-    assert p._retain_command_ready_owner_continuation(
+    assert not p._retain_command_ready_owner_continuation(
         proposal,proposal['dynamic'],15.,28.5,30.)
+    assert proposal['command_ready_owner_path'] is False
+    assert p._retain_command_ready_owner_continuation(
+        proposal,proposal['dynamic'],14.,28.5,30.)
     assert proposal['command_ready_owner_path'] is True
     assert proposal['dynamic']['command_ready_owner_path'] is True
     assert proposal.get('command_ready_compaction') is not True
     assert p.dynamic is None and p.state=='NORMAL'
     proof=p.dynamic_debug['command_ready_owner_continuation']
-    assert proof['remaining_approach_m']==15.
-    assert proof['required_approach_m']<15.
+    assert proof['remaining_approach_m']==14.
+    assert proof['required_approach_m']<14.
+    assert proof['compact_command_ready_approach_m']==12.5
+    assert proof['maximum_extra_prefix_m']==2.
+    assert proof['rear_proof_grid_step_m']==2.
     assert proof['active_source_reserve_s']==.4
     assert proof['command_source_retry_reserve_s']==.6
     assert not proof['motion_permission'] and not proof['entry_permission']
@@ -867,14 +873,23 @@ def test_completed_refresh_atomically_replaces_current_proposal():
     assert p.dynamic_debug['refreshed_geometry_promoted'] is True
 
 
-def test_final_rear_expiry_retains_only_immutable_geometry_for_fresh_owner_cycle():
+def test_final_rear_expiry_keeps_fast_path_and_warms_fresh_owner_cycle():
     p, proposal, path, track, value, kwargs = owner()
-    future = Future(); future.set_result(dict(proposal, checks=[]))
+    prepared=dict(proposal, checks=[], owner_regenerated_path=True,
+        command_ready_owner_path=True, command_ready_compaction=True)
+    future = Future(); future.set_result(prepared)
     p._proposal_future = future; p._proposal_map_context = 'map'
     p.lateral_admission_allowed = True
+    p.mixed_traffic_normal_enabled = True
     p._refresh_normal_bank = lambda kwargs: None
     p._prepare_proposal_if_idle = lambda *args: pytest.fail(
         'Expired live rear evidence must not rebuild immutable geometry')
+    warmed=Future()
+    def warm(*args):
+        p._owner_regeneration_future=warmed
+        p._owner_regeneration_context=('rear-coverage',)
+        return warmed
+    p._schedule_phase_f_owner_plan=warm
 
     def expire_at_commit(*args):
         p.dynamic_debug['proposal_rejected'] = \
@@ -887,18 +902,34 @@ def test_final_rear_expiry_retains_only_immutable_geometry_for_fresh_owner_cycle
     assert p._proposal_future is future
     assert p.dynamic_debug[
         'prepared_geometry_retained_for_final_rear_proof']
-    assert future.result()['regenerate_from_current_owner'] is True
+    assert prepared['owner_regenerated_path'] is True
+    assert prepared['command_ready_owner_path'] is True
+    assert prepared['command_ready_compaction'] is True
+    assert prepared['_rear_retry_owner_rebuild_warmed'] is True
+    assert p.dynamic_debug[
+        'final_rear_coverage_owner_rebuild_warmed']['motion_permission'] is False
     assert p.dynamic is None and p.state == 'NORMAL'
 
 
-def test_final_rear_source_budget_retains_only_immutable_geometry():
+def test_final_rear_source_budget_keeps_fast_path_then_uses_warmed_rebuild():
     p, proposal, path, track, value, kwargs = owner()
-    future = Future(); future.set_result(dict(proposal, checks=[]))
+    prepared=dict(proposal,checks=[],owner_regenerated_path=True,
+        command_ready_owner_path=True,command_ready_compaction=True)
+    prepared['dynamic']=dict(prepared['dynamic'],
+        command_ready_owner_path=True)
+    future = Future(); future.set_result(prepared)
     p._proposal_future = future; p._proposal_map_context = 'map'
     p.lateral_admission_allowed = True
+    p.mixed_traffic_normal_enabled = True
     p._refresh_normal_bank = lambda kwargs: None
     p._prepare_proposal_if_idle = lambda *args: pytest.fail(
         'Live rear budget must retry owner checks without rebuilding geometry')
+    warmed=Future()
+    def warm(*args):
+        p._owner_regeneration_future=warmed
+        p._owner_regeneration_context=('rear-source',)
+        return warmed
+    p._schedule_phase_f_owner_plan=warm
     def reject(*args):
         p.dynamic_debug['proposal_rejected'] = \
             'D_FINAL_REAR_SOURCE_BUDGET_UNPROVEN'
@@ -909,7 +940,27 @@ def test_final_rear_source_budget_retains_only_immutable_geometry():
     assert p._proposal_future is future
     assert p.dynamic_debug[
         'prepared_geometry_retained_for_final_rear_source_budget']
-    assert future.result()['regenerate_from_current_owner'] is True
+    assert prepared['owner_regenerated_path'] is True
+    assert prepared['command_ready_owner_path'] is True
+    assert prepared['command_ready_compaction'] is True
+    assert prepared['_rear_retry_owner_rebuild_warmed'] is True
+    assert p.dynamic_debug[
+        'final_rear_source_budget_owner_rebuild_warmed'][
+            'entry_permission'] is False
+
+    def consumed(*args):
+        p.dynamic_debug['proposal_rejected'] = \
+            'D_PREPARED_APPROACH_CONSUMED'
+        return False
+    p._admit_proposal = consumed
+    assert not p._try_entry(path, (), (6., 0., 0.), dict(track=track),
+                            value, kwargs)
+    assert p._owner_regeneration_future is warmed
+    assert prepared['regenerate_from_current_owner'] is True
+    assert prepared['owner_regenerated_path'] is False
+    assert prepared['command_ready_owner_path'] is False
+    assert prepared['command_ready_compaction'] is False
+    assert p.dynamic_debug['rear_retry_warmed_owner_rebuild_preserved']
 
 
 def test_final_rear_refresh_budget_retains_geometry_for_source_wakeup():
@@ -931,6 +982,39 @@ def test_final_rear_refresh_budget_retains_geometry_for_source_wakeup():
     assert p.dynamic_debug[
         'prepared_geometry_retained_for_final_rear_refresh']
     assert future.result()['regenerate_from_current_owner'] is True
+
+
+def test_final_rear_refresh_budget_keeps_current_owner_path_for_source_wakeup():
+    p, proposal, path, track, value, kwargs = owner()
+    prepared=dict(proposal, checks=[], owner_regenerated_path=True,
+        command_ready_owner_path=True, command_ready_compaction=True)
+    future = Future(); future.set_result(prepared)
+    p._proposal_future = future; p._proposal_map_context = 'map'
+    p.lateral_admission_allowed = True
+    p.mixed_traffic_normal_enabled = True
+    p._refresh_normal_bank = lambda kwargs: None
+    p._prepare_proposal_if_idle = lambda *args: pytest.fail(
+        'Rear source wakeup must retry the current owner path immediately')
+    warmed=Future()
+    def warm(*args):
+        p._owner_regeneration_future=warmed
+        p._owner_regeneration_context=('rear-refresh',)
+        return warmed
+    p._schedule_phase_f_owner_plan=warm
+    def reject(*args):
+        p.dynamic_debug['proposal_rejected'] = \
+            'D_FINAL_REAR_REFRESH_BUDGET_UNPROVEN'
+        return False
+    p._admit_proposal = reject
+    assert not p._try_entry(path, (), (5., 0., 0.), dict(track=track),
+                            value, kwargs)
+    assert p._proposal_future is future
+    assert prepared['owner_regenerated_path'] is True
+    assert prepared['command_ready_owner_path'] is True
+    assert prepared['command_ready_compaction'] is True
+    assert 'regenerate_from_current_owner' not in prepared
+    assert prepared['_rear_retry_owner_rebuild_warmed'] is True
+    assert p._owner_regeneration_future is warmed
 
 
 @pytest.mark.parametrize('reason',['BODY_COLLISION','REFERENCE_CLEARANCE'])

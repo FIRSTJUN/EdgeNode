@@ -976,6 +976,15 @@ class PlanningNode(Node):
                 not result.get('blocked',False)),
             phase_f_preparation_target_kmh=result.get(
                 'phase_f_preparation_target_kmh'),
+            time_reacquisition=bool(
+                result.get('selected_strategy')=='DYNAMIC_OVERTAKE' and
+                result.get('state') in ('AVOID_ENTRY','AVOID_HOLD','RETURN') and
+                not result.get('blocked',False) and
+                isinstance(result.get('dynamic_debug'),dict) and
+                isinstance(result['dynamic_debug'].get(
+                    'tracking_reacquisition'),dict) and
+                result['dynamic_debug']['tracking_reacquisition'].get(
+                    'active') is True),
             kinematic_time_hold=result.get('kinematic_time_hold') is True,
             # A derived tracking/time gap may close longitudinal permission
             # while the original raw sensor and committed maneuver path stay
@@ -1007,6 +1016,7 @@ class PlanningNode(Node):
                 'boundary_contact_reason','boundary_check_mode',
                 'detected_object_count','path_obstacle_count','remembered_object_count',
                 'entry_commits','return_commits','natural_rejoins',
+                'dynamic_completed',
                 'validation_elapsed_ms','work_timing_ms','generated_transition_count',
                 'candidate_lane_batches')
             debug={key:result[key] for key in keys if key in result}

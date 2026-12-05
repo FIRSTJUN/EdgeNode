@@ -22,7 +22,14 @@ SHORT_FORECAST_MAX_NS=900_000_000
 RECOVERY_VALIDATION_SOURCE_COUNT=3
 RECOVERY_VALIDATION_MAX_AGE_NS=600_000_000
 LOW_SPEED_CONTINUATION='BOUNDED_LOW_SPEED_LAST_VALID_RATE_V1'
-LOW_SPEED_CONTINUATION_MAX_AGE_NS=3_000_000_000
+# The lease must include fail-closed deceleration, a live-conflict retry,
+# closed-loop acceleration back above the 0.5 m/s observability floor, and the
+# unchanged 2.4 s native measurement window.  A301 r231 reached that floor
+# 5.46 s after the anchor, so the complete fixed window needs 7.86 s.  Keep a
+# bounded 1.14 s scheduling margin.  Age-derived phase/future uncertainty
+# still grows for every fresh source; this changes neither the 0.15 precision
+# nor 0.6 s source-freshness gate and cannot become an unbounded estimate.
+LOW_SPEED_CONTINUATION_MAX_AGE_NS=9_000_000_000
 LOW_SPEED_CONTINUATION_MAX_SPEED_MPS=1.7
 
 
@@ -278,7 +285,8 @@ class KinematicTimeHistory:
         measure a new rate.  This does not invent a measurement: it retains
         the last native fixed-window estimate, raises present precision to the
         unchanged 0.15 limit, expands future timing uncertainty, and expires
-        after three seconds.  It can never count as recovery evidence.
+        after the bounded continuation lease. It can never count as recovery
+        evidence.
         """
         anchor=self._last_native_estimate
         if anchor is None or type(last)is not int:return None

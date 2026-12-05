@@ -6,8 +6,11 @@ import json
 import pytest
 from edgenode_dynamic_overtake.active_rejection import active_time_rejection
 from edgenode_dynamic_overtake.node import DynamicPlanningNode
-from edgenode_dynamic_overtake.planner import DynamicPlanner
-from edgenode_dynamic_overtake.kinematic_time import BASIS,LONG_WINDOW
+from edgenode_dynamic_overtake.planner import (DynamicPlanner,
+    TIME_HOLD_REACQUISITION_SPEED_KMH,
+    TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH)
+from edgenode_dynamic_overtake.kinematic_time import (
+    BASIS,LONG_WINDOW,LOW_SPEED_CONTINUATION_MAX_SPEED_MPS)
 from edgenode_planning.planning_node import PlanningNode
 from test_reported_time import fixture
 
@@ -77,7 +80,8 @@ def test_owner_zero_holds_actual_negative_before_even_requesting_cpu_budget(monk
     assert owner._d_waiting_for_validation_source
 
 
-def test_low_speed_continuation_never_counts_as_native_hold_recovery(monkeypatch):
+def test_low_speed_continuation_runs_full_capped_plan_without_counting_as_native_recovery(
+        monkeypatch):
     from edgenode_dynamic_overtake import node as node_module
     value=fixture(.8,.15)
     value['tracker_session_id']='session-a'
@@ -87,7 +91,7 @@ def test_low_speed_continuation_never_counts_as_native_hold_recovery(monkeypatch
     p.validate_time_uncertainty_recovery=lambda *a,**k:pytest.fail(
         'Continuation must not count as an independent recovery source')
     class Budget:
-        def estimate(self,now):pytest.fail('HOLD continuation needs no CPU wait')
+        def estimate(self,now):return .01
         def record(self,now,elapsed):pass
     owner=SimpleNamespace(
         traffic=value,avoidance_planner=p,_d_plan_costs={'active':Budget()},
@@ -103,11 +107,15 @@ def test_low_speed_continuation_never_counts_as_native_hold_recovery(monkeypatch
         latest_pose_stamp_ns=value['source_stamp_ns'],rear={})
     monkeypatch.setattr(PlanningNode,'drain_atomic_vehicle_state',lambda self:None)
     monkeypatch.setattr(PlanningNode,'drain_atomic_sensor',lambda self:None)
-    monkeypatch.setattr(PlanningNode,'plan',lambda self:events.append(('plan','hold')))
+    monkeypatch.setattr(PlanningNode,'plan',lambda self:events.append(('plan','capped')))
     monkeypatch.setattr(node_module,'active_time_rejection',lambda *a:'')
+    monkeypatch.setattr(node_module,'should_defer',lambda *a:(False,.2))
+    monkeypatch.setattr(DynamicPlanningNode,'_rear_decode_handoff_pending',
+        staticmethod(lambda *a:False))
     DynamicPlanningNode.plan_with_deadline(owner)
-    assert events==[('speed',0.),('plan','hold')]
-    assert owner._d_waiting_for_validation_source
+    assert events==[('plan','capped')]
+    assert not owner._d_waiting_for_validation_source
+    assert owner._d_deadline_state['deadline_basis']=='ALL_DERIVED'
 
 
 def test_recovery_requires_three_strictly_newer_valid_sources_in_same_session():
@@ -128,7 +136,32 @@ def test_recovery_requires_three_strictly_newer_valid_sources_in_same_session():
     assert not snapshot['active'] and snapshot['steering_reacquisition_active']
     assert snapshot['current_time_gate_required']
     assert snapshot['precision_limit_unchanged']==.15
-    assert snapshot['steering_reacquisition_speed_cap_kmh']==5.
+    assert snapshot['steering_reacquisition_speed_cap_kmh']==+        TIME_HOLD_REACQUISITION_SPEED_KMH
+
+
+def test_committed_low_speed_continuation_starts_capped_reacquisition_without_hold():
+    p=object.__new__(DynamicPlanner)
+    p.dynamic={'points':((0.,0.),(1.,0.))}
+    p._time_uncertainty_hold_active=False
+    p._time_uncertainty_hold_session=None
+    p._time_uncertainty_hold_source_ns=None
+    p._time_uncertainty_validation_sources=[]
+    p._time_uncertainty_hold_events=[]
+    p._time_uncertainty_reacquisition_active=False
+
+    assert p.begin_low_speed_time_reacquisition(101,'session-a')
+    snapshot=p.time_uncertainty_hold_snapshot()
+    assert not snapshot['active']
+    assert snapshot['steering_reacquisition_active']
+    assert snapshot['source_ns']==101 and snapshot['session']=='session-a'
+    event=snapshot['events'][-1]
+    assert event['kind']=='low_speed_continuation_reacquisition'
+    assert not event['zero_speed_required']
+    assert event['speed_cap_kmh']==TIME_HOLD_REACQUISITION_SPEED_KMH
+    assert not event['continuation_counts_as_native_recovery']
+    assert event['full_live_validation_required']
+    assert p.begin_low_speed_time_reacquisition(102,'session-a')
+    assert len(p._time_uncertainty_hold_events)==1
 
 
 def test_actual_r11_current_valid_sources_release_before_stationary_deadlock():
@@ -269,7 +302,8 @@ def test_post_hold_tracking_retry_is_capped_and_only_tracking_may_reacquire():
         return ''
     p._dynamic_rollout=rollout
     reason,cap=p._validate_live_rollout((),(),0.,0.,())
-    assert not reason and cap==5. and calls==[None,5.]
+    assert not reason and cap==TIME_HOLD_REACQUISITION_SPEED_KMH
+    assert calls==[None,TIME_HOLD_REACQUISITION_SPEED_KMH]
     proof=p.dynamic_debug['tracking_reacquisition']
     assert proof['full_speed_context']['tracking_error_m']==pytest.approx(.1636)
     assert proof['actual_tracking_limit_m']==.15
@@ -291,11 +325,18 @@ def test_post_hold_low_speed_time_reacquisition_stays_capped_until_native_speed(
         k.get('validation_speed_floor_kmh')) or ''
     reason,cap=p._validate_live_rollout(
         (),(),3.8,0.,(),force_reacquisition_cap=True)
-    assert not reason and cap==5. and calls==[None,5.]
+    assert not reason and cap==TIME_HOLD_REACQUISITION_SPEED_KMH
+    assert calls==[None,TIME_HOLD_REACQUISITION_SPEED_KMH]
     assert p._time_uncertainty_reacquisition_active
     proof=p.dynamic_debug['tracking_reacquisition']
     assert proof['low_speed_time_reacquisition']
     assert proof['precision_limit_unchanged']==.15
+
+
+def test_reacquisition_command_preserves_continuation_overshoot_margin():
+    assert TIME_HOLD_REACQUISITION_RELEASE_SPEED_KMH<+        TIME_HOLD_REACQUISITION_SPEED_KMH
+    assert (LOW_SPEED_CONTINUATION_MAX_SPEED_MPS*3.6-
+        TIME_HOLD_REACQUISITION_SPEED_KMH)>2.
 
 
 def test_full_speed_rollout_waits_for_every_live_gate_before_release():
@@ -355,10 +396,11 @@ def test_missed_track_stale_closes_motion_without_terminal_block():
     assert proof['full_live_validation_required_for_release']
 
 
+@pytest.mark.parametrize('state',['AVOID_ENTRY','AVOID_HOLD'])
 def test_phase_f_lead_conflict_reproves_only_bounded_measured_speed(
-        monkeypatch):
+        monkeypatch,state):
     p=object.__new__(DynamicPlanner)
-    p.state='AVOID_ENTRY';p.dynamic={'lead_id':2};p.dynamic_debug={}
+    p.state=state;p.dynamic={'lead_id':2};p.dynamic_debug={}
     p.mixed_traffic_normal_enabled=True;p.body=object();calls=[]
     def ready(path,pose,speed,tracks,body,**options):
         calls.append((speed,options))
@@ -380,10 +422,11 @@ def test_phase_f_lead_conflict_reproves_only_bounded_measured_speed(
     assert proof['collision_margin_unchanged']
 
 
+@pytest.mark.parametrize('state',['AVOID_ENTRY','AVOID_HOLD'])
 def test_phase_f_unresolved_lead_conflict_holds_without_terminal_block(
-        monkeypatch):
+        monkeypatch,state):
     p=object.__new__(DynamicPlanner)
-    p.state='AVOID_ENTRY';p.dynamic={'lead_id':2};p.dynamic_debug={}
+    p.state=state;p.dynamic={'lead_id':2};p.dynamic_debug={}
     p.mixed_traffic_normal_enabled=True;p.body=object()
     p._result=lambda points,speed_cap:{'points':points,
         'speed_cap':speed_cap,'blocked':False,'state':p.state}
@@ -401,7 +444,7 @@ def test_phase_f_unresolved_lead_conflict_holds_without_terminal_block(
     result=p._live_traffic_conflict_hold_result(((0.,0.),(30.,0.)),risk)
     assert result['speed_cap']==0. and not result['blocked']
     assert result['live_traffic_conflict_hold']
-    assert p.state=='AVOID_ENTRY'
+    assert p.state==state
     proof=p.dynamic_debug['traffic_conflict_hold']
     assert proof['source_freshness_limit_unchanged_s']==.6
     assert proof['full_live_validation_required_for_release']
