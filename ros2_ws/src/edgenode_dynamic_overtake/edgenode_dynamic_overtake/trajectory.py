@@ -30,8 +30,10 @@ def transition_length(pair,pose,speed_kmh):
     # candidate with its corners outside that margin during ENTRY.
     return max(26.,4.7*speed_kmh/3.6)*max(1.,distance/max(.1,width))
 
-def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None,approach_m=APPROACH_M,geometry_only=False,maximum_prepared_approach_m=PREPARED_APPROACH_M,transition_reduction_m=0.):
+def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_handoff_tail_m=0.,initial_speed_kmh=None,additional_hold_distance_m=None,entry_speed_kmh=None,approach_m=APPROACH_M,geometry_only=False,maximum_prepared_approach_m=PREPARED_APPROACH_M,transition_reduction_m=0.,owner_current_pose_rebuild=False):
     if type(geometry_only)is not bool:raise ValueError('D geometry preparation mode must be boolean')
+    if type(owner_current_pose_rebuild)is not bool:
+        raise ValueError('D owner current-pose rebuild mode must be boolean')
     if (isinstance(maximum_prepared_approach_m,bool) or
             not isinstance(maximum_prepared_approach_m,(int,float)) or
             not math.isfinite(maximum_prepared_approach_m) or
@@ -43,8 +45,8 @@ def maneuver(pair,pose,curvature,speed_kmh,lead,body,*,return_gap_m=8.,minimum_h
             not math.isfinite(transition_reduction_m) or
             not 0.<=transition_reduction_m<=3.):
         raise ValueError('D_INVALID_TRANSITION_REDUCTION')
-    maximum_approach=(maximum_prepared_approach_m if geometry_only else
-        APPROACH_M)
+    maximum_approach=(maximum_prepared_approach_m
+        if geometry_only or owner_current_pose_rebuild else APPROACH_M)
     if not math.isfinite(approach_m) or not 4.<=approach_m<=maximum_approach:
         raise ValueError('D_INVALID_APPROACH_GEOMETRY')
     v=speed_kmh/3.6;origin=pair.original_index.project(pose[:2]);lead_station=pair.original_index.project(lead['center_xy'])

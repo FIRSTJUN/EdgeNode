@@ -11,7 +11,14 @@ import math
 BASIS='ROS_EGO_POSITION_REPORTED_SPEED_INTEGRAL_V1'
 INDEPENDENT_INCREMENTS='INDEPENDENT_SOURCE_INCREMENT_SCATTER_V1'
 SHARED_ENDPOINTS='SHARED_POSITION_ENDPOINT_LAG1_WITH_FORECAST_FLOOR_V1'
-LONG_WINDOW='FIXED_1_8S_PRECISION_WITH_ORIGINAL_0_9S_FORECAST_ENVELOPE_V1'
+LEGACY_LONG_WINDOW='FIXED_1_8S_PRECISION_WITH_ORIGINAL_0_9S_FORECAST_ENVELOPE_V1'
+LONG_WINDOW='FIXED_2_4S_PRECISION_WITH_ORIGINAL_1_8S_AND_0_9S_FORECAST_ENVELOPES_V2'
+LONG_PRECISION_MIN_NS=2_000_000_000
+LONG_PRECISION_MAX_NS=2_400_000_000
+ORIGINAL_LONG_FORECAST_MIN_NS=1_500_000_000
+ORIGINAL_LONG_FORECAST_MAX_NS=1_800_000_000
+SHORT_FORECAST_MIN_NS=600_000_000
+SHORT_FORECAST_MAX_NS=900_000_000
 RECOVERY_VALIDATION_SOURCE_COUNT=3
 RECOVERY_VALIDATION_MAX_AGE_NS=600_000_000
 LOW_SPEED_CONTINUATION='BOUNDED_LOW_SPEED_LAST_VALID_RATE_V1'
@@ -21,7 +28,9 @@ LOW_SPEED_CONTINUATION_MAX_SPEED_MPS=1.7
 
 class KinematicTimeHistory:
     def __init__(self,max_gap_s=.25,uncertainty_model=INDEPENDENT_INCREMENTS):
-        if uncertainty_model not in (INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LONG_WINDOW):
+        if uncertainty_model not in (
+                INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LEGACY_LONG_WINDOW,
+                LONG_WINDOW):
             raise ValueError('Unsupported D kinematic uncertainty model')
         self.uncertainty_model=uncertainty_model
         self.rows=deque(maxlen=500)
@@ -56,7 +65,8 @@ class KinematicTimeHistory:
         return tuple((1-f)*x+f*y for x,y in zip(p,q)),(1-f)*v+f*u,[a,b]
 
     def measure(self,first,last):
-        if self.uncertainty_model in (SHARED_ENDPOINTS,LONG_WINDOW):
+        if self.uncertainty_model in (
+                SHARED_ENDPOINTS,LEGACY_LONG_WINDOW,LONG_WINDOW):
             return self._measure_shared_endpoints(first,last)
         return self._measure_independent_increments(first,last)
 
@@ -134,20 +144,44 @@ class KinematicTimeHistory:
 
     def estimate(self,last):
         if type(last)is not int or last<=0:return None
+        if self.uncertainty_model==LEGACY_LONG_WINDOW:
+            value=self._longest_measurement(
+                last,ORIGINAL_LONG_FORECAST_MIN_NS,
+                ORIGINAL_LONG_FORECAST_MAX_NS)
+            if value is None or value['rate_std']>.15:return None
+            short=self._longest_measurement(
+                last,SHORT_FORECAST_MIN_NS,SHORT_FORECAST_MAX_NS)
+            if short is None:return None
+            return dict(value,uncertainty_model=LEGACY_LONG_WINDOW,
+                short_window_forecast_floor=short,
+                future_rate_std=max(value['future_rate_std'],
+                    short['future_rate_std']*(value['rate']/short['rate'])**2))
         if self.uncertainty_model==LONG_WINDOW:
             # Fixed spans are selected before evaluation, never by searching
-            # for a passing uncertainty. All original interpolation gates and
-            # the .15 precision limit apply to the current original source.
-            value=self._longest_measurement(last,1_500_000_000,1_800_000_000)
+            # for a passing uncertainty.  The longer present-rate window
+            # removes MORAI position sample-and-hold phase noise, while the
+            # complete former 1.8 s and 0.9 s forecasts remain mandatory
+            # occupancy floors below.  The unchanged .15 precision limit
+            # still applies to the current exact original source.
+            value=self._longest_measurement(
+                last,LONG_PRECISION_MIN_NS,LONG_PRECISION_MAX_NS)
             if value is None or value['rate_std']>.15:return None
-            short=self._longest_measurement(last,600_000_000,900_000_000)
-            if short is None:return None
-            # A failed short-window precision gate still contributes its FULL
-            # forecast, including scatter, phase and drift. It grants no
-            # separate admission. Reported-time prediction encloses it too.
+            original_long=self._longest_measurement(
+                last,ORIGINAL_LONG_FORECAST_MIN_NS,
+                ORIGINAL_LONG_FORECAST_MAX_NS)
+            short=self._longest_measurement(
+                last,SHORT_FORECAST_MIN_NS,SHORT_FORECAST_MAX_NS)
+            if original_long is None or short is None:return None
+            # Failed former precision windows still contribute their FULL
+            # forecasts, including scatter, phase, drift and mean shift. They
+            # grant no separate admission; reported-time prediction encloses
+            # both previous production forecasts.
             value=dict(value,uncertainty_model=LONG_WINDOW,
+                       original_long_window_forecast_floor=original_long,
                        short_window_forecast_floor=short,
                        future_rate_std=max(value['future_rate_std'],
+                           original_long['future_rate_std']*
+                           (value['rate']/original_long['rate'])**2,
                            short['future_rate_std']*(value['rate']/short['rate'])**2))
             return value
         if self.uncertainty_model==SHARED_ENDPOINTS:
@@ -224,8 +258,8 @@ class KinematicTimeHistory:
                 # A recovery source comes directly from ``self.rows`` and is
                 # therefore an exact past source.  Its fixed-window estimate
                 # cannot change when newer rows arrive; cache the result
-                # instead of rebuilding both 1.8 s and 0.9 s windows on every
-                # publication.
+                # instead of rebuilding the 2.4 s, former 1.8 s and 0.9 s
+                # windows on every publication.
                 value=self.estimate(source)
                 self._recovery_estimate_cache[source]=value
                 self._recovery_cache_misses+=1

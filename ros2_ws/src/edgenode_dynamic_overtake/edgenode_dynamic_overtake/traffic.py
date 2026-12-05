@@ -2,7 +2,7 @@
 from functools import lru_cache
 import math
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import Point,Polygon
 from edgenode_planning.avoidance_geometry import swept_body as original_swept_body,convex_hull as original_convex_hull
 from edgenode_planning.native_obstacle_geometry import distance
 from edgenode_planning.lane_geometry import PolylineIndex,sample
@@ -52,7 +52,77 @@ def _source_clock_projected_piece(track,seconds,source_age,acceleration_std,late
     shape=rectangle(center,yaw,track['vehicle_length_model_m'],track['vehicle_width_model_m'])
     return convex_hull([tuple(np.asarray(p)+offset) for p in shape for offset in padding])
 
-def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std=1.5,horizon_s=2.,margin_m=.25,minimum_speed_kmh=None):
+def _stale_track_outside_reachable_sweep(track,ego_envelope,*,now_ns,
+        source_ns,horizon_s,margin_m,maximum_speed_kmh):
+    """Prove that one retained stale track cannot reach this timed sweep.
+
+    No stale prediction is treated as current free-space evidence.  Starting
+    from the filter centre at ``source_ns``, the bound pays once for every
+    metre the retained centre could have moved since its last observation and
+    again for every metre the physical vehicle could have moved through now
+    and the complete maneuver horizon.  Direction is unrestricted.  Missing
+    provenance, covariance or a measured speed above the configured physical
+    bound therefore remains fail-closed.
+    """
+    if (isinstance(maximum_speed_kmh,bool) or
+            not isinstance(maximum_speed_kmh,(int,float)) or
+            not math.isfinite(maximum_speed_kmh) or maximum_speed_kmh<=0.):
+        return dict(proven=False,reason='D_STALE_TRACK_SPEED_BOUND_INVALID')
+    observed=track.get('observed_ns')
+    if (type(observed)is not int or track.get('state_source_ns')!=source_ns or
+            track.get('missed') is not True or track.get('motion')!='MOVING' or
+            track.get('road_motion_conditioned') is not True or
+            track.get('velocity_valid') is not True):
+        return dict(proven=False,reason='D_STALE_TRACK_PROVENANCE_UNAVAILABLE')
+    track_age=(now_ns-observed)/1e9
+    source_prediction_age=(source_ns-observed)/1e9
+    if (not math.isfinite(track_age) or not math.isfinite(source_prediction_age)
+            or track_age<=.6 or not 0.<=source_prediction_age<=track_age+.05):
+        return dict(proven=False,reason='D_STALE_TRACK_TIME_BOUNDS_INVALID')
+    try:
+        center=np.asarray(track['center_xy'],dtype=float)
+        velocity=np.asarray(track['velocity_xy_mps'],dtype=float)
+        covariance=np.asarray(track['covariance'],dtype=float)
+        yaw=float(track['heading_rad'])
+        length=float(track['vehicle_length_model_m'])
+        width=float(track['vehicle_width_model_m'])
+    except (KeyError,TypeError,ValueError):
+        return dict(proven=False,reason='D_STALE_TRACK_GEOMETRY_UNAVAILABLE')
+    if (center.shape!=(2,) or velocity.shape!=(2,) or
+            covariance.shape!=(4,4) or not np.isfinite(center).all() or
+            not np.isfinite(velocity).all() or not np.isfinite(covariance).all()
+            or not all(math.isfinite(v) for v in (yaw,length,width)) or
+            length<=0. or width<=0.):
+        return dict(proven=False,reason='D_STALE_TRACK_GEOMETRY_INVALID')
+    speed_bound=maximum_speed_kmh/3.6
+    measured_speed=float(np.linalg.norm(velocity))
+    if measured_speed>speed_bound+1e-6:
+        return dict(proven=False,reason='D_STALE_TRACK_SPEED_BOUND_EXCEEDED',
+            measured_speed_mps=measured_speed,speed_bound_mps=speed_bound)
+    position_covariance=(covariance[:2,:2]+covariance[:2,:2].T)/2.
+    eigenvalues=np.linalg.eigvalsh(position_covariance)
+    if not np.isfinite(eigenvalues).all() or eigenvalues[0]<-1e-9:
+        return dict(proven=False,reason='D_STALE_TRACK_COVARIANCE_INVALID')
+    position_uncertainty=2.*math.sqrt(max(0.,float(eigenvalues[-1])))
+    centre_clearance=Polygon(ego_envelope).distance(Point(center))
+    body_radius=math.hypot(length/2.,width/2.)
+    reachable_radius=(speed_bound*(source_prediction_age+track_age+horizon_s)+
+        body_radius+position_uncertainty+margin_m)
+    return dict(proven=centre_clearance>reachable_radius,
+        reason=('D_STALE_TRACK_OUTSIDE_PHYSICAL_REACH' if
+            centre_clearance>reachable_radius else
+            'D_STALE_TRACK_CAN_REACH_TIMED_SWEEP'),track=track.get('id'),
+        observed_age_s=track_age,source_prediction_age_s=source_prediction_age,
+        horizon_s=horizon_s,maximum_speed_kmh=maximum_speed_kmh,
+        measured_speed_mps=measured_speed,
+        centre_clearance_m=float(centre_clearance),
+        body_radius_m=body_radius,position_uncertainty_m=position_uncertainty,
+        required_clearance_m=reachable_radius,
+        stale_prediction_used_as_free_space=False,
+        source_freshness_limit_unchanged_s=.6)
+
+
+def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std=1.5,horizon_s=2.,margin_m=.25,minimum_speed_kmh=None,maximum_stale_track_speed_kmh=None):
     from .physical_state_forecast import PHYSICAL_BASES,TRACK_KEY,PreparedProjection
     age=(now_ns-source_ns)/1e9
     if not -.05<=age<=.6:return dict(ready=False,reason='D_TRAFFIC_SOURCE_STALE')
@@ -61,7 +131,7 @@ def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std
     if not 0<=lower<=speed:return dict(ready=False,reason='D_INVALID_EGO_SPEED_ENVELOPE')
     horizon_s=max(horizon_s,.3+speed/(2*4.)+.6)
     if index.lengths[-1]-station<speed*horizon_s+1:return dict(ready=False,reason='D_SHORT_TIMED_PATH')
-    previous={};minimum=math.inf;last_t=0.;projections={}
+    ego_slices=[];last_t=0.
     for t in np.arange(0.,horizon_s+.05,.1):
         # Include all intermediate progress values, not just the two speed
         # endpoints. The same hull encloses the preceding temporal interval.
@@ -72,9 +142,25 @@ def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std
         for s in stations:
             point,tangent=sample(points,s,index.lengths);current=(*point[:2],math.atan2(tangent[1],tangent[0]))
             pieces.extend(swept_body(body,prior,current));prior=current
-        ego=convex_hull(pieces)
-        for track in tracks:
-            if (now_ns-track['observed_ns'])/1e9>.6:return dict(ready=False,reason='D_TRAFFIC_TRACK_STALE')
+        ego_slices.append((float(t),convex_hull(pieces)))
+        last_t=float(t)
+    ego_envelope=convex_hull([point for _,ego in ego_slices for point in ego])
+    fresh_tracks=[];stale_proofs=[]
+    for track in tracks:
+        track_age=(now_ns-track['observed_ns'])/1e9
+        if track_age<=.6:
+            fresh_tracks.append(track);continue
+        proof=_stale_track_outside_reachable_sweep(track,ego_envelope,
+            now_ns=now_ns,source_ns=source_ns,horizon_s=horizon_s,
+            margin_m=margin_m,
+            maximum_speed_kmh=maximum_stale_track_speed_kmh)
+        if not proof['proven']:
+            return dict(ready=False,reason='D_TRAFFIC_TRACK_STALE',
+                track=track.get('id'),stale_track_reachability=proof)
+        stale_proofs.append(proof)
+    previous={};minimum=math.inf;projections={}
+    for t,ego in ego_slices:
+        for track in fresh_tracks:
             if track.get(TRACK_KEY) in PHYSICAL_BASES:
                 key=id(track)
                 if key not in projections:projections[key]=PreparedProjection(track,max(0.,age),acceleration_std)
@@ -83,5 +169,6 @@ def assess(points,pose,speed_kmh,tracks,body,*,now_ns,source_ns,acceleration_std
             before=previous.get(track['id'],shape);gap=polygon_distance(ego,convex_hull(list(before)+list(shape)));minimum=min(minimum,gap)
             if gap<=margin_m:return dict(ready=False,reason='D_PREDICTED_TRAFFIC_CONFLICT',track=track['id'],time_s=float(t),gap_m=gap,horizon_s=horizon_s)
             previous[track['id']]=shape
-        last_t=float(t)
-    return dict(ready=True,reason='D_TIMED_WINDOW_CLEAR',minimum_gap_m=None if not math.isfinite(minimum) else minimum,horizon_s=horizon_s,source_age_s=age,ego_speed_envelope_kmh=[lower*3.6,speed*3.6])
+    result=dict(ready=True,reason='D_TIMED_WINDOW_CLEAR',minimum_gap_m=None if not math.isfinite(minimum) else minimum,horizon_s=horizon_s,source_age_s=age,ego_speed_envelope_kmh=[lower*3.6,speed*3.6])
+    if stale_proofs:result['stale_track_reachability_proofs']=stale_proofs
+    return result

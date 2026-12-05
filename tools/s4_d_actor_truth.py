@@ -28,9 +28,12 @@ def time_matched_inventory(
     MORAI can occasionally return the preceding simulation-frame snapshot even
     though the RPC itself is fast.  A back-to-back retry only returns that same
     cached frame, so bounded retries wait while the ROS observer keeps spinning.
-    Duplicate or regressed source timestamps remain in the proof but are not
-    treated as new candidates.  This is audit-only; the original 0.15 s
-    independent-truth limit remains strict and the result never feeds Planning.
+    Regressed source timestamps remain diagnostic-only. A duplicate timestamp
+    may replace its own earlier timing row when a slow first RPC returned a
+    simulator frame generated near the end of that call; the later bounded RPC
+    then directly proves that same source is fresh. This is audit-only; the
+    original 0.15 s independent-truth limit remains strict and the result never
+    feeds Planning.
     """
     if not (0.0 < retry_target_s < hard_limit_s):
         raise ValueError('truth retry target must remain below the hard limit')
@@ -38,7 +41,7 @@ def time_matched_inventory(
         raise ValueError('truth retry window/poll must be bounded and positive')
     maximum_attempts = 1 + int(math.ceil(retry_window_s / retry_poll_s))
     attempts = []
-    candidates = []
+    candidates = {}
     latest_source = None
     waits = []
     retry_started = monotonic()
@@ -59,25 +62,29 @@ def time_matched_inventory(
         attempts.append(row)
         if new_source:
             latest_source = source
-            candidates.append(row)
-        if new_source and error_s <= retry_target_s:
+        if not regressed_source:
+            previous = candidates.get(source)
+            if previous is None or error_s < previous['midpoint_error_s']:
+                candidates[source] = row
+        if not regressed_source and error_s <= retry_target_s:
             break
         if index + 1 >= maximum_attempts:
             break
-        remaining = retry_window_s - (monotonic() - retry_started)
-        # A single slow RPC can consume the wall-clock retry window before the
-        # caller has had any chance to observe a newer simulator frame.  Keep
-        # the strict truth-age limit, but guarantee one follow-up snapshot when
-        # a positive retry window was requested.  Subsequent retries remain
-        # bounded by the original wall-clock window and attempt cap.
-        if remaining <= 0.0 and index == 0 and retry_window_s > 0.0:
-            continue
+        # The retry window is the bounded simulator-frame wait budget, not
+        # time already lost inside the first RPC. Otherwise a 300 ms first
+        # response permits only one cached 20 ms poll and never observes the
+        # next frame. Maximum attempts still bounds calls; if a follow-up RPC
+        # itself blocks for the whole wait window, stop instead of extending
+        # supervision with more slow calls.
+        if index > 0 and row['rpc_duration_s'] >= retry_window_s:
+            break
+        remaining = retry_window_s - sum(waits)
         waited = min(retry_poll_s, remaining)
         if waited <= 0.0:
             break
         wait_for_retry(waited)
         waits.append(waited)
-    best = min(candidates, key=lambda row: row['midpoint_error_s'])
+    best = min(candidates.values(), key=lambda row: row['midpoint_error_s'])
     proof = dict(
         attempts=[{key:value for key,value in row.items() if key != 'inventory'}
                   for row in attempts],

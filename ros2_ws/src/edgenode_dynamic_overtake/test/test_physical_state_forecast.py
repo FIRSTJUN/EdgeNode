@@ -81,7 +81,7 @@ def test_partial_observation_has_no_invented_full_position_fit_or_timestamp():
 @pytest.mark.parametrize('rate',[.25,.5,.8,1.,1.5,2.])
 def test_full_legacy_source_position_floor_survives_rate_conversion(rate):
     from edgenode_dynamic_overtake.kinematic_time import SHARED_ENDPOINTS
-    current=deepcopy(track());source=current['d_source_motion'];source['rate']=rate;source['rate_std']=.02;source['future_rate_std']=.1;source['legacy_increment_scatter_std']=.1;source['uncertainty_model']=SHARED_ENDPOINTS;source.pop('short_window_forecast_floor',None)
+    current=deepcopy(track());source=current['d_source_motion'];source['rate']=rate;source['rate_std']=.02;source['future_rate_std']=.1;source['legacy_increment_scatter_std']=.1;source['uncertainty_model']=SHARED_ENDPOINTS;source.pop('original_long_window_forecast_floor',None);source.pop('short_window_forecast_floor',None)
     raw=deepcopy(current);raw.pop('d_source_motion');raw.pop(TRACK_KEY);raw['covariance']=source['covariance'];raw['velocity_xy_mps']=source['velocity_xy_mps'];current['velocity_xy_mps']=(np.asarray(source['velocity_xy_mps'])/rate).tolist()
     for age in [0.,.3,.6]:
         for t in [.3,1.,2.]:
@@ -92,7 +92,9 @@ def test_full_legacy_source_position_floor_survives_rate_conversion(rate):
 
 def test_unknown_state_correlation_and_complete_physical_envelope_are_bounded():
     current=track();rng=np.random.default_rng(2026112327);raw=current['d_source_motion'];C=np.asarray(current['covariance']);P=np.asarray(raw['covariance']);L=np.linalg.cholesky(C);R=np.linalg.cholesky(P);Q,_=np.linalg.qr(rng.normal(size=(4,4)));yaw=current['heading_rad'];f=np.array([math.cos(yaw),math.sin(yaw)]);left=np.array([-f[1],f[0]])
-    models=[raw,raw['short_window_forecast_floor']]
+    models=[raw]+[raw[name] for name in (
+        'original_long_window_forecast_floor','short_window_forecast_floor')
+        if name in raw]
     for age,t in [(.1,.3),(.3,1.),(.6,2.)]:
         shape=Polygon(projected_piece(current,t,age,1.5));mu=np.asarray(current['center_xy'])+age*np.asarray(raw['velocity_xy_mps'])+t*np.asarray(current['velocity_xy_mps'])
         q=max([.5*(age+t)**2]+[age**2/2+age*t/max(.2,e['rate']-2*e['future_rate_std'])+t*t/2 for e in models])
@@ -102,7 +104,7 @@ def test_unknown_state_correlation_and_complete_physical_envelope_are_bounded():
             assert shape.buffer(1e-8).covers(__import__('shapely.geometry',fromlist=['Point']).Point(point))
 
 
-def test_growing_either_current_marginal_or_short_process_bound_never_shrinks_future():
+def test_growing_either_current_marginal_or_prior_process_bound_never_shrinks_future():
     before=track();larger=deepcopy(before);cov=np.asarray(larger['covariance']);cov+=np.diag([.2,.1,.3,.2]);larger['covariance']=cov.tolist()
     a=Polygon(projected_piece(before,2.,.6,1.5));b=Polygon(projected_piece(larger,2.,.6,1.5));assert b.buffer(1e-8).covers(a)
     larger=deepcopy(before);larger['d_source_motion']['short_window_forecast_floor']['future_rate_std']=.9
@@ -122,7 +124,8 @@ def test_invalid_time_does_not_relax_source_limits(age,t):
     with pytest.raises(ValueError):projected_piece(track(),t,age,1.5)
 
 
-@pytest.mark.parametrize('change',['missing_short','unknown_model','smaller_process','invalid_short'])
+@pytest.mark.parametrize('change',['missing_short','unknown_model',
+                                   'smaller_process','invalid_short'])
 def test_missing_or_narrower_original_process_evidence_refuses_prediction(change):
     current=track();source=current['d_source_motion']
     if change=='missing_short':source.pop('short_window_forecast_floor')

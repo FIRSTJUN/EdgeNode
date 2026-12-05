@@ -8,9 +8,13 @@ their configured values; no Gaussian clipping or obstacle removal is used.
 import math
 import numpy as np
 from .kinematic_time import (
-    BASIS,INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LONG_WINDOW,
+    BASIS,INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LEGACY_LONG_WINDOW,
+    LONG_WINDOW,
     LOW_SPEED_CONTINUATION,LOW_SPEED_CONTINUATION_MAX_AGE_NS,
-    LOW_SPEED_CONTINUATION_MAX_SPEED_MPS)
+    LOW_SPEED_CONTINUATION_MAX_SPEED_MPS,LONG_PRECISION_MIN_NS,
+    LONG_PRECISION_MAX_NS,ORIGINAL_LONG_FORECAST_MIN_NS,
+    ORIGINAL_LONG_FORECAST_MAX_NS,SHORT_FORECAST_MIN_NS,
+    SHORT_FORECAST_MAX_NS)
 from .ellipse_envelope import contain_shifted
 from .motion_time_confidence import BASIS as MOTION_CONFIDENCE_BASIS
 
@@ -27,7 +31,8 @@ def reported_time_view(value):
             not .2<=rate<=2. or not 0.<=std<=.15):
         return None
     model=evidence.get('uncertainty_model',INDEPENDENT_INCREMENTS)
-    if model not in (INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,LONG_WINDOW):return None
+    if model not in (INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,
+                     LEGACY_LONG_WINDOW,LONG_WINDOW):return None
     continuation=evidence.get('low_speed_continuation')
     anchor=None
     if continuation is not None:
@@ -69,32 +74,60 @@ def reported_time_view(value):
             if (type(current)not in (int,float) or type(original)not in (int,float)
                     or not math.isfinite(current) or current<original):return None
     future_std=std;extra={}
-    if model in (SHARED_ENDPOINTS,LONG_WINDOW):
+    if model in (SHARED_ENDPOINTS,LEGACY_LONG_WINDOW,LONG_WINDOW):
         keys=('future_rate_std','legacy_increment_scatter_std','phase_time_bound_s','observed_rate_change_per_source_s')
         if any(type(evidence.get(k))not in (int,float)or not math.isfinite(evidence[k])or evidence[k]<0 for k in keys):return None
         future_std=evidence['future_rate_std']
         if future_std<max(std,evidence['legacy_increment_scatter_std']):return None
         extra={k:evidence[k]for k in keys}
         extra['uncertainty_model']=model
-    short=None
-    if model==LONG_WINDOW:
+    forecast_floors=[]
+    if model in (LEGACY_LONG_WINDOW,LONG_WINDOW):
         short=evidence.get('short_window_forecast_floor')
-        if (not isinstance(short,dict)or short.get('basis')!=BASIS or
-                short.get('uncertainty_model')!=SHARED_ENDPOINTS or
-                any(type(short.get(k))not in(int,float)or not math.isfinite(short[k])or short[k]<0
-                    for k in ('rate','rate_std','future_rate_std','legacy_increment_scatter_std',
-                              'phase_time_bound_s','observed_rate_change_per_source_s'))or
-                not .2<=short['rate']<=2. or
-                short['future_rate_std']<max(short['rate_std'],short['legacy_increment_scatter_std'])or
-                future_std<short['future_rate_std']*(rate/short['rate'])**2):return None
+        original_long=(evidence.get('original_long_window_forecast_floor')
+                       if model==LONG_WINDOW else None)
+        forecast_floors=([original_long] if model==LONG_WINDOW else [])+[short]
+        for floor in forecast_floors:
+            if (not isinstance(floor,dict)or floor.get('basis')!=BASIS or
+                    floor.get('uncertainty_model')!=SHARED_ENDPOINTS or
+                    any(type(floor.get(k))not in(int,float)or
+                        not math.isfinite(floor[k])or floor[k]<0
+                        for k in ('rate','rate_std','future_rate_std',
+                                  'legacy_increment_scatter_std',
+                                  'phase_time_bound_s',
+                                  'observed_rate_change_per_source_s'))or
+                    not .2<=floor['rate']<=2. or
+                    floor['future_rate_std']<max(
+                        floor['rate_std'],floor['legacy_increment_scatter_std'])or
+                    future_std<floor['future_rate_std']*
+                        (rate/floor['rate'])**2):return None
         if continuation is None:
+            primary_min=(LONG_PRECISION_MIN_NS if model==LONG_WINDOW
+                         else ORIGINAL_LONG_FORECAST_MIN_NS)
+            primary_max=(LONG_PRECISION_MAX_NS if model==LONG_WINDOW
+                         else ORIGINAL_LONG_FORECAST_MAX_NS)
             if (type(evidence.get('first_source_ns'))is not int or
-                    not 1_500_000_000<=value['source_stamp_ns']-evidence['first_source_ns']<=1_800_000_000 or
+                    not primary_min<=value['source_stamp_ns']-
+                        evidence['first_source_ns']<=primary_max or
+                    (model==LONG_WINDOW and (
+                        original_long.get('last_source_ns')!=
+                            value.get('source_stamp_ns')or
+                        type(original_long.get('first_source_ns'))is not int or
+                        not ORIGINAL_LONG_FORECAST_MIN_NS<=
+                            value['source_stamp_ns']-
+                            original_long['first_source_ns']<=
+                            ORIGINAL_LONG_FORECAST_MAX_NS))or
                     short.get('last_source_ns')!=value.get('source_stamp_ns')or
                     type(short.get('first_source_ns'))is not int or
-                    not 600_000_000<=value['source_stamp_ns']-short['first_source_ns']<=900_000_000):return None
-        elif short!=anchor.get('short_window_forecast_floor'):
+                    not SHORT_FORECAST_MIN_NS<=
+                        value['source_stamp_ns']-short['first_source_ns']<=
+                        SHORT_FORECAST_MAX_NS):return None
+        elif (model!=LONG_WINDOW or
+              original_long!=anchor.get('original_long_window_forecast_floor')or
+              short!=anchor.get('short_window_forecast_floor')):
             return None
+        if original_long is not None:
+            extra['original_long_window_forecast_floor']=dict(original_long)
         extra['short_window_forecast_floor']=dict(short)
     if continuation is not None:
         extra['low_speed_continuation']=dict(continuation)
@@ -109,11 +142,11 @@ def reported_time_view(value):
         converted=transform@covariance@transform.T
         sensitivity=np.array([0.,0.,-velocity[0]/rate**2,-velocity[1]/rate**2])
         converted+=future_std**2*np.outer(sensitivity,sensitivity)
-        if short is not None:
-            old_rate=short['rate'];old_transform=np.diag([1.,1.,1./old_rate,1./old_rate])
+        for floor in forecast_floors:
+            old_rate=floor['rate'];old_transform=np.diag([1.,1.,1./old_rate,1./old_rate])
             old_sensitivity=np.r_[0.,0.,-velocity/old_rate**2]
             old_covariance=old_transform@covariance@old_transform.T
-            old_covariance+=short['future_rate_std']**2*np.outer(old_sensitivity,old_sensitivity)
+            old_covariance+=floor['future_rate_std']**2*np.outer(old_sensitivity,old_sensitivity)
             shift=np.r_[0.,0.,velocity/old_rate-velocity/rate]
             converted=contain_shifted(converted,old_covariance,shift)
         track=dict(raw,velocity_xy_mps=(velocity/rate).tolist(),covariance=converted.tolist(),
@@ -192,7 +225,8 @@ def projected_moments(track,seconds,source_age,acceleration_std,lateral_std):
     coefficient=age**2/2+age*t/lower_rate+t**2/2
     covariance=H@np.asarray(original['covariance'])@H.T+coefficient**2*process
     clock_coefficient=future_std*t/rate**2
-    if t>0 and original.get('uncertainty_model') in (SHARED_ENDPOINTS,LONG_WINDOW):
+    if t>0 and original.get('uncertainty_model') in (
+            SHARED_ENDPOINTS,LEGACY_LONG_WINDOW,LONG_WINDOW):
         # Phase and observed drift are correlated clock errors. Add their
         # magnitudes before squaring, rather than assuming independence.
         clock_coefficient+=(2*original['phase_time_bound_s']+
@@ -206,11 +240,19 @@ def projected_moments(track,seconds,source_age,acceleration_std,lateral_std):
     legacy=legacy_H@np.asarray(original['covariance'])@legacy_H.T+(elapsed**2/2)**2*process
     deficit=float(np.linalg.eigvalsh(legacy-covariance).max())
     if deficit>0:covariance+=np.eye(2)*deficit
-    if original.get('uncertainty_model')==LONG_WINDOW:
-        short=original['short_window_forecast_floor']
-        old_original=dict(original,**short)
-        old_original.pop('short_window_forecast_floor',None)
-        old_center,old_covariance=projected_moments(dict(track,d_source_motion=old_original),
-            seconds,source_age,acceleration_std,lateral_std)
-        covariance=contain_shifted(covariance,old_covariance,old_center-center)
+    if original.get('uncertainty_model') in (LEGACY_LONG_WINDOW,LONG_WINDOW):
+        names=(('original_long_window_forecast_floor',
+                'short_window_forecast_floor')
+               if original.get('uncertainty_model')==LONG_WINDOW
+               else ('short_window_forecast_floor',))
+        for name in names:
+            floor=original[name]
+            old_original=dict(original,**floor)
+            old_original.pop('original_long_window_forecast_floor',None)
+            old_original.pop('short_window_forecast_floor',None)
+            old_center,old_covariance=projected_moments(
+                dict(track,d_source_motion=old_original),seconds,source_age,
+                acceleration_std,lateral_std)
+            covariance=contain_shifted(
+                covariance,old_covariance,old_center-center)
     return center,covariance

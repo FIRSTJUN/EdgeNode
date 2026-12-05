@@ -45,17 +45,24 @@ def _covariance(value):
 
 
 def _process_models(original):
-    from .kinematic_time import INDEPENDENT_INCREMENTS, SHARED_ENDPOINTS, LONG_WINDOW, BASIS as TIME_BASIS
+    from .kinematic_time import (INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,
+        LEGACY_LONG_WINDOW,LONG_WINDOW,BASIS as TIME_BASIS)
     model = original.get('uncertainty_model', INDEPENDENT_INCREMENTS)
-    if model not in (INDEPENDENT_INCREMENTS, SHARED_ENDPOINTS, LONG_WINDOW):
+    if model not in (INDEPENDENT_INCREMENTS,SHARED_ENDPOINTS,
+                     LEGACY_LONG_WINDOW,LONG_WINDOW):
         raise ValueError('Original current uncertainty model unavailable')
     models = [original]
-    if model == LONG_WINDOW:
-        short = original.get('short_window_forecast_floor')
-        if (not isinstance(short, dict) or short.get('basis') != TIME_BASIS
-                or short.get('uncertainty_model') != SHARED_ENDPOINTS):
-            raise ValueError('Original short process envelope unavailable')
-        models.append(short)
+    if model in (LEGACY_LONG_WINDOW,LONG_WINDOW):
+        names=(('original_long_window_forecast_floor',
+                'short_window_forecast_floor')
+               if model==LONG_WINDOW else ('short_window_forecast_floor',))
+        for name in names:
+            floor = original.get(name)
+            if (not isinstance(floor, dict)
+                    or floor.get('basis') != TIME_BASIS
+                    or floor.get('uncertainty_model') != SHARED_ENDPOINTS):
+                raise ValueError('Original process envelope unavailable')
+            models.append(floor)
     for current in models:
         values = [current.get('rate'), current.get('rate_std'),
                   current.get('future_rate_std', current.get('rate_std')),
@@ -158,13 +165,15 @@ def projected_piece(track, seconds, source_age, acceleration_std, lateral_std=.1
                              (0., 1., 0., age+t/original['rate'])))
         current_H = np.array(((1., 0., t, 0.), (0., 1., 0., t)))
         measurement_covariance = source_H @ raw @ source_H.T + current_H @ augmentation @ current_H.T
-        short = original.get('short_window_forecast_floor')
-        if short is not None:
-            sr = short['rate']
-            short_H = np.array(((1., 0., age+t/sr, 0.), (0., 1., 0., age+t/sr)))
-            clock = t*short['future_rate_std']*vectors[1]/sr**2
-            short_covariance = short_H @ raw @ short_H.T + np.outer(clock, clock)
-            short_shift = t*(vectors[1]/sr-vectors[2])
+        floor_projections=[]
+        for floor in models[1:]:
+            floor_rate=floor['rate']
+            floor_H=np.array(((1.,0.,age+t/floor_rate,0.),
+                              (0.,1.,0.,age+t/floor_rate)))
+            clock=t*floor['future_rate_std']*vectors[1]/floor_rate**2
+            floor_covariance=floor_H@raw@floor_H.T+np.outer(clock,clock)
+            floor_shift=t*(vectors[1]/floor_rate-vectors[2])
+            floor_projections.append((floor_covariance,floor_shift))
     bounds = []
     for direction, noise in ((forward, acceleration_std), (left, lateral)):
         def sigma(covariance):
@@ -179,11 +188,12 @@ def projected_piece(track, seconds, source_age, acceleration_std, lateral_std=.1
         radius = max(math.hypot(measurement, process*noise),
                      math.hypot(sigma(legacy), .5*(age+t)**2*noise))
         bound = 2*radius + .1
-        if correlated and short is not None:
-            # Preserve the short model's original source coupling and mean
-            # shift as well as its full current 4D envelope already in C.
-            bound = max(bound, abs(float(direction @ short_shift)) +
-                        2*math.hypot(sigma(short_covariance), process*noise)+.1)
+        if correlated:
+            # Preserve each former model's original source coupling and mean
+            # shift as well as every full current 4D envelope already in C.
+            for floor_covariance,floor_shift in floor_projections:
+                bound=max(bound,abs(float(direction@floor_shift))+
+                    2*math.hypot(sigma(floor_covariance),process*noise)+.1)
         bounds.append(bound)
     along, across = bounds
     shape = rectangle(center, yaw, track['vehicle_length_model_m'], track['vehicle_width_model_m'])

@@ -536,3 +536,11 @@ r10은 제어 입력 실패가 아니었다. 실제 경로 추종 오차는 작�
 | expected-follow r1 | NORMAL 19.82초, 완료 0 | 해당 없음 | 0.052m |
 
 네 시험 모두 충돌·경계 접촉·주행 중 센서 latch·BLOCKED 0, 실제 정지·장면 복원 성공이다. 개발 주행은 `MINIMAL_DEVELOPMENT`만 사용해 rosbag·LiDAR 원본·ray/CDR를 만들지 않았다. 종료 시 `enable_drive=false`, 실제 속도 약 0.000012m/s, brake 0.65, P단을 확인한 뒤 소유 Launch PID139011/start_ticks3081778만 종료했고 제어 발행자 0을 확인했다. MORAI Launcher·Simulator에는 신호를 보내지 않았다. D 완료 후에도 E/F는 미착수다.
+
+### 2026-12-05 A301 미검증 체크포인트
+
+누적 A~F 통합 변경에서 A301 r214는 최고 57.9607km/h·최대 경로오차 0.3689m였지만 상태 전이는 NORMAL뿐이었다. 30km/h 준비 구간 제동 상한 적용으로 최대 제동은 0.25, 최고 과속은 32.7301km/h로 줄었으나 `D_FINAL_REAR_REFRESH_BUDGET_UNPROVEN` 뒤 실제 추적 공백 중 준비 접근거리가 소진됐다. 이후 command-ready 최신 pose 경로에 원래 0.6초 freshness 한 회분을 추가 물리 예약하고 준비 제동 상한을 0.08로 조정했다. 관련 집중 시험 7개와 변경 패키지 빌드는 통과했지만 이 최신 변경은 실제 A301에서 검증되지 않았다.
+
+r215는 출발 직후 ROS가 accel 0.6을 약 1.2초간 29.97Hz로 발행했는데 MORAI 실제 입력은 이전 brake 0.65에 고정되어 최고속도 0km/h로 중단됐다. `/ctrl_cmd` 발행자/구독자 1/1, Wi-Fi 바인딩, control_node UDP drop 0, MORAI Auto 모드를 확인했으므로 알고리즘 출력 실패로 분류하지 않는다. ROS-native P/Keyboard→D/Auto 재초기화도 명령 소비를 복구하지 못했고 Ego가 1.71m/s로 움직여 기존 SDK 비상 제동을 1회 사용했다. 최종 실제 속도 0.0000205m/s·brake 0.8·D단 정지를 확인한 뒤 소유 통합 Launch PID1596040만 종료했으며 `/ctrl_cmd` 발행자는 0이다. 사용자 MORAI Launcher/Simulator에는 신호를 보내지 않았다.
+
+사용자 보고 NVIDIA 드라이버 불일치와 심각한 MORAI 렉으로 호스트 재부팅이 필요하다. 미검증 항목은 최신 command-ready/source-retry 경로와 0.08 준비 제동의 A301 실제 전이, A301 반복 성공, 이후 정적·동적·혼합 통합 주행, 최종 경량화/반복 검증, 장애물 없는 정상 기본 주행 한 바퀴 ROS bag 저장이다. 재부팅 뒤 새 원시 센서와 실제 ROS 제어 ACK를 다시 확인하기 전에는 주행하지 않는다.

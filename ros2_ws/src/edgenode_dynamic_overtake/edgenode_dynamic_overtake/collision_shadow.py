@@ -238,7 +238,11 @@ def _validated_lineage(samples, kind, *, require_lineage):
 
 
 def _validated_time_models(evidence, source_ns):
-    from .kinematic_time import BASIS, LONG_WINDOW, SHARED_ENDPOINTS
+    from .kinematic_time import (
+        BASIS,LONG_WINDOW,SHARED_ENDPOINTS,LONG_PRECISION_MIN_NS,
+        LONG_PRECISION_MAX_NS,ORIGINAL_LONG_FORECAST_MIN_NS,
+        ORIGINAL_LONG_FORECAST_MAX_NS,SHORT_FORECAST_MIN_NS,
+        SHORT_FORECAST_MAX_NS)
     if (not isinstance(evidence, dict) or evidence.get('basis') != BASIS
             or evidence.get('uncertainty_model') != LONG_WINDOW
             or evidence.get('last_source_ns') != source_ns
@@ -247,10 +251,11 @@ def _validated_time_models(evidence, source_ns):
         raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
     first = evidence.get('first_source_ns')
     if (type(first) is not int
-            or not 1_500_000_000 <= source_ns-first <= 1_800_000_000):
+            or not LONG_PRECISION_MIN_NS <= source_ns-first <=
+                LONG_PRECISION_MAX_NS):
         raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
 
-    def model(row, *, short):
+    def model(row, *, floor):
         required = ('rate', 'rate_std', 'future_rate_std',
                     'legacy_increment_scatter_std', 'phase_time_bound_s',
                     'observed_rate_change_per_source_s')
@@ -258,13 +263,13 @@ def _validated_time_models(evidence, source_ns):
                 or any(not _finite_number(row.get(key)) or row[key] < 0.
                        for key in required)
                 or not .2 <= row['rate'] <= 2.
-                or row['rate_std'] > .15
+                or (not floor and row['rate_std'] > .15)
                 or row['future_rate_std'] < max(
                     row['rate_std'], row['legacy_increment_scatter_std'])
                 or row.get('original_increment_sources_preserved') is not True
                 or row.get('source_timestamps_unchanged') is not True):
             raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
-        if short and (row.get('basis') != BASIS
+        if floor and (row.get('basis') != BASIS
                       or row.get('uncertainty_model') != SHARED_ENDPOINTS
                       or row.get('last_source_ns') != source_ns):
             raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
@@ -272,16 +277,23 @@ def _validated_time_models(evidence, source_ns):
                 float(row['phase_time_bound_s']),
                 float(row['observed_rate_change_per_source_s']))
 
-    primary = model(evidence, short=False)
-    short = evidence.get('short_window_forecast_floor')
-    first = short.get('first_source_ns') if isinstance(short, dict) else None
-    if (type(first) is not int
-            or not 600_000_000 <= source_ns-first <= 900_000_000):
-        raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
-    short_model = model(short, short=True)
-    if primary[1] < short_model[1]*(primary[0]/short_model[0])**2:
-        raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
-    return (primary, short_model)
+    primary = model(evidence, floor=False)
+    floors=[]
+    for name,minimum,maximum in (
+            ('original_long_window_forecast_floor',
+             ORIGINAL_LONG_FORECAST_MIN_NS,ORIGINAL_LONG_FORECAST_MAX_NS),
+            ('short_window_forecast_floor',
+             SHORT_FORECAST_MIN_NS,SHORT_FORECAST_MAX_NS)):
+        row=evidence.get(name)
+        first=row.get('first_source_ns') if isinstance(row,dict) else None
+        if (type(first) is not int or
+                not minimum<=source_ns-first<=maximum):
+            raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
+        value=model(row,floor=True)
+        if primary[1]<value[1]*(primary[0]/value[0])**2:
+            raise CollisionShadowError('D_COLLISION_SHADOW_TIME_UNPROVEN')
+        floors.append(value)
+    return (primary,*floors)
 
 
 def _fit_shadow(owner_id, kind, samples, *, require_lineage,
@@ -420,7 +432,7 @@ def _validate_shadow(shadow, *, require_lineage=False):
             or shadow.acceleration_std_mps2 != ACCELERATION_STD_MPS2
             or type(shadow.lineage_confirmed) is not bool
             or not isinstance(shadow.time_basis, str)
-            or (shadow.lineage_confirmed and len(shadow.time_models) != 2)
+            or (shadow.lineage_confirmed and len(shadow.time_models) != 3)
             or (not shadow.lineage_confirmed and shadow.time_models != ())
             or _pair(shadow.center_xy, 'D_COLLISION_SHADOW_INVALID').shape != (2,)
             or _pair(shadow.source_velocity_xy_mps,

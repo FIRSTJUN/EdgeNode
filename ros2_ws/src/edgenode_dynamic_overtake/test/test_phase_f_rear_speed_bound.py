@@ -190,6 +190,49 @@ def test_phase_f_timed_prediction_bridges_recent_missed_owner_with_proven_face(
     assert proof[0]['current_raw_solids_preserved'] is True
 
 
+def test_phase_f_timed_prediction_handoffs_proven_split_to_newer_short_moving_face():
+    source=3_000_000_000;owner,alias=split_bridge_tracks(source)
+    owner.update(observed_ns=source-800_000_000,state_source_ns=source,
+        age_s=.8,center_xy=[10.,0.])
+    alias.update(motion='MOVING',missed=True,usable=True,
+        velocity_valid=True,road_motion_conditioned=True,frames=5,
+        motion_sigma_mps=.86,velocity_xy_mps=[1.4,.02],
+        observed_ns=source-450_000_000,state_source_ns=source,age_s=.45,
+        center_xy=[10.8,.1])
+    selected,proof=_live_prediction_tracks([owner,alias],[dict(
+        alias_id=alias['id'],owner_id=owner['id'],kind='same_body_split')],
+        source,True)
+
+    assert [track['id'] for track in selected]==[alias['id']]
+    assert selected[0]['observed_ns']==alias['observed_ns']
+    assert selected[0]['covariance'][0][0]>alias['covariance'][0][0]
+    assert proof[0]['kind']=='same_body_split_moving_handoff'
+    assert proof[0]['stale_prediction_used_as_free_space'] is False
+
+
+@pytest.mark.parametrize('mutation',[
+    'wrong_kind','older_face','different_body','opposite_motion',
+])
+def test_phase_f_timed_prediction_moving_split_handoff_fails_closed(mutation):
+    source=3_000_000_000;owner,alias=split_bridge_tracks(source)
+    owner.update(observed_ns=source-800_000_000,state_source_ns=source,
+        age_s=.8,center_xy=[10.,0.])
+    alias.update(motion='MOVING',missed=True,usable=True,
+        velocity_valid=True,road_motion_conditioned=True,frames=5,
+        motion_sigma_mps=.86,velocity_xy_mps=[1.4,.02],
+        observed_ns=source-450_000_000,state_source_ns=source,age_s=.45,
+        center_xy=[10.8,.1])
+    row=dict(alias_id=alias['id'],owner_id=owner['id'],kind='same_body_split')
+    if mutation=='wrong_kind':row['kind']='track_handoff'
+    elif mutation=='older_face':alias['observed_ns']=owner['observed_ns']
+    elif mutation=='different_body':alias['center_xy']=[10.8,3.5]
+    else:alias['velocity_xy_mps']=[-1.4,0.]
+    selected,proof=_live_prediction_tracks([owner,alias],[row],source,True)
+
+    assert selected==[owner,alias]
+    assert proof==[]
+
+
 @pytest.mark.parametrize('mutation',[
     'wrong_kind','owner_too_old','alias_too_old','different_model',
 ])
@@ -435,11 +478,30 @@ def test_phase_f_entry_command_does_not_change_certified_geometry_speed():
     owner.config = SimpleNamespace(avoid_speed_kmh=20.0)
     owner.dynamic_avoid_speed_kmh = 30.0
     owner.entry_speed_kmh = 30.0
-    owner.entry_command_speed_kmh = 30.0
+    owner.entry_command_speed_kmh = 20.0
+    owner.state = 'AVOID_ENTRY'
 
     assert owner._dynamic_speed() == pytest.approx(30.0)
     assert owner._entry_speed() == pytest.approx(30.0)
+    assert owner._entry_command_speed() == pytest.approx(20.0)
+    assert owner._active_prediction_command_speed() == pytest.approx(20.0)
+    owner.state = 'AVOID_HOLD'
+    assert owner._active_prediction_command_speed() == pytest.approx(30.0)
+
+
+def test_phase_f_committed_conflict_entry_cap_applies_only_during_entry():
+    owner = DynamicPlanner.__new__(DynamicPlanner)
+    owner.config = SimpleNamespace(avoid_speed_kmh=20.0)
+    owner.dynamic_avoid_speed_kmh = 30.0
+    owner.entry_speed_kmh = 30.0
+    owner.entry_command_speed_kmh = 30.0
+    owner.dynamic = {'adaptive_entry_command_speed_kmh':25.0}
+    owner.state = 'AVOID_ENTRY'
+    assert owner._entry_command_speed() == pytest.approx(25.0)
+    assert owner._active_prediction_command_speed() == pytest.approx(25.0)
+    owner.state = 'AVOID_HOLD'
     assert owner._entry_command_speed() == pytest.approx(30.0)
+    assert owner._active_prediction_command_speed() == pytest.approx(30.0)
 
 
 def test_phase_f_known_far_lead_keeps_normal_speed_with_raw_stopping_cap():
@@ -501,10 +563,15 @@ def test_phase_f_prepared_admission_proves_only_remaining_entry_exposure():
     planner.entry_speed_kmh = 18.0
     planner.maximum_rear_traffic_speed_kmh = 60.0
     planner.body = sonata_geometry()
+    planner._rear_proof_cache = {}
     source_ns = time.time_ns()
+    support_calls = []
+    def support(*args, **kwargs):
+        support_calls.append(args)
+        return {'proven': True}
     ray = SimpleNamespace(
         source_ns=source_ns,
-        support=lambda *args, **kwargs: {'proven': True})
+        support=support)
     planner.coverage_provider = lambda: {
         'ray': ray,
         'ego_source_pose': (100.0, 0.0, 0.0),
@@ -530,6 +597,10 @@ def test_phase_f_prepared_admission_proves_only_remaining_entry_exposure():
     remaining = planner._rear_proof(
         pair, (100.0, 0.0, 0.0), {'source_stamp_ns': source_ns}, 20.0,
         remaining_entry_distance_m=20.0)
+    calls_after_first_remaining = len(support_calls)
+    repeated = planner._rear_proof(
+        pair, (100.0, 0.0, 0.0), {'source_stamp_ns': source_ns}, 20.0,
+        remaining_entry_distance_m=20.0)
 
     assert full['proven'] and remaining['proven']
     assert remaining['entry_distance_m'] == pytest.approx(20.0)
@@ -541,6 +612,8 @@ def test_phase_f_prepared_admission_proves_only_remaining_entry_exposure():
     assert remaining['rear_distance_m'] < full['rear_distance_m']
     assert remaining['distance_basis'] == \
         'PREPARED_PATH_REMAINING_TO_ENTRY_COMPLETION'
+    assert repeated['transaction_rear_certificate_reused'] is True
+    assert len(support_calls) == calls_after_first_remaining
 
     planner.dynamic_avoid_speed_kmh = 30.0
     planner.entry_speed_kmh = 30.0
@@ -574,6 +647,9 @@ def test_phase_f_rear_reference_uses_only_unique_directed_predecessors():
     assert proof['extension_link_ids'] == ['rear']
     assert proof['available_rear_m'] == pytest.approx(90.0)
     assert proof['basis'] == 'UNIQUE_DIRECTED_MGEO_PREDECESSOR_CHAIN'
+    assert len(proof['lengths']) == len(proof['points'])
+    assert proof['lengths'][-1] == pytest.approx(
+        PolylineIndex(proof['points']).lengths[-1])
 
 
 def test_phase_f_rear_reference_fails_closed_on_ambiguous_predecessor():
@@ -828,6 +904,45 @@ def test_phase_f_same_body_split_survives_alternating_face_misses():
     assert ('phase-f-alternating-faces', 2) not in memory.vehicles
     assert memory.debug['coalesced_same_body_split_ids'] == [2]
     assert memory.debug['current_raw_solids'] == 2
+
+
+def test_phase_f_proven_split_survives_short_moving_fit_at_view_boundary():
+    source=2_550_000_000
+    owner=tracked_body(1,(10.,0.),source,mature=True)
+    partial=tracked_body(2,(10.6,.1),source,mature=False)
+    partial.update(missed=False,frames=3,observed_ns=source,
+        state_source_ns=source,age_s=0.)
+    provider=dict(source_stamp_ns=source,
+        tracker_session_id='phase-f-moving-split',
+        observation_scene={'source_ns':source,'points':
+            owner['source_footprints_raw'][0]+partial['source_footprints_raw'][0]},
+        tracks=[owner,partial])
+    memory=SceneMemory(lambda:provider)
+    index=PolylineIndex([(0.,0.,0.),(80.,0.,0.)])
+    memory.update([owner['source_footprints_raw'][0],
+                   partial['source_footprints_raw'][0]],
+        index,0.,1.,.1,pose=(0.,0.,0.),stamp=source,now=source/1e9)
+    assert memory.debug['coalesced_same_body_split_ids']==[2]
+
+    later=source+400_000_000
+    owner_missed=dict(owner,missed=True,age_s=.4,
+        state_source_ns=later,center_xy=[10.4,0.])
+    partial_moving=dict(partial,motion='MOVING',missed=False,usable=True,
+        velocity_valid=True,road_motion_conditioned=True,frames=5,
+        motion_sigma_mps=.8,velocity_xy_mps=[1.1,.01],
+        observed_ns=later,state_source_ns=later,age_s=0.,
+        center_xy=[10.8,.1])
+    provider.update(source_stamp_ns=later,
+        observation_scene={'source_ns':later,'points':
+            partial_moving['source_footprints_raw'][0]},
+        tracks=[owner_missed,partial_moving])
+    memory.update(partial_moving['source_footprints_raw'],
+        index,0.,1.,.1,pose=(0.,0.,0.),stamp=later,now=later/1e9)
+
+    assert ('phase-f-moving-split',2) not in memory.vehicles
+    assert memory.debug['coalesced_missed_alias_owners']==[dict(
+        alias_id=2,owner_id=1,kind='same_body_split')]
+    assert memory.debug['current_raw_solids']==1
 
 
 @pytest.mark.parametrize('alias_center,coalesced', [

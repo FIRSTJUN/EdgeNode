@@ -30,7 +30,7 @@ from s4_d_actor_identity import resolve_spawned_actor
 from s4_d_departure_admission import (await_departure_admission,
     await_tracking_motion_permission,DepartureAdmissionError,
     MotionPermissionAdmissionError,tracking_motion_permission_token,
-    verify_planning_identity)
+    phase_f_raw_normal_motion_permitted,verify_planning_identity)
 from s4_d_samples import finalize_samples
 from s4_d_actuator_ack import (ActuatorAcknowledgement,
     neutral_stopped_with_brake,neutral_stop_command_acknowledged)
@@ -162,7 +162,12 @@ def compact_sample(row):
         'entry_speed_completion_space','entry_speed_rear_coverage',
         'entry_command_rear_coverage','entry_command_regulation',
         'proposal_kinematic_recovery',
-        'latest_rear')
+        'phase_f_recovery_rear_window',
+        'admission_timing_ms','owner_regenerated_geometry',
+        'final_rear_available_source_reserve_s',
+        'final_rear_required_source_reserve_s',
+        'final_rear_measured_proof_budget_s',
+        'latest_rear','final_rear')
        if key in dynamic}
    prepared=dynamic.get('prepared_geometry_checks')
    if isinstance(prepared,list):
@@ -188,6 +193,10 @@ def compact_sample(row):
       global_velocity=truth.get('global_velocity'),
       vehicle_state={key:vehicle[key] for key in
           ('brake','gear_mode','current_link_info') if key in vehicle})
+ for key in ('tracking_permission_runtime_age_s','tracking_health_age_s',
+             'phase_f_raw_normal_motion_permission',
+             'tracking_permission_second_admission'):
+  if key in row:compact[key]=row[key]
  return compact
 def trial_route(planner,saved):
  if a.alternate_goal_node:
@@ -196,11 +205,38 @@ def trial_route(planner,saved):
   return dict(route,remaining_waypoints=[a.alternate_goal_node])
  full=yaml.safe_load(saved.read_text())
  return mission_suffix(planner,full.get('start_link_id') or 'A219BS010380',full['waypoint_node_ids'],a.link)
+def relocate_ego_ros(monitor,transform):
+ """Place Ego through MORAI's ROS-native AUTO-mode interface.
+
+ ``Actor.SetTransform`` clears the currently applied actuator in this MORAI
+ build and can leave the ROS ``/ctrl_cmd`` session detached.  MultiEgoSetting
+ is the simulator's user-to-simulator pose input and is already consumed by
+ both MORAI and Localization, so positioning no longer changes control owner.
+ """
+ if monitor.native_ego_setting_pub.get_subscription_count()<2:
+  raise RuntimeError('ROS MultiEgoSetting placement subscribers unavailable')
+ ego_id=monitor.ego_unique_id
+ if type(ego_id)is not int or ego_id<0:
+  raise RuntimeError('ROS MultiEgoSetting Ego ID unavailable')
+ location=transform['location'];rotation=transform['rotation']
+ angle=lambda value:float((float(value)+180.)%360.-180.)
+ message=MultiEgoSetting();message.header.stamp=monitor.get_clock().now().to_msg()
+ message.number_of_ego_vehicle=1;message.camera_index=ego_id
+ message.ego_index=[ego_id]
+ message.global_position_x=[float(location['x'])]
+ message.global_position_y=[float(location['y'])]
+ message.global_position_z=[float(location['z'])]
+ message.global_roll=[angle(rotation.get('x',0.))]
+ message.global_pitch=[angle(rotation.get('y',0.))]
+ message.global_yaw=[angle(rotation.get('z',0.))]
+ message.velocity=[0.];message.gear=[4];message.ctrl_mode=[16]
+ monitor.native_ego_setting_pub.publish(message)
+ return dict(status='ROS_MULTI_EGO_SETTING_PUBLISHED',ego_id=ego_id,
+  gear=4,ctrl_mode=16,topic='/multi_ego_setting')
 def relocate_stationary(monitor,actor_info,transform,verify_actual,attempts=3):
  records=[];reply=None
  for _ in range(attempts if verify_actual else 1):
-  reply=call('actor.Actor','SetTransform',dict(
-      actor_info=actor_info,transform=transform))
+  reply=relocate_ego_ros(monitor,transform)
   monitor.spin(.8)
   actual=call('actor.Actor','GetActorState',actor_info)
   desired=transform['location'];location=actual['transform']['location']
@@ -210,7 +246,7 @@ def relocate_stationary(monitor,actor_info,transform,verify_actual,attempts=3):
       if verify_actual else None)
   records.append(dict(reply=reply,position_error_m=position_error,
       actual=actual,actual_stopped=stopped,mode=mode,
-      ego_control='ROS2_CTRL_CMD_ONLY_SETTRANSFORM_IS_PLACEMENT'))
+      ego_control='ROS2_CTRL_CMD_AND_MULTI_EGO_SETTING_PLACEMENT'))
   if (position_error<.4 and stopped and (not verify_actual or
       actual.get('vehicle_state',{}).get('gear_mode')=='GEAR_MODE_D'
       and mode.get('mode')=='VEHICLE_CONTROL_AUTO_MODE')):
@@ -742,7 +778,27 @@ try:
     else:
      summary['npc_motion_setup'].append(call('actor.Actor','SetPause',dict(
          actor_info=actor,enable=False)))
+  tracks_before_reset=n.values.get('/dynamic_tracking/tracks',{}) or {}
+  session_before_reset=tracks_before_reset.get('tracker_session_id')
   reply=n.call(n.create_client(Trigger,'/dynamic_tracking/reset'),Trigger.Request());assert reply.success
+  # The reset service can return before the observer has received the new
+  # tracker session.  Starting the 1 Hz motion-permission proof on the final
+  # positive publication of the old session makes the following (correct)
+  # session change look like a permission race and aborts before departure.
+  # Keep Ego disabled and wait for the reset's real output session first;
+  # await_tracking_motion_permission still requires two later coherent,
+  # progressing runtime publications from one unchanged permission token.
+  n.wait(lambda:isinstance((n.values.get('/dynamic_tracking/tracks',{}) or
+      {}).get('tracker_session_id'),str) and
+      (n.values.get('/dynamic_tracking/tracks',{}) or
+       {}).get('tracker_session_id') and
+      (n.values.get('/dynamic_tracking/tracks',{}) or
+       {}).get('tracker_session_id')!=session_before_reset,10.)
+  summary['tracking_reset_session_observed']=dict(
+      before=session_before_reset,
+      after=(n.values.get('/dynamic_tracking/tracks',{}) or
+          {}).get('tracker_session_id'),
+      ego_motion_disabled=True)
   n.spin(.5)
   summary['npc_inventory_before_arming']=call('actor.Actor','GetAllActorsState',dict(vehicle=True,pedestrian=True,obstacle=True))
   if not any(x['actor_info']['id']['value']==new_actor['id']['value'] for x in summary['npc_inventory_before_arming'].get('states',[])):
@@ -950,17 +1006,32 @@ try:
     row['tracking_permission_second_admission']=dict(
         runtime_age_s=runtime_age,tracking_age_s=tracking_age,
         tracking_hold=dict(tracking_hold),token=live_token)
-   permission_stale=bool(runtime_age>1.5 or tracking_age>.6)
+   # phase_d_runtime is a 1 Hz diagnostic snapshot, not the production
+   # tracking freshness clock.  Its scheduling delay must remain visible but
+   # cannot revoke Phase-A longitudinal NORMAL motion by itself.  Direct
+   # tracking health retains the unchanged 0.6 s safety deadline; any lateral
+   # stage still fails closed below because raw NORMAL cannot match it.
+   runtime_diagnostic_stale=runtime_age>1.5
+   tracking_stale=tracking_age>.6
    permission_closed=live_token is None
    permission_changed=bool(live_token is not None
        and live_token!=tracking_permission_token)
-   if permission_stale or permission_closed:
-    if (v.get('/planning/target_speed')!=0.
-        or v.get('/ctrl_cmd',{}).get('accel')!=0.):
-     raise RuntimeError(
-         'tracking motion permission lost without synchronous zero output')
-    if permission_stale or not a.phase_f_mixed_traffic:
-     raise RuntimeError('tracking motion permission changed during armed D trial')
+   if runtime_diagnostic_stale or tracking_stale or permission_closed:
+    raw_normal=phase_f_raw_normal_motion_permitted(v,
+        phase_f_mixed_traffic=a.phase_f_mixed_traffic,
+        permission_stale=tracking_stale)
+    row['phase_f_raw_normal_motion_permission']=dict(
+        accepted=raw_normal,
+        runtime_diagnostic_stale=runtime_diagnostic_stale,
+        tracking_stale=tracking_stale,
+        permission_closed=permission_closed)
+    if not raw_normal:
+     if (v.get('/planning/target_speed')!=0.
+         or v.get('/ctrl_cmd',{}).get('accel')!=0.):
+      raise RuntimeError(
+          'tracking motion permission lost without synchronous zero output')
+     if tracking_stale or not a.phase_f_mixed_traffic:
+      raise RuntimeError('tracking motion permission changed during armed D trial')
    elif permission_changed:
     previous_events=tracking_permission_token.get('events')
     previous_cycles=tracking_permission_token.get('validation_cycles')
@@ -978,7 +1049,10 @@ try:
              or type(previous_release)is int and release>previous_release)
         and type(tracking_hold.get('last_zero_published_ns'))is int
         and tracking_hold['last_zero_published_ns']>=summary['drive_started_ros_ns'])
-    if not revalidated:
+    raw_normal_revalidated=phase_f_raw_normal_motion_permitted(v,
+        phase_f_mixed_traffic=a.phase_f_mixed_traffic,
+        permission_stale=False)
+    if not revalidated and not raw_normal_revalidated:
      if (v.get('/planning/target_speed')!=0.
          or v.get('/ctrl_cmd',{}).get('accel')!=0.):
       raise RuntimeError(
@@ -986,7 +1060,8 @@ try:
      raise RuntimeError('tracking motion permission changed during armed D trial')
     tracking_permission_revalidations.append(dict(
         t_s=row['t'],previous=tracking_permission_token,current=live_token,
-        last_zero_published_ns=tracking_hold['last_zero_published_ns']))
+        last_zero_published_ns=tracking_hold.get('last_zero_published_ns'),
+        raw_normal_lateral_only=raw_normal_revalidated))
     tracking_permission_token=live_token
   if a.interrupt_perception and perception_paused_pid is None and row['t']>=3.:
    producers=[]
@@ -1239,8 +1314,7 @@ finally:
    target['rotation']['z']+=math.degrees(grid_convergence(Proj(32652),lon,lat))
    restoration=[];summary['restore_ego']=restoration
    for attempt in range(6):
-    reply=call('actor.Actor','SetTransform',dict(
-        actor_info=ego['actor_info'],transform=target))
+    reply=relocate_ego_ros(n,target)
     n.spin(.8)
     actual=call('actor.Actor','GetActorState',ego['actor_info'])
     error=math.degrees(math.atan2(math.sin(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z'])),math.cos(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z']))))
@@ -1248,7 +1322,7 @@ finally:
     position_error=math.hypot(actual_location['x']-desired['location']['x'],actual_location['y']-desired['location']['y'])
     restoration.append(dict(reply=reply,yaw_error_deg=error,
         position_error_m=position_error,actual=actual,
-        ego_control='ROS2_CTRL_CMD_ONLY_SETTRANSFORM_IS_PLACEMENT'))
+        ego_control='ROS2_CTRL_CMD_AND_MULTI_EGO_SETTING_PLACEMENT'))
     if a.verify_actual_actuator and not neutral_stopped_with_brake(actual):raise RuntimeError('장면 복원 중 실제 3축 중립·정지 유지 실패')
     if (a.verify_actual_actuator and actual.get(
         'vehicle_state',{}).get('gear_mode')!=ego.get(

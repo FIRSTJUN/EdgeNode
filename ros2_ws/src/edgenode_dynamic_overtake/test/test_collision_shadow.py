@@ -54,7 +54,9 @@ def kinematic_time(source_ns, rate=1., *, short_rate=None):
     )
     short_rate = rate if short_rate is None else short_rate
     short_future = .07
-    primary_future = max(.08, short_future*(rate/short_rate)**2)
+    original_long_future = .075
+    primary_future = max(.08, original_long_future,
+                         short_future*(rate/short_rate)**2)
     common = dict(
         rate_std=.03, legacy_increment_scatter_std=.05,
         phase_time_bound_s=.02,
@@ -68,11 +70,18 @@ def kinematic_time(source_ns, rate=1., *, short_rate=None):
         last_source_ns=source_ns, rate=short_rate,
         future_rate_std=short_future,
     )
-    return dict(
-        common, basis=BASIS, uncertainty_model=LONG_WINDOW,
+    original_long = dict(
+        common, basis=BASIS, uncertainty_model=SHARED_ENDPOINTS,
         first_source_ns=source_ns-1_600_000_000,
         last_source_ns=source_ns, rate=rate,
+        future_rate_std=original_long_future,
+    )
+    return dict(
+        common, basis=BASIS, uncertainty_model=LONG_WINDOW,
+        first_source_ns=source_ns-2_200_000_000,
+        last_source_ns=source_ns, rate=rate,
         future_rate_std=primary_future,
+        original_long_window_forecast_floor=original_long,
         short_window_forecast_floor=short,
     )
 
@@ -301,6 +310,12 @@ def test_exact_lineage_without_validated_physical_time_stays_fail_closed():
         1, main, roof, kinematic_time=invalid)
     assert not invalid['ready']
     assert invalid['reason'] == 'D_COLLISION_SHADOW_TIME_UNPROVEN'
+    invalid = kinematic_time(rows[-1]['source_ns'])
+    invalid['original_long_window_forecast_floor']['last_source_ns'] -= 1
+    invalid = prepare_collision_shadow_pair(
+        1, main, roof, kinematic_time=invalid)
+    assert not invalid['ready']
+    assert invalid['reason'] == 'D_COLLISION_SHADOW_TIME_UNPROVEN'
 
 
 def test_correlated_interval_offsets_use_worst_case_ols_slope_support():
@@ -430,6 +445,7 @@ def test_two_sigma_clock_phase_and_drift_cover_existing_reported_time_piece():
                and model['phase_time_bound_s'] > 0.
                and model['observed_rate_change_per_source_s'] > 0.
                for model in (evidence,
+                              evidence['original_long_window_forecast_floor'],
                               evidence['short_window_forecast_floor']))
     prepared = prepare_collision_shadow_pair(
         1, main, roof, kinematic_time=evidence)

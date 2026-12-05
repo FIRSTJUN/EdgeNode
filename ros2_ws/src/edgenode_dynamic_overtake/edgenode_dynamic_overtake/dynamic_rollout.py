@@ -46,6 +46,29 @@ class CertifiedPathCorridor:
         self.geometry=geometry;self.prepared=prep(geometry)
         self.queries=0;self.hits=0
 
+    @classmethod
+    def from_prepared_wkb(cls,owner,points,geometry_wkb):
+        """Adopt the exact map-only tube built by the proposal worker.
+
+        The owner accepts this only after matching the worker's map, config,
+        body and proposal generation.  It may then replace immutable-map
+        queries in both the live path sweep and controller rollout.  Current
+        raw obstacles, controller tracking and every source-time gate still
+        run in the owner.
+        """
+        from shapely.wkb import loads
+        from shapely.prepared import prep
+        if type(geometry_wkb)is not bytes:
+            raise ValueError('invalid prepared corridor wire')
+        geometry=loads(geometry_wkb)
+        if geometry.is_empty or not geometry.is_valid:
+            raise ValueError('invalid prepared corridor geometry')
+        result=cls.__new__(cls)
+        result.points=points;result.context=owner._geometry_context()
+        result.geometry=geometry;result.prepared=prep(geometry)
+        result.queries=0;result.hits=0
+        return result
+
     def covers(self,owner,geometry):
         from shapely.geometry import Polygon
         self.queries+=1

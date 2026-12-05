@@ -24,14 +24,16 @@ def generate_launch_description():
         DeclareLaunchArgument('rear_evidence_on_demand',default_value='false',choices=['false','true']),
         # Optional, measured host-local scheduling isolation.  The empty
         # default preserves every existing D/E/F launch.  Keep the planning
-        # process and its worker children on four physical cores when the
-        # fixed MORAI host explicitly selects the proved trial value.
-        DeclareLaunchArgument('planning_cpu_affinity',default_value='',choices=['','4-7']),
+        # process and its worker children on the fixed host-local core set.
+        # The six-core F value leaves two CPUs for owner/ingress and gives
+        # rear, geometry, live validation and proposal independent workers.
+        DeclareLaunchArgument('planning_cpu_affinity',default_value='',choices=['','4-7','3-7','2-7']),
         # Keep sensor, tracking and control work off the measured MORAI main
-        # thread and off Planning's four-core set when the fixed host selects
+        # thread and off Planning's dedicated set when the fixed host selects
         # an affinity. Empty preserves standalone D/E behavior.
         DeclareLaunchArgument('support_cpu_affinity',default_value='',
-            choices=['','0-3,8-10,12-15']),
+            choices=['','0-3,8-10,12-15','0-2,8-10,12-15',
+                '0-1,8-10,12-15']),
         DeclareLaunchArgument('perception_input_scheduling',default_value='independent',choices=['independent','serialized_drain','serialized_drain_fast_ground']),
         DeclareLaunchArgument('main_source_ingress',
             default_value='COORDINATED_ORIGINAL_CDR_V1',

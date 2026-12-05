@@ -46,9 +46,14 @@ class PID:
         self.measurement_derivative = 0.0
 
     def update(self, error: float, dt: float, output_limits=None,
-               measurement=None,measurement_stamp_ns=None) -> float:
+               measurement=None,measurement_stamp_ns=None,
+               derivative_scale=1.) -> float:
         if dt <= 1e-6:
             dt = 1e-3
+        if (not isinstance(derivative_scale,(int,float)) or
+                not math.isfinite(derivative_scale) or
+                not 0.<=derivative_scale<=1.):
+            return math.nan
 
         proposed=clamp(self.integral+error*dt,-self.integral_limit,self.integral_limit)
 
@@ -87,6 +92,7 @@ class PID:
                 self.measurement_derivative=0.
             derivative=self.measurement_derivative
         self.prev_error = error
+        derivative*=derivative_scale
         output=self.kp*error+self.ki*proposed+self.kd*derivative
         if output_limits is not None:
             low,high=output_limits
@@ -143,6 +149,15 @@ class ControlNode(Node):
             ('speed_error_deadband_kmh', 0.5),
             ('max_accel_cmd', 0.60),
             ('max_brake_cmd', 0.80),
+            # Disabled unless a launch opts in.  At a nonzero crawl target,
+            # full-size derivative kicks and full pedals can form a stop/go
+            # limit cycle on MORAI's 10 Hz speed samples.  Explicit zero and
+            # high-speed deceleration retain the original immediate braking.
+            ('low_speed_control_threshold_kmh', 0.0),
+            ('low_speed_current_margin_kmh', 2.0),
+            ('low_speed_max_accel_cmd', 0.60),
+            ('low_speed_max_brake_cmd', 0.80),
+            ('low_speed_derivative_scale', 1.0),
         ]:
             self.declare_parameter(name, default)
 
@@ -388,10 +403,34 @@ class ControlNode(Node):
             speed_error = self.target_speed_kmh - self.current_speed_kmh
             max_accel = float(self.get_parameter('max_accel_cmd').value)
             max_brake = float(self.get_parameter('max_brake_cmd').value)
-            pedal = self.speed_pid.update(speed_error, dt,
-                output_limits=(-max_brake,max_accel),
+            derivative_scale=1.
+            low_threshold=float(self.get_parameter(
+                'low_speed_control_threshold_kmh').value)
+            low_margin=float(self.get_parameter(
+                'low_speed_current_margin_kmh').value)
+            low_mode=(math.isfinite(low_threshold) and low_threshold>0.
+                and math.isfinite(low_margin) and low_margin>=0.
+                and self.target_speed_kmh<=low_threshold
+                and self.current_speed_kmh<=low_threshold+low_margin)
+            if low_mode:
+                low_accel=float(self.get_parameter(
+                    'low_speed_max_accel_cmd').value)
+                low_brake=float(self.get_parameter(
+                    'low_speed_max_brake_cmd').value)
+                derivative_scale=float(self.get_parameter(
+                    'low_speed_derivative_scale').value)
+                if (not all(math.isfinite(value) for value in
+                            (low_accel,low_brake,derivative_scale)) or
+                        not 0.<low_accel<=max_accel or
+                        not 0.<low_brake<=max_brake or
+                        not 0.<=derivative_scale<=1.):
+                    self.publish_safe_stop();self.speed_pid.reset();return
+                max_accel=low_accel;max_brake=low_brake
+            pid_options=dict(output_limits=(-max_brake,max_accel),
                 measurement=self.current_speed_kmh,
                 measurement_stamp_ns=self.speed_measurement_stamp_ns)
+            if low_mode:pid_options['derivative_scale']=derivative_scale
+            pedal = self.speed_pid.update(speed_error,dt,**pid_options)
             deadband=float(self.get_parameter(
                 'speed_error_deadband_kmh').value)
             pedal=directionally_consistent_pedal(

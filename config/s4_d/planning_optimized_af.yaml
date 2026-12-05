@@ -1,8 +1,7 @@
 /planning_node:
   ros__parameters:
-    # Canonical integrated A-F targets.  The F launch repeats these as
-    # explicit overrides, but this profile must remain safe and usable on its
-    # own instead of silently falling back to the old 20 km/h trial values.
+    # Canonical integrated A-F targets. The F launch repeats these as explicit
+    # overrides and keeps ENTRY/HOLD on the 30 km/h dynamic-avoidance target.
     phase_d_entry_speed_kmh: 30.0
     phase_f_dynamic_avoid_speed_kmh: 30.0
     phase_f_entry_command_speed_kmh: 30.0

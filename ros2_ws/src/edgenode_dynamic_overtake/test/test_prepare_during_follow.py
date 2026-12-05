@@ -13,6 +13,22 @@ def test_follow_can_prepare_process_local_geometry_without_ever_admitting_it():
     assert calls==['map','prepare only'] and planner.dynamic is None and planner.state=='NORMAL'
 
 
+def test_preparation_only_keeps_lead_processing_but_never_admits():
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.lateral_admission_allowed=True;planner.preparation_only=True
+    planner.refresh_prepared_geometry_during_follow=False
+    planner.dynamic=None;planner.state='NORMAL';planner.dynamic_debug={};calls=[]
+    planner._refresh_normal_bank=lambda kwargs:calls.append('map')
+    planner._prepare_proposal_if_idle=lambda *args:calls.append('prepare only')
+    planner._admit_proposal=lambda *args:(_ for _ in ()).throw(
+        AssertionError('Admission forbidden'))
+    assert not planner._try_entry(
+        'native',[],'pose','lead',dict(source_stamp_ns=1_000_000_000),{})
+    assert calls==['map','prepare only']
+    assert planner.dynamic is None and planner.state=='NORMAL'
+    assert planner.dynamic_debug['preparation_grants_no_lateral_permission']
+
+
 def test_ready_geometry_has_a_separate_measured_admission_budget_and_no_motion_permission():
     planner=SimpleNamespace(dynamic=None,_proposal_future=None)
     assert validation_phase(planner)=='normal'

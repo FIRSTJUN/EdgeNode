@@ -35,12 +35,12 @@ def decode_scene(value):
             if 'xyz_file' in row:verify_inline(encoded,row['source_ns'],row['xyz_file'])
             raw=np.frombuffer(encoded,dtype='<f8').reshape((-1,3))
         else:raw=read_ray_file(row['xyz_file'],row['source_ns'])
-        sensors.append({k:v for k,v in row.items() if k not in ('xyz_f64_le','xyz_file','source_ns','ray_count')}|dict(ray=RaySupport(raw,row['source_ns']),ray_content_sha256=row.get('xyz_file',{}).get('sha256')))
+        sensors.append({k:v for k,v in row.items() if k not in ('xyz_f64_le','xyz_file','source_ns','ray_count','azimuth_sorted')}|dict(ray=RaySupport(raw,row['source_ns'],azimuth_sorted=row.get('azimuth_sorted') is True),ray_content_sha256=row.get('xyz_file',{}).get('sha256')))
     return dict(rear_sensors=sensors,auxiliary_ready=value.get('auxiliary_ready',False),auxiliary_source_ns=value.get('auxiliary_source_ns'),auxiliary_groups=value.get('auxiliary_groups',[]),evidence_published_ns=value.get('published_ns'),auxiliary_errors=value.get('errors',0),auxiliary_reason=value.get('auxiliary_reason'),auxiliary_status_state=value.get('auxiliary_status_state'),fixed_sensor_snapshot_sha256=value.get('fixed_sensor_snapshot_sha256'),fixed_sensor_faults=value.get('fixed_sensor_faults',{}))
 
 class RearSensingNode(Node):
     def __init__(self):
-        super().__init__('rear_sensing_node');self.ego=EgoHistory();self.attitudes=deque(maxlen=200);self.pending={};self.frames={};self.auxiliary=AuxiliaryAdmission();self.errors=0
+        super().__init__('rear_sensing_node');self.ego=EgoHistory();self.attitudes=deque(maxlen=200);self.pending={};self.prepared={};self.frames={};self.auxiliary=AuxiliaryAdmission();self.errors=0
         self.declare_parameter('sensor_snapshot_file',str(SNAPSHOT),ParameterDescriptor(read_only=True))
         self.declare_parameter('sensor_snapshot_sha256',SNAPSHOT_SHA256,ParameterDescriptor(read_only=True))
         self.sensor_profiles=sensor_profiles(self.get_parameter('sensor_snapshot_file').value,self.get_parameter('sensor_snapshot_sha256').value);self.frame_faults={}
@@ -74,7 +74,7 @@ class RearSensingNode(Node):
             if (type(published)is not int or type(required)is not bool or
                     not -.05<=(now-published)/1e9<=.6):raise ValueError('stale rear evidence request')
             self.request_required=required;self.request_received_ns=now;self.request_published_ns=published
-            if not required:self.frames.clear()
+            if not required:self.frames.clear();self.prepared.clear()
         except (ValueError,TypeError,KeyError):
             self.errors+=1
     def evidence_active(self,now):
@@ -93,7 +93,7 @@ class RearSensingNode(Node):
     def odom(self,msg):
         if msg.header.frame_id.lstrip('/')!='map':return
         p=msg.pose.pose.position;q=msg.pose.pose.orientation;ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
-        if self.ego.add(ns,(p.x,p.y,math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))),msg.twist.twist.linear.x):self.pending.clear();self.frames.clear()
+        if self.ego.add(ns,(p.x,p.y,math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))),msg.twist.twist.linear.x):self.pending.clear();self.prepared.clear();self.frames.clear()
     def imu(self,msg):
         q=msg.orientation;norm=math.hypot(q.x,q.y,q.z,q.w);ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         if ns<=0 or not math.isfinite(norm) or norm<1e-12 or msg.orientation_covariance[0]==-1:return
@@ -128,9 +128,11 @@ class RearSensingNode(Node):
     def rear_frame(self,msg):
         if self.auxiliary.accept(msg.data,self.get_clock().now().nanoseconds):self.publish(archive=False,drain=False)
     def process(self):
+        if not hasattr(self,'prepared'):self.prepared={}
         now=self.get_clock().now().nanoseconds
         if not self.evidence_active(now):
             self.frames.clear()
+            self.prepared.clear()
             latest={}
             for (kind,ns),msg in self.pending.items():
                 if ns>latest.get(kind,(0,None))[0]:latest[kind]=(ns,msg)
@@ -144,20 +146,75 @@ class RearSensingNode(Node):
                     self.cloud('main',deserialize_message(main[1],PointCloud2))
                 if roof is not None:self.cloud('roof',read_cloud(roof))
             except (ValueError,TypeError,KeyError,OSError):self.errors+=1
+            # A delayed pose/IMU sample can leave several raw epochs queued.
+            # Processing that backlog makes the published ray epoch trail the
+            # live tracking source even though a newer complete epoch exists.
+            # Keep at most the newest complete frame and the newest newer
+            # frame still awaiting its exact pose/attitude, per sensor.
+            keep=set();by_kind={}
+            for key,msg in self.pending.items():
+                by_kind.setdefault(key[0],[]).append((key,msg))
+            for rows in by_kind.values():
+                rows.sort(key=lambda row:row[0][1],reverse=True)
+                chosen=None
+                for key,msg in rows:
+                    ns=key[1]
+                    if not -.05<=(now-ns)/1e9<=.6:continue
+                    pose=self.ego.sample(ns)
+                    att=min(self.attitudes,key=lambda row:abs(row[0]-ns)) if self.attitudes else None
+                    if (pose is not None and att is not None and
+                            abs(att[0]-ns)<=50_000_000):
+                        chosen=key;break
+                if chosen is not None:
+                    keep.add(chosen)
+                    newer=[key for key,_ in rows if key[1]>chosen[1]]
+                    if newer:keep.add(max(newer,key=lambda key:key[1]))
+                else:
+                    fresh=[key for key,_ in rows
+                        if -.05<=(now-key[1])/1e9<=.6]
+                    if fresh:keep.add(max(fresh,key=lambda key:key[1]))
+            self.pending={key:msg for key,msg in self.pending.items()
+                if key in keep}
+            self.prepared={key:value for key,value in self.prepared.items()
+                if key in self.pending}
+        updated=False
         for (kind,ns),msg in sorted(list(self.pending.items()),key=lambda row:row[0][1]):
-            if not -.05<=(now-ns)/1e9<=.6:del self.pending[(kind,ns)];continue
+            key=(kind,ns)
+            if not -.05<=(now-ns)/1e9<=.6:
+                del self.pending[key];self.prepared.pop(key,None);continue
             pose=self.ego.sample(ns);att=min(self.attitudes,key=lambda row:abs(row[0]-ns)) if self.attitudes else None
-            if pose is None or att is None or abs(att[0]-ns)>50_000_000:continue
+            if att is None or abs(att[0]-ns)>50_000_000:continue
             try:
-                xyz=gravity_ground_heights(pointcloud_xyz(msg),att[1],att[2]);meta=getattr(self,'sensor_profiles',SENSORS)[kind]
-                # Discard only rays incapable of the below-sensor rear proof.
-                xyz=xyz[np.isfinite(xyz).all(axis=1)&(xyz[:,0]<=0.)&(xyz[:,2]<=meta['maximum_belt_z'])]
-                raw=np.asarray(xyz,dtype='<f8').tobytes()
-                row=dict(meta,source_ns=ns,gravity_attitude_source_ns=att[0],gravity_roll_rad=att[1],gravity_pitch_rad=att[2],ego_source_pose=pose[0],ray_count=len(xyz),xyz_f64_le=base64.b64encode(raw).decode())
+                prepared=self.prepared.get(key)
+                if prepared is None:
+                    xyz=gravity_ground_heights(pointcloud_xyz(msg),att[1],att[2]);meta=getattr(self,'sensor_profiles',SENSORS)[kind]
+                    # This ray work is independent of the exact map pose. Do
+                    # it while source-time pose interpolation waits for its
+                    # real successor, then attach that unmodified pose below.
+                    # Planning validates the declared order before reusing it.
+                    xyz=xyz[np.isfinite(xyz).all(axis=1)&(xyz[:,0]<=0.)&(xyz[:,2]<=meta['maximum_belt_z'])]
+                    order=np.argsort(np.arctan2(xyz[:,1],xyz[:,0]))
+                    xyz=xyz[order]
+                    raw=np.asarray(xyz,dtype='<f8').tobytes()
+                    row=dict(meta,source_ns=ns,
+                        gravity_attitude_source_ns=att[0],
+                        gravity_roll_rad=att[1],gravity_pitch_rad=att[2],
+                        ray_count=len(xyz),azimuth_sorted=True,
+                        xyz_f64_le=base64.b64encode(raw).decode())
+                    prepared=(row,raw);self.prepared[key]=prepared
+                if pose is None:continue
+                row,raw=prepared;row=dict(row,ego_source_pose=pose[0])
                 if getattr(self,'ray_files',None) is not None:row['xyz_file']=self.ray_files.write(raw,ns,kind)
-                if ns>=self.frames.get(kind,{}).get('source_ns',0):self.frames[kind]=row
+                if ns>=self.frames.get(kind,{}).get('source_ns',0):
+                    self.frames[kind]=row;updated=True
             except (ValueError,TypeError,OSError):self.errors+=1
-            del self.pending[(kind,ns)]
+            del self.pending[key];self.prepared.pop(key,None)
+        # Publish a newly completed ray epoch immediately instead of waiting
+        # up to another 100 ms timer phase. The regular timer still carries
+        # auxiliary-only changes and no source timestamp is renewed here.
+        if (updated and getattr(self,'on_demand',False) and
+                getattr(self,'pub',None) is not None):
+            self.publish(archive=False,drain=True)
     def publish(self,archive=True,drain=True):
         # Same mutually exclusive group: consume a queued complete source
         # frame before constructing evidence, retaining its original clock.

@@ -713,6 +713,106 @@ def test_planning_transaction_reuses_exact_mapped_snapshot_without_second_provid
         'transaction_source_ns']==123
 
 
+def test_mapped_traffic_filter_runs_off_owner_and_closes_only_lateral_permission():
+    from concurrent.futures import Future
+    classifier,value,_,_=island_fixture()
+    source=time.time_ns();value=dict(value,source_stamp_ns=source,
+        observation_scene=dict(value['observation_scene'],source_ns=source))
+    value['tracks'][0].update(motion='MOVING',velocity_valid=True,
+        usable=True)
+    submitted=[];future=Future()
+    class Executor:
+        def submit(self,function,*args):
+            submitted.append((function,args));return future
+    planner=bare_planner(value,classifier,None)
+    planner._proposal_executor=Executor()
+    planner._mapped_filter_future=None
+    planner._mapped_filter_future_key=None
+    planner._mapped_filter_future_historical=False
+    planner._mapped_filter_completed=None
+    planner.dynamic=None;planner.state='NORMAL'
+    planner._mapped_force_key=(value['tracker_session_id'],source)
+
+    pending=planner._mapped_traffic_value()
+    assert pending['ready'] is False
+    assert pending['reason']=='D_MAPPED_TRAFFIC_FILTER_PENDING'
+    assert submitted and getattr(classifier,'timing_ms',{})=={}
+    filtered=classifier.filter_snapshot(value)
+    future.set_result((filtered,dict(classifier.timing_ms)))
+    planner._mapped_force_key=(value['tracker_session_id'],source)
+
+    completed=planner._mapped_traffic_value()
+    assert completed==filtered
+    assert planner._last_mapped_filter_timing_ms['async_worker'] is True
+    assert planner._last_mapped_filter_timing_ms[
+        'raw_collision_geometry_preserved'] is True
+
+
+def test_async_mapped_result_cannot_cross_session_age_or_missing_history_proof():
+    from concurrent.futures import Future
+    classifier,value,_,_=island_fixture()
+    source=time.time_ns();value=dict(value,source_stamp_ns=source,
+        observation_scene=dict(value['observation_scene'],source_ns=source))
+    value['tracks'][0].update(motion='MOVING',velocity_valid=True,
+        usable=True)
+    planner=bare_planner(value,classifier,None)
+    planner._proposal_executor=SimpleNamespace(
+        submit=lambda *args:Future())
+    planner._mapped_filter_future=None
+    planner._mapped_filter_future_key=None
+    planner._mapped_filter_future_historical=False
+    planner._mapped_filter_completed=(
+        ('other-session',source),value,{},False)
+    planner.dynamic=None;planner.state='NORMAL'
+    planner._mapped_force_key=(value['tracker_session_id'],source)
+    assert planner._mapped_traffic_value()['ready'] is False
+
+    planner._mapped_filter_future=None
+    planner._mapped_filter_completed=(
+        (value['tracker_session_id'],source-700_000_000),
+        dict(value,source_stamp_ns=source-700_000_000),{},True)
+    planner._mapped_force_key=(value['tracker_session_id'],source)
+    assert planner._mapped_traffic_value()['ready'] is False
+
+    planner._mapped_filter_future=None
+    planner.normal_guard.occupancy.vehicles={
+        ('session',9):historical_record(value['tracks'][0])}
+    planner._mapped_filter_completed=(
+        (value['tracker_session_id'],source),value,{},False)
+    assert planner._mapped_traffic_value()['ready'] is False
+
+
+def test_proved_moving_traffic_skips_filter_that_cannot_change_actor_set():
+    classifier,value,_,_=island_fixture()
+    source=time.time_ns();value=dict(value,source_stamp_ns=source,
+        observation_scene=dict(value['observation_scene'],source_ns=source))
+    value['tracks'][0].update(motion='MOVING',velocity_valid=True,
+        usable=True,missed=False,observed_ns=source,state_source_ns=source)
+    calls=[];original=classifier.filter_snapshot
+    def counted(*args,**kwargs):
+        calls.append(True);return original(*args,**kwargs)
+    classifier.filter_snapshot=counted
+    planner=bare_planner(value,classifier,None)
+    planner._proposal_executor=SimpleNamespace(
+        submit=lambda *args:(_ for _ in ()).throw(
+            AssertionError('moving-only traffic queued mapped scan')))
+    planner.dynamic=None;planner.state='NORMAL'
+    planner.body=SimpleNamespace(polygon=lambda *_: (
+        (-1.,-1.),(3.,-1.),(3.,1.),(-1.,1.)))
+    planner.config=SimpleNamespace(observation_padding_m=.1,
+        obstacle_margin_m=.25,reference_clearance_m=.2)
+
+    raw=planner._mapped_traffic_value()
+    near=(((8.,2.),(9.,2.),(9.,3.),(8.,3.)),)
+    assert planner._prepare_mapped_normal_view(
+        ((0.,0.,0.),(20.,0.,0.)),near,raw) is raw
+    assert calls==[]
+    assert planner._last_mapped_filter_timing_ms['early']==\
+        'PROVED_TRAFFIC_NO_MAPPED_CANDIDATE'
+    assert planner._last_mapped_filter_timing_ms[
+        'raw_collision_geometry_preserved'] is True
+
+
 def test_traffic_free_sources_classify_only_on_current_corridor_demand():
     classifier,value,_,_=island_fixture()
     source=time.time_ns()

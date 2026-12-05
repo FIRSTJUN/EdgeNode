@@ -74,3 +74,33 @@ def test_warmup_preparation_never_admits_and_replaces_only_consumed_or_invalid_g
     planner._prepare_during_warmup(None,None,pose,dict(track=dict(id=1)),dict(tracker_session_id='s'),{})
     assert calls==[None if consumed else future]
     assert planner.dynamic_debug['warmup_geometry_grants_no_permission']
+
+
+def test_phase_f_warmup_retains_pair_but_rebuilds_consumed_owner_path():
+    pair,lead,body=scene();proposal=dict(accepted_geometry=True,
+        dynamic=dict(approach_end_s=11.),pair=pair,generation=3,
+        tracker_session='s',lead_id=1,owner_regenerated_path=True,
+        command_ready_owner_path=True,command_ready_compaction=True,
+        owner_live_path_key='old',owner_path_corridor_wkb=b'old',
+        owner_path_obstacle_certificate_wkb=(b'old',))
+    future=Future();future.set_result(proposal)
+    calls=[];planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner._proposal_future=future;planner._proposal_generation=3
+    planner._owner_regeneration_future=None
+    planner._owner_regeneration_context=None
+    planner.mixed_traffic_normal_enabled=True;planner.dynamic_debug={}
+    planner._refresh_normal_bank=lambda kwargs:None
+    planner._prepare_proposal_if_idle=lambda *args:calls.append(
+        planner._proposal_future)
+
+    planner._prepare_during_warmup(None,None,(9.,0.,0.),
+        dict(track=dict(id=1)),dict(tracker_session_id='s'),{})
+
+    assert calls==[future]
+    assert proposal['regenerate_from_current_owner'] is True
+    assert proposal['owner_regenerated_path'] is False
+    assert proposal['command_ready_owner_path'] is False
+    assert proposal['command_ready_compaction'] is False
+    assert 'owner_path_corridor_wkb' not in proposal
+    assert planner.dynamic_debug[
+        'warmup_immutable_pair_retained_for_owner_rebuild'] is True

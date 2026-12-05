@@ -970,7 +970,27 @@ class PlanningNode(Node):
             selected_strategy=result.get('selected_strategy'),
             state=result['state'],
             blocked=bool(result.get('blocked',False)),
-            kinematic_time_hold=result.get('kinematic_time_hold') is True)
+            phase_f_longitudinal_preparation=bool(
+                result.get('phase_f_longitudinal_preparation') is True and
+                result.get('state')=='NORMAL' and
+                not result.get('blocked',False)),
+            phase_f_preparation_target_kmh=result.get(
+                'phase_f_preparation_target_kmh'),
+            kinematic_time_hold=result.get('kinematic_time_hold') is True,
+            # A derived tracking/time gap may close longitudinal permission
+            # while the original raw sensor and committed maneuver path stay
+            # valid.  At road speed, dropping steering with the brake command
+            # leaves that proved path before the vehicle can stop.  Control
+            # may retain path steering only for this explicit non-blocked
+            # fixed-path braking state. A source/watchdog, collision or path
+            # fault publishes a blocked empty path and cannot set this flag.
+            committed_path_braking_hold=bool(
+                result.get('active') and
+                result.get('state') in
+                    ('AVOID_ENTRY','AVOID_HOLD','RETURN') and
+                not result.get('blocked',False) and
+                result.get('speed_cap_kmh')==0. and
+                len(result.get('points',()))>=2))
         self.avoidance_control_state_pub.publish(String(
             data=json.dumps(control_state,allow_nan=False,separators=(',',':'))))
         full_diagnostics=self.lane_candidate_visualization_allowed()
@@ -998,7 +1018,17 @@ class PlanningNode(Node):
                 candidate.rejection for candidate in candidates))
             dynamic=result.get('dynamic_debug')
             if isinstance(dynamic,dict):
-                debug['dynamic_debug']={key:dynamic[key] for key in ('decision','reason')
+                debug['dynamic_debug']={key:dynamic[key] for key in
+                    ('decision','reason','proposal_rejected',
+                     'geometry_preparation_pending',
+                     'lateral_admission_deferred_for_safe_follow',
+                     'prepared_geometry_rejections','final_rear_refresh',
+                     'final_rear',
+                     'current_parallel_reservation',
+                     'admission_timing_ms','owner_regenerated_geometry',
+                     'final_rear_available_source_reserve_s',
+                     'final_rear_required_source_reserve_s',
+                     'final_rear_measured_proof_budget_s')
                     if key in dynamic}
             debug=json_safe(debug)
         fingerprint=getattr(self.avoidance_planner,'_implementation_sha256',None)

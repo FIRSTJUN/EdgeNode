@@ -15,6 +15,6 @@
     d_pair_fault_diagnostics: true
     d_source_support_association: SAME_SOURCE_OVERLAP_AND_CONTAINED_PARTS_V1
     d_atomic_snapshot_wire_format: D_EXACT_ATOMIC_SNAPSHOT_ZSTD_V1
-    d_kinematic_time_uncertainty_model: FIXED_1_8S_PRECISION_WITH_ORIGINAL_0_9S_FORECAST_ENVELOPE_V1
+    d_kinematic_time_uncertainty_model: FIXED_2_4S_PRECISION_WITH_ORIGINAL_1_8S_AND_0_9S_FORECAST_ENVELOPES_V2
     d_kinematic_motion_confidence_model: OBSERVED_POSITION_REGRESSION_ON_EGO_KINEMATIC_TIME_V1
     d_exact_native_segment_projection: true

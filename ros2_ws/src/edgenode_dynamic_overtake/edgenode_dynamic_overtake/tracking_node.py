@@ -286,9 +286,18 @@ class RoadTrackingNode(DynamicTrackingNode):
                     upper_limits=None
             wait_ns=(None if not upper_limits else
                 min(*upper_limits,previous_source+500_000_000)-now_ns)
+            velocity_basis=self.get_parameter(
+                'd_relative_ego_velocity_basis').value
+            if velocity_basis==ADAPTIVE_EGO_BASIS:
+                past_velocity_endpoint=any(
+                    150_000_000<=stamp-ns<=450_000_000
+                    for ns,_,_ in rows)
+            else:
+                past_velocity_endpoint=(self.raw_ego_positions.sample(
+                    stamp-300_000_000) is not None)
             awaiting_upper=(wait_ns is not None and wait_ns>0
                 and -50_000_000<=now_ns-stamp<=600_000_000
-                and self.raw_ego_positions.sample(stamp-300_000_000) is not None)
+                and past_velocity_endpoint)
             if awaiting_upper:
                 now=time.monotonic_ns()
                 if deadline is None:

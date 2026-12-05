@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from s4_d_departure_admission import (ready_for_departure,
     ready_for_scene_preparation,ready_for_tracking_motion_permission,
-    tracking_motion_permission_token)
+    tracking_motion_permission_token,phase_f_raw_normal_motion_permitted)
 from s4_d_departure_admission import verify_planning_identity
 import pytest
 
@@ -122,6 +122,23 @@ def test_tracking_motion_permission_requires_completed_newer_release():
     assert not ready_for_tracking_motion_permission(values)
 
 
+def test_tracking_motion_permission_accepts_bounded_newer_raw_source_only():
+    values=healthy()
+    values['/planning/phase_d_runtime'].update(
+        tracking_source_ns=1_000_000_000,
+        coherent_main_source_ns=1_250_000_000)
+    values['/planning/phase_d_runtime']['tracking_hold'].update(
+        released_source_ns=1_000_000_000,
+        validation_source_ns=1_000_000_000)
+    values['/dynamic_tracking/tracks']['source_stamp_ns']=1_250_000_000
+    values['/planning/s4_sensor_state']['source_stamp_ns']=1_250_000_000
+    assert ready_for_tracking_motion_permission(values)
+
+    values['/planning/phase_d_runtime']['coherent_main_source_ns']=1_600_000_001
+    values['/planning/s4_sensor_state']['source_stamp_ns']=1_600_000_001
+    assert not ready_for_tracking_motion_permission(values)
+
+
 def test_tracking_motion_permission_accepts_only_consistent_never_held_state():
     values=healthy();hold=values['/planning/phase_d_runtime']['tracking_hold']
     hold.update(events=0,generation=0,validation_cycles=0,
@@ -136,6 +153,103 @@ def test_tracking_motion_permission_accepts_only_consistent_never_held_state():
         candidate=deepcopy(values)
         candidate['/planning/phase_d_runtime']['tracking_hold'].update(change)
         assert not ready_for_tracking_motion_permission(candidate)
+
+
+def raw_normal():
+    values=healthy()
+    values.update({
+        '/planning/fsm_state':'NORMAL_DRIVE',
+        '/planning/drive_status':'ACTIVE',
+        '/planning/target_speed':29.9,
+        '/ctrl_cmd':{'accel':.6,'brake':0.,'steer':0.},
+        '/planning/avoidance_debug':{
+            'state':'NORMAL','stage':'NORMAL','blocked':False,
+            'selected_strategy':'NORMAL','speed_cap_kmh':30.,
+            'dynamic_debug':{'decision':'FOLLOW',
+                'reason':'D_TRACKING_UNAVAILABLE_RAW_NORMAL'}},
+    })
+    values['/planning/phase_d_runtime']['tracking_hold'].update(
+        active=True,validation_required=False,stop_required=False,
+        publication_blocked=False,lateral_permission_blocked=True,
+        positive_permission=True,lateral_permission=False)
+    return values
+
+
+def test_phase_f_raw_normal_motion_accepts_only_bounded_longitudinal_fallback():
+    values=raw_normal()
+    assert phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+    assert not phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=False,permission_stale=False)
+    assert not phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=True)
+    values['/planning/target_speed']=30.01
+    assert not phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+
+
+def test_phase_f_raw_normal_motion_accepts_normal_planner_60_without_obstacle_cap():
+    values=raw_normal()
+    values['/planning/target_speed']=60.
+    values['/planning/avoidance_debug']['speed_cap_kmh']=None
+    values['/planning/normal_speed_debug']={
+        'target_speed_kmh':60.,'published_target_speed_kmh':60.,
+        'constraint_speed_kmh':60.,'constraint_reason':'NORMAL_TARGET'}
+    assert phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+    values['/planning/target_speed']=60.01
+    assert not phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+    values['/planning/target_speed']=60.
+    values['/planning/normal_speed_debug']['published_target_speed_kmh']=59.
+    assert not phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+
+
+@pytest.mark.parametrize('topic,change',[
+    ('/planning/fsm_state','OBSTACLE_AVOID'),
+    ('/planning/drive_status','DISABLED'),
+    ('/planning/map_match_status','LOST'),
+    ('/planning/s4_sensor_state',{'ready':False,'reason':'SENSOR_SOURCE_STALE',
+        'latched_reason':'','recovery_pending':False}),
+    ('/planning/avoidance_debug',{'state':'ENTRY','stage':'ENTRY',
+        'blocked':False,'selected_strategy':'DYNAMIC','speed_cap_kmh':30.,
+        'dynamic_debug':{'decision':'ENTRY',
+            'reason':'D_TRACKING_UNAVAILABLE_RAW_NORMAL'}}),
+])
+def test_phase_f_raw_normal_motion_rejects_non_normal_or_unsafe_state(topic,change):
+    values=raw_normal();values[topic]=change
+    assert not phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+
+
+@pytest.mark.parametrize('change',[
+    {'stop_required':True}, {'publication_blocked':True},
+    {'positive_permission':False},
+])
+def test_phase_f_raw_normal_motion_never_waives_tracking_stop(change):
+    values=raw_normal()
+    values['/planning/phase_d_runtime']['tracking_hold'].update(change)
+    assert not phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+
+
+def test_phase_f_raw_normal_motion_accepts_open_runtime_diagnostic_gap():
+    values=raw_normal();hold=values['/planning/phase_d_runtime']['tracking_hold']
+    hold.update(active=False,validation_required=False,
+        lateral_permission_blocked=False,lateral_permission=True)
+    assert phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
+
+
+@pytest.mark.parametrize('reason',[
+    'D_TRACKING_LATERAL_PERMISSION_PENDING','D_PASSING_UNPROVEN',
+    'D_KINEMATIC_TIME_WARMUP'])
+def test_phase_f_raw_normal_motion_reason_change_stays_lateral_only(reason):
+    values=raw_normal()
+    values['/planning/avoidance_debug']['dynamic_debug']['reason']=reason
+    assert phase_f_raw_normal_motion_permitted(values,
+        phase_f_mixed_traffic=True,permission_stale=False)
 
 
 def test_tracking_permission_token_changes_on_session_or_same_key_rerelease():
@@ -183,6 +297,9 @@ def test_tracking_permission_waits_disabled_and_rejects_motion_or_new_hold(monke
                 self.received['/planning/phase_d_runtime']=self.t
             if self.i==12:
                 source=tracks['source_stamp_ns']
+                if self.fail=='observer_order':
+                    source+=1
+                    tracks['source_stamp_ns']=source
                 self.values['/planning/phase_d_runtime'].update(
                     tracking_source_ns=source,coherent_main_source_ns=source)
                 self.received['/planning/phase_d_runtime']=self.t
@@ -195,6 +312,10 @@ def test_tracking_permission_waits_disabled_and_rejects_motion_or_new_hold(monke
                 now=lambda:SimpleNamespace(nanoseconds=int(self.t*1e9)))
     monkeypatch.setattr(admission.time,'monotonic',lambda:monitor.t)
     monitor=Monitor();proof=admission.await_tracking_motion_permission(monitor)
+    assert proof['success'] and proof['positive_motion_before_permission'] is False
+    monitor=Monitor('observer_order')
+    monkeypatch.setattr(admission.time,'monotonic',lambda:monitor.t)
+    proof=admission.await_tracking_motion_permission(monitor)
     assert proof['success'] and proof['positive_motion_before_permission'] is False
     for failure in ('motion','event'):
         monitor=Monitor(failure)

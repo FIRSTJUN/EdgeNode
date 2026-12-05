@@ -508,6 +508,7 @@ def test_newer_ready_atomic_needs_one_clamped_full_plan_before_motion(
         get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(
             nanoseconds=ready_source + 1_000_000)),
         drain_d_inputs=lambda: None,
+        _advance_rear_decode=lambda _required: None,
     )
     node.target_speed_pub = _held_speed_publisher(state, speeds)
 
@@ -596,6 +597,128 @@ def test_older_unready_health_does_not_pollute_coherent_ready_traffic_or_hold():
     assert state.stale_health_ignored == 1
     assert state.last_stale_health_source_ns == older_source
     assert state.events == 0
+
+
+def test_independent_health_ingress_zeroes_before_serialized_planning():
+    source_ns = 200
+    state = TrackingHoldState()
+    emergency = []
+    late = []
+    node = DynamicPlanningNode.__new__(DynamicPlanningNode)
+    node._d_tracking_hold = state
+    node._d_tracking_stop_ingress_lock = threading.Lock()
+    node._d_tracking_stop_ingress_ns = 0
+    node._d_tracking_stop_ingress_received = 0
+    node._d_tracking_stop_ingress_zeroes = 0
+    node._d_tracking_stop_ingress_stale = 0
+    node._coherent_snapshot = _ready_snapshot(100)
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(
+        nanoseconds=250))
+    node._d_tracking_emergency_speed_pub = SimpleNamespace(
+        publish=lambda message: emergency.append(message.data))
+
+    DynamicPlanningNode._tracking_health_stop_ingress(
+        node, String(data=json.dumps(_unready_snapshot(source_ns))))
+
+    assert emergency == [0.0]
+    assert state.active is True
+    assert state.publication_blocked is True
+    assert state.last_origin == 'health_ingress'
+    assert state.highest_unready_source_ns == source_ns
+    assert node._d_tracking_stop_ingress_received == 1
+    assert node._d_tracking_stop_ingress_zeroes == 1
+    guarded = _held_speed_publisher(state, late)
+    guarded.publish(Float32(data=30.0))
+    assert late == [0.0]
+    assert state.clamped_nonzero_speeds == 1
+
+
+def test_independent_health_ingress_keeps_raw_normal_motion_open():
+    source_ns = 200
+    state = TrackingHoldState()
+    emergency = []
+    node = DynamicPlanningNode.__new__(DynamicPlanningNode)
+    node._d_tracking_hold = state
+    node._d_tracking_stop_ingress_lock = threading.Lock()
+    node._d_tracking_stop_ingress_ns = 0
+    node._d_tracking_stop_ingress_received = 0
+    node._d_tracking_stop_ingress_zeroes = 0
+    node._d_tracking_stop_ingress_stale = 0
+    node._coherent_snapshot = _ready_snapshot(100)
+    node.avoidance_planner = SimpleNamespace(state='NORMAL')
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(
+        nanoseconds=250))
+    node._d_tracking_emergency_speed_pub = SimpleNamespace(
+        publish=lambda message: emergency.append(message.data))
+
+    DynamicPlanningNode._tracking_health_stop_ingress(
+        node, String(data=json.dumps(_unready_snapshot(source_ns))))
+
+    assert emergency == []
+    assert state.active is True
+    assert state.lateral_permission_blocked is True
+    assert state.stop_required is False
+    assert state.publication_blocked is False
+    assert state.highest_unready_source_ns == source_ns
+    assert node._d_tracking_stop_ingress_received == 1
+    assert node._d_tracking_stop_ingress_zeroes == 0
+
+
+def test_independent_health_ingress_ignores_older_same_session_fault():
+    state = TrackingHoldState()
+    emergency = []
+    node = DynamicPlanningNode.__new__(DynamicPlanningNode)
+    node._d_tracking_hold = state
+    node._d_tracking_stop_ingress_lock = threading.Lock()
+    node._d_tracking_stop_ingress_ns = 0
+    node._d_tracking_stop_ingress_received = 0
+    node._d_tracking_stop_ingress_zeroes = 0
+    node._d_tracking_stop_ingress_stale = 0
+    node._coherent_snapshot = _ready_snapshot(200)
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(
+        nanoseconds=300))
+    node._d_tracking_emergency_speed_pub = SimpleNamespace(
+        publish=lambda message: emergency.append(message.data))
+    older = _unready_snapshot(100)
+    older['published_ns'] = 250
+
+    DynamicPlanningNode._tracking_health_stop_ingress(
+        node, String(data=json.dumps(older)))
+
+    assert emergency == []
+    assert state.active is False
+    assert node._d_tracking_stop_ingress_received == 1
+    assert node._d_tracking_stop_ingress_zeroes == 0
+    assert node._d_tracking_stop_ingress_stale == 1
+
+
+def test_serialized_normal_owner_reopens_only_after_ingress_zero():
+    state = TrackingHoldState()
+    value = _unready_snapshot(200)
+    state.activate(value, 'health_ingress', 201, stop_required=True)
+    speeds = []
+    node = DynamicPlanningNode.__new__(DynamicPlanningNode)
+    node._d_input_lock = threading.RLock()
+    node._d_health_ns = 0
+    node._coherent_snapshot = _ready_snapshot(100)
+    node.traffic = node._coherent_snapshot
+    node.sensor_guard = SimpleNamespace(matched=[dict(source_stamp_ns=200)])
+    node._d_tracking_hold = state
+    node.avoidance_planner = SimpleNamespace(dynamic=None, state='NORMAL')
+    node._d_normal_outputs = None
+    node._d_pending_original = None
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(
+        nanoseconds=250))
+    node.target_speed_pub = _held_speed_publisher(state, speeds)
+
+    DynamicPlanningNode.tracks(node, String(data=json.dumps(value)))
+
+    assert state.active is True
+    assert state.stop_required is False
+    assert state.publication_blocked is False
+    assert node.traffic['ready'] is False
+    assert node.traffic['source_stamp_ns'] == 200
+    assert speeds == []
 
 
 def test_delayed_ready_atomic_below_newer_health_watermark_admits_only_raw(
@@ -820,6 +943,8 @@ def test_delayed_ready_cannot_replace_inflight_validation_watermark(
     node._sensor_resume_validation = False
     node._validation_pending_stamp_ns = None
     node.drain_d_inputs = lambda: None
+    node._advance_rear_decode = lambda _required: None
+    node.coverage = lambda: {}
     node.sensor_reason = lambda _now: ''
     node.get_parameter = lambda _name: SimpleNamespace(value=False)
 

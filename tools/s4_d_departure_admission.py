@@ -1,4 +1,5 @@
 """D observer admission after disruptive setup; never clears a safety fault."""
+import math
 import time
 
 
@@ -67,15 +68,21 @@ def tracking_motion_permission_token(values):
     track_source=tracks.get('source_stamp_ns') if isinstance(tracks,dict) else None
     sensor=values.get('/planning/s4_sensor_state',{})
     sensor_source=sensor.get('source_stamp_ns') if isinstance(sensor,dict) else None
+    # Raw perception and derived tracking are independent live subscriptions.
+    # Planning admits a ready tracking snapshot only when its original source
+    # is not newer than the current raw source and remains inside the existing
+    # 0.6 s freshness contract.  Requiring timer-time equality here made a
+    # valid permission depend on the 1 Hz diagnostic firing between frames.
     coherent=bool(type(runtime_source)is int
-        and type(coherent_source)is int and runtime_source==coherent_source
+        and type(coherent_source)is int
+        and 0<=coherent_source-runtime_source<=600_000_000
         and (never_held or type(release)is int and runtime_source>=release)
         and tracks.get('ready') is True
         and (tracks.get('fixed_sensor_fusion') or {}).get('ready') is True
         and isinstance(track_session,str) and track_session
         and type(track_source)is int and track_source>=runtime_source)
     coherent=bool(coherent and type(sensor_source)is int
-        and sensor_source>=runtime_source)
+        and sensor_source>=coherent_source)
     permitted=bool(hold.get('active') is False
         and hold.get('validation_required') is False
         and hold.get('publication_blocked') is False
@@ -89,6 +96,63 @@ def tracking_motion_permission_token(values):
     token={key:hold.get(key) for key in keys}
     token['tracker_session_id']=track_session
     return token
+
+
+def phase_f_raw_normal_motion_permitted(values,*,phase_f_mixed_traffic,
+        permission_stale):
+    """Recognize F's longitudinal-only raw NORMAL fallback.
+
+    A tracking rejection closes lateral admission.  While no maneuver is
+    active, Planning deliberately keeps the Phase-A raw collision/visibility
+    guard authoritative instead of imposing a tracking STOP.  This observer
+    exception is limited to that published decision and its bounded speed;
+    stale supervision or any active maneuver remains fail-closed.
+    """
+    if not phase_f_mixed_traffic or permission_stale:
+        return False
+    runtime=values.get('/planning/phase_d_runtime',{})
+    hold=runtime.get('tracking_hold',{}) if isinstance(runtime,dict) else {}
+    sensor=values.get('/planning/s4_sensor_state',{})
+    debug=values.get('/planning/avoidance_debug',{})
+    dynamic=debug.get('dynamic_debug',{}) if isinstance(debug,dict) else {}
+    target=values.get('/planning/target_speed')
+    cap=debug.get('speed_cap_kmh') if isinstance(debug,dict) else None
+    normal=values.get('/planning/normal_speed_debug',{})
+    published=(normal.get('published_target_speed_kmh')
+        if isinstance(normal,dict) else None)
+    finite_target=bool(isinstance(target,(int,float))
+        and not isinstance(target,bool) and math.isfinite(target) and target>0.)
+    # ``speed_cap_kmh=None`` is the ordinary unobstructed Phase-A result, not
+    # an unbounded command.  In that case require the target published by the
+    # same normal-speed plan and retain the system's 60 km/h production cap.
+    # This observer grants no motion and never waives a tracking STOP; it only
+    # avoids misclassifying a longitudinal raw-NORMAL command as unsafe.
+    normal_bounded=bool(finite_target
+        and isinstance(published,(int,float))
+        and not isinstance(published,bool) and math.isfinite(published)
+        and abs(target-published)<=1e-3 and target<=60.+1e-3)
+    explicit_cap=bool(finite_target
+        and isinstance(cap,(int,float)) and not isinstance(cap,bool)
+        and math.isfinite(cap) and cap>=0. and target<=cap+1e-3)
+    bounded_speed=explicit_cap or normal_bounded
+    return bool(values.get('/planning/drive_status')=='ACTIVE'
+        and values.get('/planning/map_match_status')=='MATCHED'
+        and values.get('/planning/fsm_state')=='NORMAL_DRIVE'
+        and sensor.get('ready') is True
+        and not sensor.get('reason') and not sensor.get('latched_reason')
+        and sensor.get('recovery_pending') is False
+        and debug.get('state')=='NORMAL' and debug.get('stage')=='NORMAL'
+        and debug.get('blocked') is False
+        and debug.get('selected_strategy')=='NORMAL'
+        # FOLLOW is the bounded Phase-A current-lane safety result.  Its
+        # diagnostic reason can advance from TRACKING_UNAVAILABLE through
+        # LATERAL_PERMISSION_PENDING to PASSING_UNPROVEN between the direct
+        # tracking and 1 Hz runtime publications; none grants lateral motion.
+        and dynamic.get('decision')=='FOLLOW'
+        and hold.get('stop_required') is False
+        and hold.get('publication_blocked') is False
+        and hold.get('positive_permission') is True
+        and bounded_speed)
 
 
 def ready_for_tracking_motion_permission(values,maximum_source_age_s=.3):
@@ -172,7 +236,6 @@ def await_tracking_motion_permission(monitor,timeout_s=5.):
         now=time.monotonic()
         new_runtime=bool(runtime_receipt>initial_runtime_receipt
             and runtime_receipt!=last_runtime_receipt)
-        if new_runtime:last_runtime_receipt=runtime_receipt
         tracking_fresh=bool(tracking_receipt>initial_tracking_receipt
             and 0.<=now-tracking_receipt<=.3)
         command=values.get('/ctrl_cmd',{})
@@ -208,6 +271,7 @@ def await_tracking_motion_permission(monitor,timeout_s=5.):
             raise MotionPermissionAdmissionError(rows)
         if new_runtime:
             if ready:
+                last_runtime_receipt=runtime_receipt
                 source=runtime.get('tracking_source_ns')
                 if proof_token is None:proof_token=token
                 elif token!=proof_token:
@@ -215,8 +279,41 @@ def await_tracking_motion_permission(monitor,timeout_s=5.):
                 positive_runtime.append(dict(
                     receipt_s=runtime_receipt,source_ns=source,token=token))
             elif proof_token is not None:
-                raise MotionPermissionAdmissionError(rows)
-            else:positive_runtime.clear()
+                # The 1 Hz runtime callback can reach this observer just
+                # before the sensor-state callback for the same coherent raw
+                # source.  Keep this runtime publication pending for one of
+                # the normal 50 ms DDS admissions; never synthesize a source,
+                # renew a clock, or grant permission from the partial view.
+                sensor=values.get('/planning/s4_sensor_state',{})
+                runtime_source=runtime.get('tracking_source_ns')
+                coherent_source=runtime.get('coherent_main_source_ns')
+                direct_source=(values.get('/dynamic_tracking/tracks',{}) or
+                    {}).get('source_stamp_ns')
+                sensor_source=sensor.get('source_stamp_ns')
+                observer_order_pending=bool(
+                    hold.get('active') is False
+                    and hold.get('validation_required') is False
+                    and hold.get('publication_blocked') is False
+                    and hold.get('positive_permission') is True
+                    and sensor.get('ready') is True
+                    and not sensor.get('reason')
+                    and not sensor.get('latched_reason')
+                    and sensor.get('recovery_pending') is False
+                    and isinstance(sensor.get('matched_source_age_sec'),
+                        (int,float))
+                    and -.05<=sensor['matched_source_age_sec']<=.3
+                    and type(runtime_source)is int
+                    and type(coherent_source)is int
+                    and type(direct_source)is int
+                    and type(sensor_source)is int
+                    and 0<=coherent_source-runtime_source<=600_000_000
+                    and direct_source>=runtime_source
+                    and 0<coherent_source-sensor_source<=600_000_000)
+                if not observer_order_pending:
+                    raise MotionPermissionAdmissionError(rows)
+            else:
+                last_runtime_receipt=runtime_receipt
+                positive_runtime.clear()
         two_runtime_frames=bool(len(positive_runtime)>=2
             and positive_runtime[-1]['receipt_s']
                 -positive_runtime[-2]['receipt_s']>=.7

@@ -1,13 +1,14 @@
 """D-only dynamic passing; B static behavior is delegated outside an episode."""
 import math,time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor,TimeoutError as FutureTimeoutError
 from multiprocessing import get_context
 from copy import copy
 import os
 from shapely.errors import ShapelyError
 from shapely.geometry import LineString,Polygon
 from shapely.ops import unary_union
-from .preparation import initialize,prepare_current
+from .preparation import (initialize,prepare_current,filter_mapped_snapshot,
+    validate_live_current,regenerate_phase_f_current)
 import numpy as np
 from edgenode_static20_experiment.static20_planner import Static20Planner
 from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
@@ -53,15 +54,123 @@ PHASE_F_MAXIMUM_PARALLEL_OFFSET_M=.95
 # 0.15 m limit.  The preceding exact 15 m vertex passes that same proof while
 # retaining the full 16 m Global Path preview and every live admission gate.
 PHASE_F_PAIRED_NATIVE_HANDOFF_M=15.
-# r128 proved that the 35 m prepared approach still placed only about 1.9 m
-# of lateral separation at the slow lead.  The retained NORMAL distance guard
-# therefore brought Ego to a safe stop before the committed transition could
-# clear the lead, after which motion-time was intentionally unobservable.
-# Start the same certified transition another 10 m earlier.  Its curvature,
-# map/body/PP/live-traffic gates and every collision margin remain unchanged;
-# rear exposure and completion demand only become smaller.
-PHASE_F_PREPARED_APPROACH_M=25.0
+# F keeps one full control horizon on the native lane for the measured
+# acceleration to the 30 km/h ENTRY command plus the unchanged source-age
+# reserve.  The same distance is included in the lead-gap proof below.
+PHASE_F_PREPARED_APPROACH_M=30.0
 PHASE_F_TRANSITION_REDUCTION_M=2.
+# This is only the point at which the expensive physical rear proof becomes
+# useful.  It grants no ENTRY permission: that proof still uses the exact
+# measured speed and the unchanged 60 km/h rear-traffic/freshness contracts.
+# The small band accommodates normal closed-loop speed tracking around the
+# 30 km/h command (the successful r143 entry was measured at 28.65 km/h).
+PHASE_F_REAR_PROOF_SPEED_BAND_KMH=1.5
+# One 10 Hz owner turn plus the isolated live-worker handoff is observed
+# before command-speed admission.  Reserve two turns only while physical
+# acceleration is still pending; it is travel space, not extra source age.
+PHASE_F_COMMAND_PREVALIDATION_RESERVE_S=.2
+# A command-ready path can finish its first exact-source transaction just as
+# the current traffic track enters a legitimate one-source gap. Keep one
+# additional unchanged 0.6 s traffic-freshness lifetime as physical native-
+# lane prefix. This changes no timestamp or permission threshold.
+PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S=.6
+# A committed F entry may meet a newly close lead prediction before lateral
+# separation is complete. Re-prove only a small measured-speed envelope; the
+# current source, 2 s horizon, collision margin and every prior live gate stay
+# unchanged. The cap cannot jump directly back to the 30 km/h command.
+PHASE_F_LIVE_TRAFFIC_SPEED_STEP_KMH=1.5
+PHASE_F_MINIMUM_CONFLICT_ENTRY_SPEED_KMH=20.0
+PHASE_F_CONFLICT_ENTRY_SPEED_STEP_KMH=5.0
+
+
+def phase_f_prepared_link_continuation(pair,prepared_link,current_link,
+        enabled):
+    """Accept only forward progress inside the immutable paired corridor."""
+    if (not enabled or pair is None or not isinstance(prepared_link,str) or
+            not isinstance(current_link,str) or
+            prepared_link==current_link):return False
+    ids=[first for first,_ in getattr(pair,'ids',())]
+    try:
+        prepared_index=ids.index(prepared_link)
+        current_index=ids.index(current_link)
+    except ValueError:return False
+    return current_index>=prepared_index
+
+def phase_f_longitudinal_staging_gap(gap_m,lead_speed_mps,motion_sigma_mps,
+        current_speed_kmh,command_speed_kmh,acceleration_mps2,
+        remaining_approach_m):
+    """Prove native-lane room before accelerating toward an F entry.
+
+    This grants no lateral permission. It retains the existing six-metre
+    standstill gap plus 1.5 s headway after the fastest configured
+    acceleration through the still-native approach. A slower real
+    acceleration lets the lead travel farther and is conservative here;
+    every raw/timed/rear gate still runs before ENTRY.
+    """
+    values=(gap_m,lead_speed_mps,motion_sigma_mps,current_speed_kmh,
+        command_speed_kmh,acceleration_mps2,remaining_approach_m)
+    if (any(isinstance(value,bool) or not isinstance(value,(int,float,
+            np.integer,np.floating)) or not math.isfinite(float(value))
+            for value in values) or gap_m<0. or lead_speed_mps<0. or
+            motion_sigma_mps<0. or current_speed_kmh<0. or
+            command_speed_kmh<=0. or acceleration_mps2<=0. or
+            remaining_approach_m<=0.):
+        return dict(proven=False,
+            reason='D_LONGITUDINAL_STAGING_INPUT_INVALID')
+    initial=min(float(command_speed_kmh),float(current_speed_kmh))/3.6
+    command=float(command_speed_kmh)/3.6
+    acceleration=float(acceleration_mps2)
+    distance=float(remaining_approach_m)
+    acceleration_time=max(0.,(command-initial)/acceleration)
+    acceleration_distance=(initial+command)*acceleration_time/2.
+    if distance<=acceleration_distance and initial<command:
+        travel_time=(-initial+math.sqrt(initial*initial+
+            2.*acceleration*distance))/acceleration
+    else:
+        travel_time=(acceleration_time+
+            max(0.,distance-acceleration_distance)/command)
+    lead_upper=float(lead_speed_mps)+min(.3,float(motion_sigma_mps))
+    closure=max(0.,distance-lead_upper*travel_time)
+    retained_gap=6.+1.5*lead_upper
+    required=retained_gap+closure
+    proven=float(gap_m)>=required
+    return dict(proven=proven,
+        reason=('D_LONGITUDINAL_STAGING_GAP_PROVEN' if proven else
+            'D_LONGITUDINAL_STAGING_GAP_UNPROVEN'),
+        current_gap_m=float(gap_m),required_gap_m=required,
+        retained_follow_gap_m=retained_gap,approach_closure_m=closure,
+        approach_travel_time_s=travel_time,remaining_approach_m=distance,
+        current_speed_kmh=float(current_speed_kmh),
+        command_speed_kmh=float(command_speed_kmh),
+        acceleration_mps2=acceleration,lead_upper_speed_mps=lead_upper,
+        lateral_permission=False,entry_permission=False,
+        normal_guard_unchanged=True)
+
+def phase_f_staging_follow_speed_kmh(gap_m,lead_speed_kmh,required_gap_m):
+    """Grow a proved F staging gap without stop/go against a moving lead."""
+    if not all(isinstance(value,(int,float,np.integer,np.floating)) and
+            not isinstance(value,bool) and math.isfinite(float(value))
+            for value in (gap_m,lead_speed_kmh,required_gap_m)):
+        raise ValueError('finite F staging follow inputs required')
+    lead=max(0.,float(lead_speed_kmh))
+    proportional=lead+.3*(float(gap_m)-float(required_gap_m))
+    return max(0.,min(lead,max(.4*lead,proportional)))
+
+
+def phase_f_preparation_reservation_speed_kmh(gap_m,lead_speed_kmh,
+        required_gap_m,command_speed_kmh):
+    """Continuously preserve the gap only while F geometry is unready."""
+    values=(gap_m,lead_speed_kmh,required_gap_m,command_speed_kmh)
+    if not all(isinstance(value,(int,float,np.integer,np.floating)) and
+            not isinstance(value,bool) and math.isfinite(float(value))
+            for value in values):
+        raise ValueError('finite F preparation reservation inputs required')
+    gap=float(gap_m);lead=max(0.,float(lead_speed_kmh))
+    required=max(0.,float(required_gap_m));command=float(command_speed_kmh)
+    if gap<required:
+        return phase_f_staging_follow_speed_kmh(gap,lead,required)
+    return max(0.,min(command,lead+.3*(gap-required)))
+
 
 def mixed_traffic_follow_speed_kmh(gap_m,lead_speed_kmh,
         dynamic_speed_kmh,normal_speed_kmh,distance_context,*,enabled):
@@ -260,6 +369,82 @@ def _phase_f_prediction_split_bridge(owner,alias,source_ns):
     return bridged
 
 
+def _phase_f_prediction_moving_split_handoff(owner,alias,source_ns):
+    """Use the newer measured face of one previously proved split body.
+
+    SceneMemory first proves the identity while the new face is UNKNOWN and
+    preserves that edge only while body and motion stay coincident.  Once the
+    short face has a MOVING fit, its newer observation supersedes the older
+    missed identity for timed prediction.  Its covariance is enlarged to
+    enclose both filter centres; current raw and retained collision solids are
+    still evaluated independently by the unchanged path/body checks.
+    """
+    if not isinstance(owner,dict) or not isinstance(alias,dict):return None
+    owner_sigma=owner.get('motion_sigma_mps')
+    if (owner.get('missed') is not True or owner.get('motion')!='MOVING' or
+            owner.get('velocity_valid') is not True or
+            owner.get('road_motion_conditioned') is not True or
+            not isinstance(owner.get('frames'),int) or owner['frames']<10 or
+            isinstance(owner_sigma,bool) or
+            not isinstance(owner_sigma,(int,float)) or
+            not math.isfinite(owner_sigma) or owner_sigma>.3 or
+            type(owner.get('observed_ns'))is not int or
+            owner.get('state_source_ns')!=source_ns or
+            alias.get('motion')!='MOVING' or not alias.get('usable') or
+            alias.get('velocity_valid') is not True or
+            alias.get('road_motion_conditioned') is not True or
+            not isinstance(alias.get('frames'),int) or
+            not 5<=alias['frames']<=20 or
+            type(alias.get('observed_ns'))is not int or
+            alias.get('state_source_ns')!=source_ns or
+            not owner['observed_ns']<alias['observed_ns']<=source_ns or
+            source_ns-alias['observed_ns']>1_200_000_000):
+        return None
+    values=[];velocities=[]
+    for track in (owner,alias):
+        center=track.get('center_xy');length=track.get(
+            'vehicle_length_model_m');width=track.get(
+            'vehicle_width_model_m');heading=track.get('heading_rad')
+        velocity=track.get('velocity_xy_mps')
+        if (not isinstance(center,(list,tuple)) or len(center)!=2 or
+                not isinstance(velocity,(list,tuple)) or len(velocity)!=2 or
+                any(isinstance(value,bool) or
+                    not isinstance(value,(int,float)) or not math.isfinite(value)
+                    for value in (*center,*velocity,length,width,heading))):
+            return None
+        values.append((np.asarray(center,dtype=float),float(length),
+                       float(width),float(heading)))
+        velocities.append(np.asarray(velocity,dtype=float))
+    first,second=values;delta=second[0]-first[0]
+    first_speed=float(np.linalg.norm(velocities[0]))
+    second_speed=float(np.linalg.norm(velocities[1]))
+    heading_delta=abs(math.atan2(math.sin(first[3]-second[3]),
+        math.cos(first[3]-second[3])))
+    if (abs(first[1]-second[1])>.3 or abs(first[2]-second[2])>.3 or
+            float(np.linalg.norm(delta))>min(first[1],second[1])/2.+.5 or
+            heading_delta>math.radians(15.) or
+            first_speed<=.3 or second_speed<=.3 or
+            float(np.dot(velocities[0],velocities[1])/
+                  (first_speed*second_speed))<math.cos(math.radians(20.))):
+        return None
+    try:covariance=np.asarray(alias['covariance'],dtype=float).copy()
+    except (KeyError,TypeError,ValueError):return None
+    if covariance.shape!=(4,4) or not np.isfinite(covariance).all():return None
+    covariance[:2,:2]+=np.outer(delta,delta)/4.
+    handed=dict(alias,covariance=covariance.tolist())
+    source_motion=alias.get('d_source_motion')
+    if isinstance(source_motion,dict):
+        try:source_covariance=np.asarray(
+            source_motion['covariance'],dtype=float).copy()
+        except (KeyError,TypeError,ValueError):return None
+        if (source_covariance.shape!=(4,4) or
+                not np.isfinite(source_covariance).all()):return None
+        source_covariance[:2,:2]+=np.outer(delta,delta)/4.
+        handed['d_source_motion']=dict(source_motion,
+            covariance=source_covariance.tolist())
+    return handed
+
+
 def _live_prediction_tracks(tracks,alias_owners,source_ns,enabled):
     """Use only positively coalesced same-body identities in prediction.
 
@@ -277,7 +462,7 @@ def _live_prediction_tracks(tracks,alias_owners,source_ns,enabled):
     if not enabled or type(source_ns)is not int or not isinstance(
             alias_owners,list):return selected,[]
     by_id={track.get('id'):track for track in selected}
-    excluded=set();proof=[];replacements={};bridges={}
+    excluded=set();proof=[];replacements={};bridges={};moving_handoffs={}
     for row in alias_owners:
         if not isinstance(row,dict):continue
         alias_id=row.get('alias_id');owner_id=row.get('owner_id')
@@ -296,9 +481,28 @@ def _live_prediction_tracks(tracks,alias_owners,source_ns,enabled):
                 retained_collision_memory_preserved=True))
             continue
         if row.get('kind')!='same_body_split':continue
+        handed=_phase_f_prediction_moving_split_handoff(
+            owner,alias,source_ns)
+        if handed is not None:
+            moving_handoffs.setdefault(owner_id,[]).append((alias_id,handed))
+            continue
         bridged=_phase_f_prediction_split_bridge(owner,alias,source_ns)
         if bridged is not None:
             bridges.setdefault(owner_id,[]).append((alias_id,bridged))
+    for owner_id,candidates in moving_handoffs.items():
+        # More than one newer face is ambiguous and therefore retains every
+        # stale identity in the original fail-closed prediction.
+        if len(candidates)!=1:continue
+        alias_id,handed=candidates[0]
+        replacements[alias_id]=handed;excluded.add(owner_id)
+        proof.append(dict(alias_id=owner_id,owner_id=alias_id,
+            kind='same_body_split_moving_handoff',
+            older_observed_ns=by_id[owner_id].get('observed_ns'),
+            newer_observed_ns=by_id[alias_id].get('observed_ns'),
+            covariance_encloses_both_identity_centres=True,
+            current_raw_solids_preserved=True,
+            retained_collision_memory_preserved=True,
+            stale_prediction_used_as_free_space=False))
     for owner_id,candidates in bridges.items():
         if len(candidates)!=1:continue
         alias_id,bridged=candidates[0]
@@ -428,7 +632,8 @@ def _rear_lane_reference(network,pair,anchor_xy,required_distance_m):
     if required_distance_m<=station:
         return dict(proven=True,points=tuple(pair.adjacent),station_m=station,
             extension_link_ids=[],available_rear_m=station,
-            basis='CURRENT_PAIRED_ADJACENT_LINK')
+            basis='CURRENT_PAIRED_ADJACENT_LINK',
+            lengths=tuple(pair.adjacent_index.lengths))
     links=getattr(network,'links',None);valid=getattr(network,'valid',None)
     try:
         current_id=pair.ids[0][1]
@@ -499,7 +704,8 @@ def _rear_lane_reference(network,pair,anchor_xy,required_distance_m):
     return dict(proven=True,points=tuple(points),station_m=extended_station,
         extension_link_ids=[row[0] for row in predecessors],
         available_rear_m=extended_station,
-        basis='UNIQUE_DIRECTED_MGEO_PREDECESSOR_CHAIN')
+        basis='UNIQUE_DIRECTED_MGEO_PREDECESSOR_CHAIN',
+        lengths=tuple(index.lengths))
 
 def stationary_fragment_partition(tracks,*,phase_e_fragment_bridge=False):
     """Separate unknown traffic from one stable static vehicle's fragments.
@@ -797,7 +1003,7 @@ def stationary_identity_continuity(tracks,history,tracker_session_id,
 
 
 class DynamicPlanner(Static20Planner):
-    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,prediction_time_basis=SOURCE_CLOCK,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,native_lane_clearance_headroom_m=0.,stationary_body_envelope_enabled=False,measured_steering_recovery_tolerance_rad=0.,early_road_offset_entry=False,minimum_road_offset_transition_m=0.,road_offset_proof_speed_cap_kmh=0.,maximum_rear_traffic_speed_kmh=30.,mixed_traffic_normal_enabled=False,dynamic_avoid_speed_kmh=None,entry_command_speed_kmh=0.,obstacle_worker_cpu_affinity=(),**kwargs):
+    def __init__(self,*args,traffic_provider,coverage_provider,input_admitter=None,rear_commit_admitter=None,rear_evidence_refresher=None,rear_evidence_cost_observer=None,entry_speed_kmh=None,lane_clearance_offsets_m=(0.,.2,.35,.5),reported_time_enabled=False,prediction_time_basis=SOURCE_CLOCK,approach_distance_m=APPROACH_M,maximum_clearance_offset_m=.6,independent_warmup_geometry=False,native_global_handoff_m=0.,refresh_prepared_geometry_during_follow=False,cached_observation_properties=False,native_lane_clearance_headroom_m=0.,stationary_body_envelope_enabled=False,measured_steering_recovery_tolerance_rad=0.,early_road_offset_entry=False,minimum_road_offset_transition_m=0.,road_offset_proof_speed_cap_kmh=0.,maximum_rear_traffic_speed_kmh=30.,mixed_traffic_normal_enabled=False,dynamic_avoid_speed_kmh=None,entry_command_speed_kmh=0.,speed_recovery_acceleration_mps2=0.,active_source_reserve_s=.4,obstacle_worker_cpu_affinity=(),**kwargs):
         self.obstacle_worker_cpu_affinity=tuple(obstacle_worker_cpu_affinity)
         if any(type(cpu)is not int or cpu<0
                 for cpu in self.obstacle_worker_cpu_affinity):
@@ -839,6 +1045,18 @@ class DynamicPlanner(Static20Planner):
                 not 30.<=maximum_rear_traffic_speed_kmh<=60.):
             raise ValueError('F maximum rear traffic speed outside supported domain')
         self.maximum_rear_traffic_speed_kmh=maximum_rear_traffic_speed_kmh
+        if (isinstance(active_source_reserve_s,bool) or
+                not isinstance(active_source_reserve_s,(int,float)) or
+                not math.isfinite(active_source_reserve_s) or
+                not 0.<=active_source_reserve_s<=.6):
+            raise ValueError('D active source reserve outside freshness bound')
+        self.active_source_reserve_s=float(active_source_reserve_s)
+        if (isinstance(speed_recovery_acceleration_mps2,bool) or
+                not math.isfinite(speed_recovery_acceleration_mps2) or
+                not 0.<=speed_recovery_acceleration_mps2<=5.):
+            raise ValueError('D speed recovery acceleration invalid')
+        self.speed_recovery_acceleration_mps2=float(
+            speed_recovery_acceleration_mps2)
         if type(mixed_traffic_normal_enabled)is not bool:
             raise ValueError('F mixed traffic NORMAL selection must be boolean')
         self.mixed_traffic_normal_enabled=mixed_traffic_normal_enabled
@@ -857,14 +1075,29 @@ class DynamicPlanner(Static20Planner):
         if not 0.<=maximum_clearance_offset_m<=1.:raise ValueError('D lane clearance candidates outside supported domain')
         self.maximum_clearance_offset_m=maximum_clearance_offset_m
         self.reported_time_enabled=reported_time_enabled
-        self.input_admitter=input_admitter;self.lateral_admission_allowed=True
+        self.input_admitter=input_admitter;self.rear_commit_admitter=rear_commit_admitter
+        self.rear_evidence_refresher=rear_evidence_refresher
+        self.rear_evidence_cost_observer=rear_evidence_cost_observer
+        self.lateral_admission_allowed=True
+        self.preparation_only=False
         self._time_uncertainty_hold_active=False;self._time_uncertainty_hold_session=None
         self._time_uncertainty_hold_source_ns=None;self._time_uncertainty_validation_sources=[]
         self._time_uncertainty_hold_events=[]
         self._time_uncertainty_reacquisition_active=False
         self.lane_clearance_offsets_m=tuple(lane_clearance_offsets_m)
         if not self.lane_clearance_offsets_m or any(not 0.<=x<=maximum_clearance_offset_m for x in self.lane_clearance_offsets_m):raise ValueError('D lane clearance offsets outside supported bound')
-        self._proposal_executor=None;self._proposal_future=None;self._proposal_generation=0;self._proposal_map_context=None
+        self._proposal_executor=None;self._proposal_future=None
+        self._proposal_refresh_future=None
+        self._geometry_executor=None
+        self._live_validation_executor=None
+        self._owner_regeneration_future=None
+        self._owner_regeneration_context=None
+        self._proposal_generation=0;self._proposal_map_context=None
+        self._proposal_refresh_map_context=None
+        self._mapped_filter_future=None;self._mapped_filter_future_key=None
+        self._mapped_filter_future_historical=False;self._mapped_filter_completed=None
+        self._rear_commit_proof=None
+        self._rear_proof_cache=None
         self._raw_traffic_provider=traffic_provider
         self._mapped_physical_filter=None;self._mapped_traffic_cache=None
         self._mapped_full_refresh=None;self._mapped_fast_path_key=None
@@ -872,6 +1105,7 @@ class DynamicPlanner(Static20Planner):
         self._planning_transaction_value=None
         self.traffic_provider=self._mapped_traffic_value;self.coverage_provider=coverage_provider;self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         self._phase_f_longitudinal_recovery=None
+        self._phase_f_staging_gap=None
         self._stationary_history_session=None;self._stationary_track_history={}
         self._d_path_corridor=None
         self._committed_static_traffic_envelope=None
@@ -937,8 +1171,86 @@ class DynamicPlanner(Static20Planner):
             self._static_history_filter.close()
         if self._proposal_executor is not None:self._proposal_executor.shutdown(wait=True,cancel_futures=True)
     def __getstate__(self):
-        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_proposal_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_static_history_filter']=None;state['_planning_transaction_value']=None;state['_committed_static_traffic_envelope']=None;state['_committed_static_traffic_session']=None;state['_committed_static_alias_sources']={}
+        state=super().__getstate__();state['traffic_provider']=None;state['_raw_traffic_provider']=None;state['_mapped_physical_filter']=None;state['_mapped_traffic_cache']=None;state['_mapped_filter_future']=None;state['_mapped_filter_future_key']=None;state['_mapped_filter_completed']=None;state['_rear_commit_proof']=None;state['_rear_proof_cache']=None;state['coverage_provider']=None;state['input_admitter']=None;state['rear_commit_admitter']=None;state['rear_evidence_refresher']=None;state['rear_evidence_cost_observer']=None;state['dynamic']=None;state['_proposal_executor']=None;state['_geometry_executor']=None;state['_live_validation_executor']=None;state['_owner_regeneration_future']=None;state['_owner_regeneration_context']=None;state['_proposal_future']=None;state['_proposal_refresh_future']=None;state['_proposal_warmup']=None;state['_proposal_map_context']=None;state['_proposal_refresh_map_context']=None;state['_stationary_history_session']=None;state['_stationary_track_history']={};state['_phase_f_longitudinal_recovery']=None;state['_phase_f_staging_gap']=None;state['_static_history_filter']=None;state['_planning_transaction_value']=None;state['_committed_static_traffic_envelope']=None;state['_committed_static_traffic_session']=None;state['_committed_static_alias_sources']={}
         return state
+    def _async_mapped_traffic_value(self,value,key,historical_records,force):
+        """Use only completed exact-source map results on the ROS owner.
+
+        Until the isolated worker finishes, current raw polygons still enter
+        NORMAL collision/visibility safety while this derived snapshot is
+        marked unavailable.  Thus lateral admission stays closed without
+        blocking fresh native-lane path and speed output.
+        """
+        future=getattr(self,'_mapped_filter_future',None);collected=False
+        if future is not None and future.done():
+            future_key=self._mapped_filter_future_key
+            historical=self._mapped_filter_future_historical
+            try:
+                filtered,timing=future.result()
+                self._mapped_filter_completed=(future_key,filtered,
+                    dict(timing),historical)
+            except Exception as error:
+                self._mapped_filter_completed=None
+                self._last_mapped_filter_timing_ms=dict(
+                    async_worker_error=type(error).__name__,
+                    raw_collision_geometry_preserved=True,
+                    lateral_admission_allowed=False)
+            self._mapped_filter_future=None
+            self._mapped_filter_future_key=None
+            self._mapped_filter_future_historical=False
+            future=None;collected=True
+        now_ns=time.time_ns();completed=self._mapped_filter_completed
+        usable=None
+        if completed is not None:
+            completed_key,filtered,timing,historical=completed
+            completed_source=completed_key[1]
+            current_source=key[1]
+            age=((now_ns-completed_source)/1e9
+                if type(completed_source)is int else math.inf)
+            usable=bool(completed_key[0]==key[0]
+                and type(current_source)is int
+                and type(completed_source)is int
+                and completed_source<=current_source
+                and 0<=current_source-completed_source<=600_000_000
+                and -.05<=age<=.6
+                and (not historical_records or historical))
+            if usable:
+                timing=dict(timing,async_worker=True,
+                    completed_source_ns=completed_source,
+                    current_source_ns=current_source,
+                    completed_source_age_s=age,
+                    raw_collision_geometry_preserved=True)
+                self._last_mapped_filter_timing_ms=timing
+        # Do not immediately put a renewal in front of geometry which the
+        # just-completed snapshot may launch. The following owner cycle queues
+        # it behind that proposal, preserving one bounded worker queue.
+        if (future is None and not collected and
+                (completed is None or completed[0]!=key)):
+            executor=getattr(self,'_proposal_executor',None)
+            if executor is not None:
+                self._mapped_filter_future=executor.submit(
+                    filter_mapped_snapshot,value,bool(historical_records))
+                self._mapped_filter_future_key=key
+                self._mapped_filter_future_historical=bool(
+                    historical_records)
+                future=self._mapped_filter_future
+        if usable:
+            self._mapped_traffic_cache=(completed[0][0],
+                completed[0][1],completed[1])
+            self._mapped_fast_path_key=None
+            if force:self._mapped_force_key=None
+            return completed[1]
+        source=value.get('source_stamp_ns') if isinstance(value,dict) else None
+        self._last_mapped_filter_timing_ms=dict(
+            early='ASYNC_MAPPED_TRAFFIC_PENDING',async_worker=True,
+            source_ns=source,historical_record_count=len(historical_records),
+            raw_collision_geometry_preserved=True,
+            lateral_admission_allowed=False)
+        self._mapped_fast_path_key=None
+        if force:self._mapped_force_key=None
+        return dict(value,ready=False,
+            reason='D_MAPPED_TRAFFIC_FILTER_PENDING',
+            mapped_filter_pending=True)
     def _mapped_traffic_value(self):
         began=time.perf_counter()
         pinned=getattr(self,'_planning_transaction_value',None)
@@ -983,6 +1295,34 @@ class DynamicPlanner(Static20Planner):
             track.get('ever_velocity_valid') is True or
             track.get('ever_classified_actor') is True)
             for track in tracks)
+        # MappedPhysicalInfrastructureFilter can reclassify only an exact
+        # current-source UNKNOWN without valid velocity. If none exists and
+        # SceneMemory has no such retained owner, its complete C3 scan cannot
+        # change the traffic set. Keep every proved actor and every original
+        # raw polygon; defer only map-history annotation until a real mapped
+        # candidate appears. This removes the 300+ ms scan from ordinary F
+        # traffic without granting free space or lateral permission.
+        mapped_candidate=any(isinstance(track,dict)
+            and track.get('motion')=='UNKNOWN'
+            and track.get('velocity_valid') is not True
+            and track.get('missed') is False
+            and track.get('observed_ns')==source
+            and track.get('state_source_ns')==source
+            for track in tracks)
+        if (traffic_hypothesis and not mapped_candidate
+                and not historical_records and not force):
+            timing=dict(early='PROVED_TRAFFIC_NO_MAPPED_CANDIDATE',
+                source_age_s=source_age_s,
+                raw_collision_geometry_preserved=True,
+                tracked_actors_preserved=True,
+                mapped_filter_cannot_change_traffic_set=True,
+                historical_record_count=0,
+                total=(time.perf_counter()-began)*1000.)
+            self._last_mapped_filter_timing_ms=timing
+            self._mapped_no_candidate_key=key
+            self._mapped_fast_path_key=None
+            self._mapped_traffic_cache=(session,source,value)
+            return value
         raw_only_normal=(isinstance(value,dict) and
             getattr(self,'dynamic',None) is None and
             getattr(self,'state','NORMAL')=='NORMAL' and
@@ -999,6 +1339,9 @@ class DynamicPlanner(Static20Planner):
             self._mapped_fast_path_key=key
             self._mapped_traffic_cache=(session,source,value)
             return value
+        if getattr(self,'_proposal_executor',None) is not None:
+            return self._async_mapped_traffic_value(
+                value,key,historical_records,force)
         # First run only the current-source classifier.  Most K-City false
         # passenger births sit on a loader-pinned closed C3 island, whose
         # exact current proof can also resolve the retained SceneMemory row.
@@ -1077,6 +1420,7 @@ class DynamicPlanner(Static20Planner):
         value=self._raw_traffic_provider()
         if not isinstance(value,dict):return False
         key=(value.get('tracker_session_id'),value.get('source_stamp_ns'))
+        if getattr(self,'_mapped_no_candidate_key',None)==key:return False
         if getattr(self,'_mapped_fast_path_key',None)!=key:return False
         self._mapped_force_key=key;self._mapped_traffic_cache=None
         return True
@@ -1158,13 +1502,23 @@ class DynamicPlanner(Static20Planner):
         self._proposal_generation=getattr(self,'_proposal_generation',0)+1
         pending=getattr(self,'_proposal_future',None)
         if pending is not None:pending.cancel()
+        refresh=getattr(self,'_proposal_refresh_future',None)
+        if refresh is not None:refresh.cancel()
+        owner_regeneration=getattr(
+            self,'_owner_regeneration_future',None)
+        if owner_regeneration is not None:owner_regeneration.cancel()
         self._proposal_future=None
+        self._proposal_refresh_future=None
+        self._proposal_refresh_map_context=None
+        self._owner_regeneration_future=None
+        self._owner_regeneration_context=None
         super().reset();self.dynamic=None;self.dynamic_debug={};self.dynamic_completed=0;self.dynamic_pose=None
         self._d_path_corridor=None
         self._time_uncertainty_hold_active=False;self._time_uncertainty_hold_session=None
         self._time_uncertainty_hold_source_ns=None;self._time_uncertainty_validation_sources=[]
         self._time_uncertainty_reacquisition_active=False
         self._phase_f_longitudinal_recovery=None
+        self._phase_f_staging_gap=None
         self._mapped_traffic_cache=None
         self._mapped_full_refresh=None;self._mapped_fast_path_key=None
         self._mapped_force_key=None
@@ -1469,20 +1823,25 @@ class DynamicPlanner(Static20Planner):
                 if certificate is not None:
                     self.dynamic_debug['rollout_map_certificate']=certificate.diagnostics()
 
-    def _install_path_corridor(self,points):
+    def _install_path_corridor(self,points,prepared_wkb=None):
         """Install an optimization certificate after exact path safety passed."""
-        try:self._d_path_corridor=CertifiedPathCorridor(self,points)
+        try:
+            self._d_path_corridor=(CertifiedPathCorridor(self,points)
+                if prepared_wkb is None else
+                CertifiedPathCorridor.from_prepared_wkb(
+                    self,points,prepared_wkb))
         except (AttributeError,TypeError,ValueError,ArithmeticError,ShapelyError):
             self._d_path_corridor=None
 
     def _body_safety(self,first,second,obstacles,*,prepared=None):
         certificate=getattr(self,'_d_path_corridor',None)
-        if self._check_phase=='PP_ROLLOUT' and certificate is not None:
+        if (self._check_phase in ('PATH_SWEEP','PP_ROLLOUT')
+                and certificate is not None):
             geometry=self._body_geometry(first,second) if prepared is None else prepared
             if certificate.covers(self,geometry):
                 # The certified tube replaces immutable map/boundary work
-                # only.  Every current LiDAR obstacle is still checked by the
-                # unchanged owner method and rollout collision bounds.
+                # only. Every current LiDAR obstacle is still checked by the
+                # unchanged owner method in path and rollout phases.
                 return self._obstacle_safety(first,second,obstacles,
                     prepared=geometry)
         return super()._body_safety(first,second,obstacles,prepared=prepared)
@@ -1583,6 +1942,116 @@ class DynamicPlanner(Static20Planner):
         result.update(reason=reason,kinematic_time_hold=True,
             kinematic_time_precision_limit=.15)
         return result
+    def _live_traffic_stale_hold_result(self,path,risk):
+        """Keep a committed path stopped while a missed track expires.
+
+        ``D_TRAFFIC_TRACK_STALE`` means the unchanged 0.6 s contract cannot
+        prove the timed sweep clear; it is not a predicted collision.  A
+        terminal BLOCKED state prevented the next fresh tracking transaction
+        from recovering even though motion had already been closed.  Preserve
+        the fixed path (and therefore steering), command zero speed, and make
+        every later source rerun the complete live safety chain.  Actual
+        predicted conflicts and every raw-sensor/path fault remain terminal.
+        """
+        reason='D_LIVE_TRAFFIC_TRACK_STALE_HOLD'
+        self.dynamic_debug['traffic_stale_hold']=dict(
+            active=True,live_prediction_reason=risk.get('reason'),
+            track=risk.get('track'),zero_speed_required=True,
+            committed_path_preserved=True,
+            source_freshness_limit_unchanged_s=.6,
+            full_live_validation_required_for_release=True)
+        self.dynamic_debug.update(decision=self.state,reason=reason)
+        result=self._result(path,speed_cap=0.)
+        result.update(reason=reason,live_traffic_stale_hold=True)
+        return result
+    def _phase_f_adaptive_live_prediction(self,path,pose,prediction_speed,
+            prediction_tracks,prediction_options,risk,measured_speed):
+        """Re-prove a bounded speed for the already committed F entry.
+
+        This applies only to the overtaken lead. A different vehicle, stale
+        evidence, or any non-traffic live fault keeps its original response.
+        """
+        dynamic=getattr(self,'dynamic',None) or {}
+        eligible=(getattr(self,'mixed_traffic_normal_enabled',False) and
+            self.state=='AVOID_ENTRY' and
+            risk.get('reason')=='D_PREDICTED_TRAFFIC_CONFLICT' and
+            risk.get('track')==dynamic.get('lead_id'))
+        if not eligible:return risk,None,False
+        adaptive_speed=min(float(prediction_speed),max(0.,float(
+            measured_speed))+PHASE_F_LIVE_TRAFFIC_SPEED_STEP_KMH)
+        adaptive_options=dict(prediction_options,
+            minimum_speed_kmh=min(max(0.,float(measured_speed)),
+                adaptive_speed))
+        adaptive=assess(path,pose,adaptive_speed,prediction_tracks,
+            self.body,**adaptive_options)
+        self.dynamic_debug['phase_f_live_lead_speed_adaptation']=dict(
+            full_command_rejection=dict(risk),
+            measured_speed_kmh=float(measured_speed),
+            validated_speed_cap_kmh=adaptive_speed,
+            adaptive_prediction=dict(adaptive),
+            same_source_and_horizon=True,
+            collision_margin_unchanged=True,
+            committed_path_unchanged=True)
+        if adaptive.get('ready') is True:
+            return adaptive,adaptive_speed,False
+        return risk,None,True
+    def _phase_f_adaptive_entry_command(self,proposal,d,pose,
+            prediction_tracks,prediction_options,risk,command_speed,
+            lead,value):
+        """Select a lower conflict-only ENTRY cap without granting ENTRY."""
+        eligible=(getattr(self,'mixed_traffic_normal_enabled',False) and
+            risk.get('reason')=='D_PREDICTED_TRAFFIC_CONFLICT' and
+            risk.get('track')==lead['track'].get('id') and
+            command_speed>PHASE_F_MINIMUM_CONFLICT_ENTRY_SPEED_KMH)
+        if not eligible:return None
+        candidate=command_speed-PHASE_F_CONFLICT_ENTRY_SPEED_STEP_KMH
+        candidates=[]
+        while candidate>=PHASE_F_MINIMUM_CONFLICT_ENTRY_SPEED_KMH-1e-6:
+            candidates.append(max(
+                PHASE_F_MINIMUM_CONFLICT_ENTRY_SPEED_KMH,candidate))
+            candidate-=PHASE_F_CONFLICT_ENTRY_SPEED_STEP_KMH
+        proofs=[];selected=None
+        for candidate in candidates:
+            options=dict(prediction_options,
+                minimum_speed_kmh=float(candidate))
+            proof=assess(d['points'],pose,float(candidate),
+                prediction_tracks,self.body,**options)
+            proofs.append(dict(speed_kmh=float(candidate),result=proof))
+            if proof.get('ready') is True:
+                selected=float(candidate);break
+        self.dynamic_debug['phase_f_adaptive_entry_command']=dict(
+            nominal_command_speed_kmh=command_speed,
+            minimum_conflict_entry_speed_kmh=
+                PHASE_F_MINIMUM_CONFLICT_ENTRY_SPEED_KMH,
+            candidates=proofs,selected_speed_kmh=selected,
+            current_source_only=True,lateral_permission=False,
+            entry_permission=False,collision_margin_unchanged=True,
+            source_freshness_unchanged=True)
+        if selected is None:return None
+        proposal['adaptive_entry_command_speed_kmh']=selected
+        d['adaptive_entry_command_speed_kmh']=selected
+        self._set_phase_f_longitudinal_recovery(lead,value,selected,
+            'TIMED_LEAD_CONFLICT_ADAPTIVE_ENTRY_NATIVE_ONLY',
+            nominal_geometry_speed_kmh=self._entry_speed(),
+            candidate_timed_prediction_proven=True,
+            final_current_speed_prediction_required=True,
+            final_current_speed_rear_recheck_required=True)
+        return selected
+    def _live_traffic_conflict_hold_result(self,path,risk):
+        """Brake on a current predicted lead conflict and retry safely."""
+        reason='D_LIVE_TRAFFIC_CONFLICT_HOLD'
+        self.dynamic_debug['traffic_conflict_hold']=dict(
+            active=True,live_prediction_reason=risk.get('reason'),
+            track=risk.get('track'),time_s=risk.get('time_s'),
+            gap_m=risk.get('gap_m'),zero_speed_required=True,
+            committed_path_preserved=True,
+            full_live_validation_required_for_release=True,
+            collision_margin_unchanged=True,
+            source_freshness_limit_unchanged_s=.6)
+        self.dynamic_debug.update(decision=self.state,reason=reason)
+        result=self._result(path,speed_cap=0.)
+        result.update(reason=reason,live_traffic_conflict_hold=True)
+        return result
     def _obstacle_safety(self,first,second,obstacles,*,prepared=None):
         original=super()._obstacle_safety
         bounds=getattr(self,'_d_rollout_collision_bounds',None)
@@ -1590,6 +2059,8 @@ class DynamicPlanner(Static20Planner):
         return bounds.evaluate(self,first,second,obstacles,prepared,original)
     def _follow(self,reference,groups,pose,kwargs,lead=None,
             reason='D_TRACK_WARMUP',native_clear=False,normal_clear=False):
+        phase_f_longitudinal_preparation=False
+        phase_f_preparation_target_kmh=None
         normal=self.normal_guard.plan(reference,groups,pose,**kwargs)
         self.dynamic_debug['normal_follow_safety']=normal.get('phase_a_normal_safety',{})
         self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
@@ -1622,14 +2093,49 @@ class DynamicPlanner(Static20Planner):
             normal_clear=bool(normal_clear and
                 getattr(self,'mixed_traffic_normal_enabled',False) and
                 kwargs.get('motion_authorized',False))
+            distance_context=self.dynamic_debug[
+                'normal_follow_distance_context']
+            raw_available=distance_context.get('available_distance_m')
+            raw_cap=normal.get('speed_cap_kmh')
+            phase_f_forward_distance_proven=bool(
+                getattr(self,'mixed_traffic_normal_enabled',False) and
+                kwargs.get('motion_authorized',False) and
+                reason=='D_MOVING_OR_UNKNOWN_OBSERVATION_UNCERTAIN' and
+                getattr(self,'_phase_f_longitudinal_recovery',None) is None and
+                isinstance(raw_available,(int,float)) and
+                not isinstance(raw_available,bool) and
+                math.isfinite(raw_available) and raw_available>0. and
+                isinstance(raw_cap,(int,float)) and
+                not isinstance(raw_cap,bool) and
+                math.isfinite(raw_cap) and raw_cap>=0.)
             cap=(None if normal_clear else
-                self._dynamic_speed() if native_clear else 5.)
+                self._dynamic_speed() if native_clear else
+                min(self._dynamic_speed(),self._entry_speed(),
+                    self.config.avoid_speed_kmh,raw_cap)
+                if phase_f_forward_distance_proven else 5.)
             if normal_clear:
                 self.dynamic_debug['phase_f_behind_traffic_normal_speed']=dict(
                     basis='CURRENT_AND_RETAINED_TRAFFIC_STRICTLY_BEHIND_EGO',
                     lateral_planning_enabled=False,
                     normal_safety_speed_cap_unchanged=True,
                     forward_uncertainty_rejected=True)
+            elif phase_f_forward_distance_proven:
+                # A newly visible F vehicle has no velocity authority yet,
+                # so lateral permission stays closed.  When (and only when)
+                # Phase-A has already measured a finite current raw-body
+                # conflict distance and produced its stopping/visibility cap,
+                # use that stricter cap beneath F's configured 30 km/h
+                # approach instead of imposing an unrelated 5 km/h drop.
+                self.dynamic_debug[
+                    'phase_f_forward_uncertainty_distance_proof']=dict(
+                        available_distance_m=raw_available,
+                        raw_safety_speed_cap_kmh=raw_cap,
+                        unproven_motion_approach_cap_kmh=
+                            self.config.avoid_speed_kmh,
+                        selected_speed_cap_kmh=cap,
+                        lateral_permission=False,entry_permission=False,
+                        raw_collision_and_visibility_cap_unchanged=True,
+                        tracking_freshness_limit_unchanged_s=.6)
         else:
             follow_context=dict(
                 self.dynamic_debug['normal_follow_distance_context'])
@@ -1659,11 +2165,21 @@ class DynamicPlanner(Static20Planner):
                         'lead_missing_since_monotonic_s',time.monotonic())
                     if time.monotonic()-missing_since>.6:
                         self._phase_f_longitudinal_recovery=None
+            self._phase_f_staging_gap=None
         current=normal.get('speed_cap_kmh')
         if current is not None:cap=current if cap is None else min(cap,current)
+        if reason=='D_KINEMATIC_TIME_REACQUISITION':
+            cap=(TIME_HOLD_REACQUISITION_SPEED_KMH if cap is None else
+                min(cap,TIME_HOLD_REACQUISITION_SPEED_KMH))
+            self.dynamic_debug['kinematic_time_reacquisition']=dict(
+                self.dynamic_debug.get('kinematic_time_reacquisition',{}),
+                speed_cap_kmh=cap,lateral_permission=False,
+                entry_permission=False,precision_limit_unchanged=.15,
+                current_raw_lead_and_normal_safety_unchanged=True)
         if (lead is not None and
                 getattr(self,'mixed_traffic_normal_enabled',False) and
-                getattr(self,'_proposal_future',None) is not None):
+                (getattr(self,'_proposal_future',None) is not None or
+                 getattr(self,'_proposal_refresh_future',None) is not None)):
             # Once a passing target is known, do not accelerate back toward
             # 60 km/h while its nonexecutable geometry is being prepared.
             # F detects a newly deployed high-speed scene before its track has
@@ -1702,19 +2218,54 @@ class DynamicPlanner(Static20Planner):
             recovery_ready=(recovery.get('ready') is True and
                 recovery.get('lateral_permission') is False and
                 recovery.get('entry_permission') is False)
-            preparation_cap=(min(self._dynamic_speed(),
-                self._entry_speed()) if recovery_ready else
-                min(self._dynamic_speed(),self.config.avoid_speed_kmh,
-                    TIME_HOLD_REACQUISITION_SPEED_KMH))
+            recovery_cap=recovery.get('speed_cap_kmh')
+            recovery_cap_valid=(isinstance(recovery_cap,(int,float)) and
+                not isinstance(recovery_cap,bool) and
+                math.isfinite(recovery_cap) and recovery_cap>0.)
+            if recovery_ready and recovery_cap_valid:
+                preparation_cap=min(self._dynamic_speed(),
+                    self._entry_speed(),float(recovery_cap))
+                preparation_reservation=None
+                # Native-lane command-speed preparation grants no lateral or
+                # ENTRY permission. Expose its exact target so Control can
+                # settle at that target without weakening a lower NORMAL
+                # collision or visibility cap.
+                phase_f_longitudinal_preparation=True
+                phase_f_preparation_target_kmh=preparation_cap
+            else:
+                preparation_cap=min(self._dynamic_speed(),
+                    self._entry_speed(),self._entry_command_speed(),
+                    self.config.avoid_speed_kmh)
+                preparation_reservation=phase_f_longitudinal_staging_gap(
+                    lead.get('gap_m'),max(0.,lead.get(
+                        'forward_speed_mps',0.)),identity_sigma,
+                    kwargs.get('speed_kmh',0.),
+                    self._entry_command_speed(),
+                    getattr(self,'speed_recovery_acceleration_mps2',0.),
+                    PHASE_F_PREPARED_APPROACH_M)
+                required=preparation_reservation.get('required_gap_m')
+                if (isinstance(required,(int,float,np.integer,np.floating))
+                        and not isinstance(required,bool) and
+                        math.isfinite(float(required))):
+                    reserved=phase_f_preparation_reservation_speed_kmh(
+                        lead['gap_m'],lead['forward_speed_mps']*3.6,
+                        required,self._entry_command_speed())
+                    preparation_cap=min(preparation_cap,reserved)
+                    preparation_reservation.update(
+                        selected_speed_cap_kmh=preparation_cap,
+                        instantaneous_strategy_only=True,
+                        retained_as_permission=False,
+                        lateral_permission=False,entry_permission=False)
             cap=min(cap,preparation_cap)
             self.dynamic_debug['phase_f_known_lead_follow'].update(
                 geometry_preparation_speed_cap_kmh=preparation_cap,
                 committed_dynamic_speed_kmh=self._dynamic_speed(),
                 preparation_speed_basis=(
-                    ('CURRENT_OWNER_PROVED_ENTRY_SPEED_RECOVERY'
+                    ('CURRENT_OWNER_PROVED_COMMAND_SPEED_RECOVERY'
                      if current_recovery else
-                     'PERSISTED_CURRENT_OWNER_ENTRY_SPEED_RECOVERY')
-                    if recovery_ready else 'SAFE_REACQUISITION_ONLY'),
+                     'PERSISTED_CURRENT_OWNER_COMMAND_SPEED_RECOVERY')
+                    if recovery_ready else
+                    'CURRENT_RAW_FOLLOW_WITH_BOUNDED_PREPARATION_CAP'),
                 kinematic_recovery_ready=recovery_ready,
                 recovery_identity_motion_sigma_mps=(identity_sigma
                     if identity_sigma_valid else None),
@@ -1724,11 +2275,55 @@ class DynamicPlanner(Static20Planner):
                     'CURRENT_TRACK'),
                 persisted_kinematic_recovery=bool(
                     recovery_ready and not current_recovery),
+                preparation_gap_reservation=preparation_reservation,
                 geometry_preparation_grants_no_lateral_permission=True,
                 current_raw_stopping_cap_unchanged=True)
+        if lead is not None and getattr(
+                self,'mixed_traffic_normal_enabled',False):
+            staging=getattr(self,'_phase_f_staging_gap',None)
+            track=lead.get('track',{})
+            same=(isinstance(staging,dict) and
+                staging.get('lead_id')==track.get('id') and
+                staging.get('tracker_session')==kwargs.get(
+                    'tracker_session_id'))
+            if same and reason in ('D_KINEMATIC_TIME_WARMUP',
+                    'D_VELOCITY_WARMUP'):
+                # This token only reserves a useful future passing gap; it is
+                # not a collision-safety authority.  During motion-time
+                # warmup the current lead is deliberately represented as
+                # stationary, so feeding that synthetic zero velocity into a
+                # reservation made from an earlier moving estimate creates a
+                # self-sustaining zero-speed deadlock.  Drop the strategy
+                # token and keep the current-source stationary-lead headway,
+                # NORMAL raw-body stopping cap and 5 km/h reacquisition cap.
+                # A fresh measured source must rebuild staging before ENTRY.
+                self._phase_f_staging_gap=None
+                self.dynamic_debug['phase_f_known_lead_follow'].update(
+                    longitudinal_staging_invalidated=True,
+                    longitudinal_staging_invalidation_reason=reason,
+                    current_raw_lead_and_normal_safety_unchanged=True,
+                    lateral_permission=False,entry_permission=False)
+            elif same:
+                staging_cap=phase_f_staging_follow_speed_kmh(
+                    lead['gap_m'],lead['forward_speed_mps']*3.6,
+                    staging['required_gap_m'])
+                cap=min(cap,staging_cap)
+                self.dynamic_debug['phase_f_known_lead_follow'].update(
+                    longitudinal_staging_active=True,
+                    longitudinal_staging_required_gap_m=
+                        staging['required_gap_m'],
+                    longitudinal_staging_current_gap_m=lead['gap_m'],
+                    longitudinal_staging_speed_cap_kmh=staging_cap,
+                    staging_grants_no_lateral_permission=True)
+            elif staging is not None:
+                self._phase_f_staging_gap=None
         self.dynamic_debug.update(decision='FOLLOW',reason=reason,following_speed_kmh=cap)
         self.state='NORMAL';self._last_pose=pose
         result=self._result(reference,speed_cap=cap);result['active']=False
+        result['phase_f_longitudinal_preparation']=\
+            phase_f_longitudinal_preparation
+        result['phase_f_preparation_target_kmh']=\
+            phase_f_preparation_target_kmh
         result['phase_a_normal_safety']=normal.get(
             'phase_a_normal_safety',{})
         authority=normal.get('phase_a_normal_visibility_authority')
@@ -1798,7 +2393,27 @@ class DynamicPlanner(Static20Planner):
                         (retained and isinstance(age,(int,float)) and
                          not isinstance(age,bool) and math.isfinite(age) and
                          0.<=age<=.6)):
-                    continue
+                    # Normal speed is safe only after this exact raw shape is
+                    # proved behind Ego or outside the original route.  The
+                    # previous unconditional continue fixed an off-corridor
+                    # A428 fragment, but also ignored a newly deployed,
+                    # same-lane Phase-F vehicle until its velocity classifier
+                    # matured.  At 60 km/h that consumed the only safe entry
+                    # approach before the unchanged tracking gates completed.
+                    # Keep legacy callers without route geometry unchanged;
+                    # production F always supplies its current reference.
+                    if route is None:
+                        continue
+                    shape=_exact_track_raw_shape(track,
+                        self.config.observation_padding_m)
+                    if shape is None or shape.is_empty or not shape.is_valid:
+                        return True
+                    center=np.array((shape.centroid.x,shape.centroid.y))
+                    if float((center-np.asarray(pose[:2]))@forward)<0.:
+                        continue
+                    if route_clear_unknown(track,shape):
+                        continue
+                    return True
             center=track.get('center_xy')
             if center is None:return True
             if float((np.asarray(center)-np.asarray(pose[:2]))@forward)<0.:
@@ -2057,7 +2672,88 @@ class DynamicPlanner(Static20Planner):
         return min(candidates,key=lambda row:row['gap_m']) if candidates else None
     def _dynamic_speed(self):return getattr(self,'dynamic_avoid_speed_kmh',self.config.avoid_speed_kmh)
     def _entry_speed(self):return min(self._dynamic_speed(),getattr(self,'entry_speed_kmh',18.))
-    def _entry_command_speed(self):return min(self._entry_speed(),getattr(self,'entry_command_speed_kmh',self._entry_speed()))
+    def _entry_command_speed(self):
+        configured=min(self._entry_speed(),getattr(
+            self,'entry_command_speed_kmh',self._entry_speed()))
+        dynamic=getattr(self,'dynamic',None)
+        adaptive=(dynamic.get('adaptive_entry_command_speed_kmh')
+            if self.state=='AVOID_ENTRY' and isinstance(dynamic,dict)
+            else None)
+        if (isinstance(adaptive,(int,float)) and
+                not isinstance(adaptive,bool) and math.isfinite(adaptive) and
+                0.<adaptive<=configured):
+            return float(adaptive)
+        return configured
+    def _proposal_entry_command_speed(self,proposal):
+        configured=min(self._entry_speed(),getattr(
+            self,'entry_command_speed_kmh',self._entry_speed()))
+        adaptive=proposal.get('adaptive_entry_command_speed_kmh')
+        if (isinstance(adaptive,(int,float)) and
+                not isinstance(adaptive,bool) and math.isfinite(adaptive) and
+                PHASE_F_MINIMUM_CONFLICT_ENTRY_SPEED_KMH<=adaptive<=configured):
+            return float(adaptive)
+        return configured
+    def _active_prediction_command_speed(self):
+        # ENTRY may deliberately command below its nominal 30 km/h geometry
+        # certificate.  Its longer rear exposure is proved during admission;
+        # the live forecast must therefore model the command Control actually
+        # enforces, while measured speed remains the fail-closed upper bound.
+        return (self._entry_command_speed() if self.state=='AVOID_ENTRY'
+            else self._dynamic_speed())
+    def _set_phase_f_longitudinal_recovery(self,lead,value,speed,basis,**evidence):
+        """Publish native-lane speed recovery without lateral permission."""
+        token=dict(ready=True,speed_cap_kmh=speed,basis=basis,
+            fixed_geometry_reused=True,
+            certified_geometry_speed_kmh=self._entry_speed(),
+            lateral_permission=False,entry_permission=False,
+            actual_speed_rear_recheck_required=True,
+            maximum_rear_speed_kmh=getattr(
+                self,'maximum_rear_traffic_speed_kmh',30.),
+            normal_guard_unchanged=True,**evidence)
+        self.dynamic_debug['proposal_kinematic_recovery']=token
+        self._phase_f_longitudinal_recovery=dict(token,
+            lead_id=lead['track']['id'],
+            tracker_session=value['tracker_session_id'])
+    def _phase_f_staging_proof(self,lead,value,current_speed_kmh,
+            command_speed_kmh,remaining_approach_m):
+        track=lead['track'];sigma=track.get('motion_sigma_mps')
+        if (not isinstance(sigma,(int,float,np.integer,np.floating)) or
+                isinstance(sigma,bool) or not math.isfinite(float(sigma))):
+            sigma=math.inf
+        proof=phase_f_longitudinal_staging_gap(
+            lead.get('gap_m'),max(0.,lead.get('forward_speed_mps',0.)),sigma,
+            current_speed_kmh,command_speed_kmh,
+            self.speed_recovery_acceleration_mps2,remaining_approach_m)
+        proof.update(lead_id=track.get('id'),
+            tracker_session=value.get('tracker_session_id'))
+        self.dynamic_debug['phase_f_longitudinal_staging']=proof
+        self._phase_f_staging_gap=(None if proof['proven'] else dict(proof))
+        if not proof['proven']:
+            self._phase_f_longitudinal_recovery=None
+        return proof
+    def _phase_f_recovery_rear_window(self,pair,pose,value,command_speed_kmh,
+            remaining_entry_distance_m,staging):
+        """Defer rear permission to the single final ENTRY transaction.
+
+        Native-lane acceleration remains governed by the current raw NORMAL
+        collision, curvature, visibility and lead-follow caps.  The former
+        strategy-only ray sweep granted no lateral permission, yet consumed
+        the same short source lifetime immediately before the authoritative
+        final sweep.  Keep the strategy certificate explicit but perform no
+        duplicate physical calculation here; final admission still requires
+        a fresh measured-speed sweep and exact-source commit reserve.
+        """
+        proof=dict(proven=True,
+            reason='D_RECOVERY_REAR_PERMISSION_DEFERRED_TO_FINAL_ENTRY',
+            recovery_strategy_only=True,
+            physical_rear_sweep_deferred_to_final_entry=True,
+            command_speed_kmh=command_speed_kmh,
+            remaining_entry_distance_m=remaining_entry_distance_m,
+            staging_proven=staging.get('proven') is True,
+            lateral_permission=False,entry_permission=False,
+            final_measured_speed_rear_recheck_required=True)
+        self.dynamic_debug['phase_f_recovery_rear_window']=proof
+        return proof
     def _parallel_selection_ready(self,proof):
         """Select a repeatable, return-feasible internal offset for F.
 
@@ -2083,11 +2779,31 @@ class DynamicPlanner(Static20Planner):
         if not phase_f:return True
         internal=proof.get('lane_internal_offset_applied') is True
         offset=proof.get('offset_m')
-        ready=(not internal or
-            isinstance(offset,(int,float,np.integer,np.floating)) and
-            not isinstance(offset,bool) and math.isfinite(float(offset)) and
-            PHASE_F_MINIMUM_PARALLEL_OFFSET_M<=float(offset)<=
-                PHASE_F_MAXIMUM_PARALLEL_OFFSET_M)
+        if internal:
+            ready=(isinstance(offset,(int,float,np.integer,np.floating)) and
+                not isinstance(offset,bool) and math.isfinite(float(offset)) and
+                PHASE_F_MINIMUM_PARALLEL_OFFSET_M<=float(offset)<=
+                    PHASE_F_MAXIMUM_PARALLEL_OFFSET_M)
+        else:
+            # An unshifted adjacent centreline is safe for F only when it is
+            # naturally wide enough to retain the same repeated-view reserve
+            # required from an internal-offset candidate.  Treating
+            # ``clearance_offset_m is None`` as automatically repeatable let
+            # a marginal native lane win during warmup and then fail every
+            # current owner proof while Ego drew alongside.
+            gap=proof.get('minimum_gap_m')
+            base=proof.get('selection_required_gap_m',.85)
+            reserve=proof.get('repeated_view_evolution_reserve_m',.35)
+            native_required=(float(base)+float(reserve)
+                if all(isinstance(value,(int,float,np.integer,np.floating))
+                    and not isinstance(value,(bool,np.bool_)) and
+                    math.isfinite(float(value)) for value in (base,reserve))
+                else math.inf)
+            ready=(isinstance(gap,(int,float,np.integer,np.floating)) and
+                not isinstance(gap,(bool,np.bool_)) and
+                math.isfinite(float(gap)) and float(gap)>=native_required)
+            proof['phase_f_native_candidate_selection_required_gap_m']=\
+                native_required
         proof.update(
             phase_f_minimum_parallel_offset_m=
                 PHASE_F_MINIMUM_PARALLEL_OFFSET_M,
@@ -2105,6 +2821,27 @@ class DynamicPlanner(Static20Planner):
         if evidence.get('auxiliary_ready') is False:return dict(proven=False,reason='D_AUXILIARY_REAR_SENSOR_UNPROVEN')
         sensors=[r for r in sensors if r.get('ray') is not None and r.get('ego_source_pose') is not None and abs(r['ray'].source_ns-stamp)<=200_000_000 and -.05<=(now-r['ray'].source_ns)/1e9<=.6]
         if not sensors:return dict(proven=False,reason='D_RAW_REAR_PAIR_UNAVAILABLE')
+        # One owner transaction can ask the same immutable ray/pose geometry
+        # for actual-speed, recovery and final-commit decisions.  The old path
+        # rebuilt every target and repeated every ray query, consuming the
+        # source lifetime it was about to validate.  Reuse only an exact-key
+        # successful physical certificate inside this transaction.  A newer
+        # rear epoch, tracking source, pose, pair or distance is a cache miss;
+        # freshness is rechecked above and the exact 0.4 s commit gate remains
+        # authoritative after this function.
+        sources=tuple(sorted((str(r['name']),int(r['ray'].source_ns))
+            for r in sensors))
+        cache=getattr(self,'_rear_proof_cache',None)
+        cache_key=(id(pair),tuple(map(float,pose)),stamp,
+            None if minimum_ego_speed_kmh is None else
+                float(minimum_ego_speed_kmh),
+            None if remaining_entry_distance_m is None else
+                float(remaining_entry_distance_m),sources,
+            evidence.get('auxiliary_source_ns'),
+            evidence.get('evidence_published_ns'))
+        if isinstance(cache,dict) and cache_key in cache:
+            return dict(cache[cache_key],
+                transaction_rear_certificate_reused=True)
         station=pair.original_index.project(pose[:2]);p,tangent=sample(pair.original,station);adj=pair.adjacent_index.project(p[:2]);target=sample(pair.adjacent,adj)[0]
         # D/E retain the posted 30 km/h assumption. F explicitly selects the
         # 60 km/h mixed-traffic bound and must prove the longer raw rear area.
@@ -2141,9 +2878,10 @@ class DynamicPlanner(Static20Planner):
                 entry_distance_m=entry_distance,
                 rear_exposure_duration_s=duration,distance_basis=distance_basis,
                 maximum_rear_speed_kmh=maximum_rear_speed)
+        target_rows=[]
         for distance in np.arange(2.,rear+1.,2.):
             at=reference['station_m']-distance
-            rear_sample=sample(reference['points'],at)
+            rear_sample=sample(reference['points'],at,reference['lengths'])
             if rear_sample is None:
                 return dict(proven=False,
                     reason='D_REAR_DIRECTED_PREDECESSOR_UNPROVEN',
@@ -2158,13 +2896,37 @@ class DynamicPlanner(Static20Planner):
                     available_rear_m=reference['station_m'],
                     extension_link_ids=reference['extension_link_ids'])
             for offset in (-self.body.width_m/2,0.,self.body.width_m/2):
-                xy=center+offset*np.array((-rear_tangent[1],rear_tangent[0]));proof=[]
+                xy=center+offset*np.array((-rear_tangent[1],rear_tangent[0]))
+                sensor_targets=[]
                 for row in sensors:
                     epoch=row['ego_source_pose'];c=math.cos(epoch[2]);s=math.sin(epoch[2]);delta=xy-np.asarray(epoch[:2])
                     sensor=(delta[0]*c+delta[1]*s-row['offset_x_m'],-delta[0]*s+delta[1]*c-row['offset_y_m'])
-                    hit=row['ray'].support(sensor,now_ns=now,minimum_belt_z=row['minimum_belt_z'],maximum_belt_z=row['maximum_belt_z']);hit['sensor']=row['name'];proof.append(hit)
-                rows.append(dict(distance_m=float(distance),offset_m=float(offset),
-                    proven=any(x['proven'] for x in proof),sensors=proof))
+                    sensor_targets.append(sensor)
+                target_rows.append(dict(distance_m=float(distance),
+                    offset_m=float(offset),sensor_targets=sensor_targets))
+        sensor_proofs=[]
+        for sensor_index,row in enumerate(sensors):
+            targets=[target['sensor_targets'][sensor_index]
+                     for target in target_rows]
+            batched=getattr(row['ray'],'support_many',None)
+            if callable(batched):
+                proofs=batched(targets,now_ns=now,
+                    minimum_belt_z=row['minimum_belt_z'],
+                    maximum_belt_z=row['maximum_belt_z'])
+            else:
+                proofs=[row['ray'].support(target,now_ns=now,
+                    minimum_belt_z=row['minimum_belt_z'],
+                    maximum_belt_z=row['maximum_belt_z'])
+                    for target in targets]
+            if len(proofs)!=len(target_rows):
+                raise ValueError('D_REAR_BATCH_RESULT_SIZE_MISMATCH')
+            sensor_proofs.append([
+                dict(proof,sensor=row['name']) for proof in proofs])
+        for index,target in enumerate(target_rows):
+            proof=[values[index] for values in sensor_proofs]
+            rows.append(dict(distance_m=target['distance_m'],
+                offset_m=target['offset_m'],
+                proven=any(x['proven'] for x in proof),sensors=proof))
         first_unproven_distance=None;first_unproven_offsets=[]
         continuous_supported_through=0.
         for distance in sorted({row['distance_m'] for row in rows}):
@@ -2176,7 +2938,25 @@ class DynamicPlanner(Static20Planner):
                 first_unproven_distance=distance
                 first_unproven_offsets=[row['offset_m'] for row in at_distance
                     if not row['proven']]
-        return dict(proven=bool(rows) and all(x['proven'] for x in rows),rear_distance_m=rear,entry_distance_m=entry_distance,rear_exposure_duration_s=duration,distance_basis=distance_basis,targets=len(rows),supported=sum(x['proven'] for x in rows),unproven=sum(not x['proven'] for x in rows),continuous_supported_through_m=continuous_supported_through,first_unproven_distance_m=first_unproven_distance,first_unproven_offsets_m=first_unproven_offsets,sensor_names=[r['name'] for r in sensors],maximum_rear_speed_kmh=maximum_rear_speed,assumption=('D_POSTED_SPEED_LANE_KEEPING_TRAFFIC' if maximum_rear_speed==30. else 'F_CONFIGURED_MIXED_TRAFFIC_REAR_SPEED_BOUND'),rear_reference_basis=reference['basis'],rear_extension_link_ids=reference['extension_link_ids'],available_rear_m=reference['available_rear_m'])
+        result=dict(proven=bool(rows) and all(x['proven'] for x in rows),rear_distance_m=rear,entry_distance_m=entry_distance,rear_exposure_duration_s=duration,distance_basis=distance_basis,targets=len(rows),supported=sum(x['proven'] for x in rows),unproven=sum(not x['proven'] for x in rows),continuous_supported_through_m=continuous_supported_through,first_unproven_distance_m=first_unproven_distance,first_unproven_offsets_m=first_unproven_offsets,sensor_names=[r['name'] for r in sensors],rear_evidence_sources=sorted((str(r['name']),int(r['ray'].source_ns)) for r in evidence.get('rear_sensors',sensors)),auxiliary_source_ns=evidence.get('auxiliary_source_ns'),evidence_published_ns=evidence.get('evidence_published_ns'),maximum_rear_speed_kmh=maximum_rear_speed,assumption=('D_POSTED_SPEED_LANE_KEEPING_TRAFFIC' if maximum_rear_speed==30. else 'F_CONFIGURED_MIXED_TRAFFIC_REAR_SPEED_BOUND'),rear_reference_basis=reference['basis'],rear_extension_link_ids=reference['extension_link_ids'],available_rear_m=reference['available_rear_m'])
+        if isinstance(cache,dict) and result['proven']:
+            cache[cache_key]=result
+        return result
+    def _observed_rear_proof(self,*args,**kwargs):
+        """Measure successful physical sweeps for the final-source scheduler.
+
+        Cached certificates do not represent the work that a fresh final rear
+        epoch must still complete, and failed/partial sweeps must not train a
+        smaller positive-proof budget.
+        """
+        started=time.perf_counter()
+        result=self._rear_proof(*args,**kwargs)
+        elapsed=time.perf_counter()-started
+        if (result.get('proven') and
+                not result.get('transaction_rear_certificate_reused')):
+            observer=getattr(self,'rear_evidence_cost_observer',None)
+            if observer is not None:observer(elapsed)
+        return result
     def _native_entry_section(self,pair):
         from .native_section import (first_native_section,
             with_paired_native_handoff)
@@ -2288,7 +3068,8 @@ class DynamicPlanner(Static20Planner):
                 if not parallel['proven']:check['rejected']='D_PARALLEL_CLEARANCE_RESERVATION_UNPROVEN';continue
                 if not self._parallel_selection_ready(parallel):check['rejected']='D_PARALLEL_SELECTION_RESERVE_UNPROVEN';continue
             if not geometry_only:
-                rear=self._rear_proof(pair,pose,value,kwargs['speed_kmh']);check['rear']=rear
+                rear=self._observed_rear_proof(
+                    pair,pose,value,kwargs['speed_kmh']);check['rear']=rear
                 if not rear['proven']:check['rejected']='D_REAR_UNPROVEN';continue
             else:check['rear_permission_not_evaluated']=True
             measured_speed=min(kwargs['speed_kmh'],self._dynamic_speed())
@@ -2391,7 +3172,7 @@ class DynamicPlanner(Static20Planner):
                     all_original_gates_retained=True,no_current_motion_permission=True)
             if reason:check['rejected']=reason;self.selected=None;self.pair=None;self._road_area=None;self._d_path_corridor=None;continue
             if not geometry_only:
-                risk=assess(m['points'],pose,max(kwargs['speed_kmh'],self._dynamic_speed()),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=measured_speed,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)
+                risk=assess(m['points'],pose,max(kwargs['speed_kmh'],self._dynamic_speed()),[t for t in value['tracks'] if t.get('lane') is not None and t.get('heading_rad') is not None],self.body,now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=measured_speed,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None))
                 check['timed_prediction']=risk
                 if not risk['ready']:check['rejected']=risk['reason'];self.selected=None;self.pair=None;self._road_area=None;self._d_path_corridor=None;continue
             else:check['timed_permission_not_evaluated']=True
@@ -2410,11 +3191,310 @@ class DynamicPlanner(Static20Planner):
         if (time.time_ns()-value['source_stamp_ns'])/1e9+reserve_s>.5:
             self._clear_proposed_selection()
             raise PlanningTransactionDeferred('D_OPTIONAL_NEXT_STAGE_SOURCE_BUDGET')
+    def _regenerate_phase_f_owner_plan(self,proposal,pose,lead,value,kwargs):
+        """Build the executable path from current state, never worker time.
+
+        The process worker selects and map-checks an immutable lane pair.  Its
+        pose-relative approach can be consumed before the serialized owner
+        receives the result.  Rebuilding only the inexpensive trajectory here
+        removes that stale-state coupling; caller-side map/body/primitive/PP,
+        timed-traffic, rear and freshness proofs still run before ENTRY.
+        """
+        pair=proposal.get('pair')
+        if pair is None:
+            self.dynamic_debug['proposal_rejected']=\
+                'D_PREPARED_PAIR_UNAVAILABLE'
+            return None
+        # The worker's 30 m horizon is preparation lifetime, not executable
+        # straight travel.  Reusing all 30 m here delayed the 24 m transition
+        # until after a safely detected lead and correctly failed the live
+        # BODY_COLLISION sweep.  Size the frozen owner approach from physical
+        # acceleration plus two unchanged 0.6 s source transactions: one at
+        # the measured speed and one at the ENTRY command.  The terminal 2.5 m
+        # reserve and the 30 m upper bound are unchanged.
+        measured=max(0.,float(kwargs['speed_kmh']))/3.6
+        entry=self._entry_command_speed()/3.6
+        acceleration=max(0.,getattr(
+            self,'speed_recovery_acceleration_mps2',0.))
+        acceleration_distance=(max(0.,entry*entry-measured*measured)/
+            (2.*acceleration) if acceleration>0. else 0.)
+        command_ready_compaction=(
+            proposal.get('command_ready_compaction') is True)
+        active_source_reserve=getattr(self,'active_source_reserve_s',.4)
+        if command_ready_compaction:
+            # The first owner path reserves acceleration and source retries
+            # while Ego is still below the 30 km/h ENTRY command. Once that
+            # command is measured, keeping the old long straight prefix only
+            # increases rear-lane exposure and can exceed real LiDAR range.
+            # The process starts from the scheduling pose, so reserve the
+            # complete unchanged 0.6 s source lifetime here.  Collection then
+            # proves that the configured active-source reserve still remains;
+            # this accounts for worker execution without weakening either
+            # freshness threshold. The owner-side recovery-distance gate
+            # remeasures any still-required acceleration after collection;
+            # embedding the scheduling-time acceleration here duplicated it
+            # even when Ego had already reached 30 km/h, lengthening rear
+            # exposure by two metres in r209. Every live collision, boundary,
+            # rear and freshness gate still reruns.
+            owner_required=entry*(.6+
+                PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S)+2.5
+            owner_approach=max(4.,math.ceil(owner_required*2.)/2.)
+        else:
+            prevalidation_reserve=(entry*
+                PHASE_F_COMMAND_PREVALIDATION_RESERVE_S
+                if acceleration_distance>0. else 0.)
+            owner_required=(acceleration_distance+measured*.6+
+                entry*.6+prevalidation_reserve+2.5)
+            owner_approach=min(PHASE_F_PREPARED_APPROACH_M,
+                max(PREPARED_APPROACH_M,owner_required))
+        try:
+            plan=maneuver(pair,pose,kwargs['actual_curvature'],
+                self._dynamic_speed(),lead['track'],self.body,
+                minimum_handoff_tail_m=
+                    self._rollout_distance(self._dynamic_speed())+3.,
+                initial_speed_kmh=kwargs['speed_kmh'],
+                entry_speed_kmh=self._entry_speed(),
+                approach_m=owner_approach,geometry_only=False,
+                maximum_prepared_approach_m=PHASE_F_PREPARED_APPROACH_M,
+                transition_reduction_m=PHASE_F_TRANSITION_REDUCTION_M,
+                owner_current_pose_rebuild=True)
+        except ValueError as error:
+            self.dynamic_debug['proposal_rejected']=str(error)
+            self.dynamic_debug['owner_regeneration_context']=getattr(
+                error,'context',{})
+            return None
+        ids=[first for first,_ in pair.ids]
+        crossed=[end for end in pair.section_ends[:-1]
+            if plan['entry_end_s']<end<plan['return_end_s']]
+        paired=getattr(pair,'native_paired_handoff_evidence',None)
+        allowed=(isinstance(paired,dict) and
+            paired.get('basis')==
+                'EXACT_RECIPROCAL_ORDINARY_PAIRED_SUCCESSOR_PREFIX' and
+            len(crossed)==1 and math.isclose(crossed[0],
+                paired.get('first_section_end_s',math.nan),
+                rel_tol=0.,abs_tol=1e-7))
+        if crossed and not allowed:
+            self.dynamic_debug['proposal_rejected']=\
+                'D_INTERMEDIATE_MISSION_NODE'
+            return None
+        selected=LatticeCandidate(pair.side,plan['points'],
+            plan['entry_end_s'],plan['return_start_s'],
+            plan['return_end_s'],plan['transition_m'],0.,{},
+            entry_path=plan['entry'],return_path=plan['back'],
+            kinematic_points=plan['points'],complete_return=True)
+        dynamic=dict(plan,lead_id=lead['track']['id'],
+            tracker_session=value['tracker_session_id'],original_ids=ids,
+            command_ready_owner_path=command_ready_compaction)
+        self.dynamic_debug['owner_regenerated_geometry']=dict(
+            approach_m=plan['approach_m'],
+            prepared_horizon_m=PHASE_F_PREPARED_APPROACH_M,
+            measured_source_travel_reserve_m=measured*.6,
+            entry_source_travel_reserve_m=entry*.6,
+            acceleration_distance_m=acceleration_distance,
+            prevalidation_travel_reserve_m=(entry*
+                PHASE_F_COMMAND_PREVALIDATION_RESERVE_S
+                if not command_ready_compaction and
+                acceleration_distance>0. else 0.),
+            terminal_reserve_m=2.5,
+            active_source_reserve_s=active_source_reserve,
+            command_source_retry_reserve_s=(
+                PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S
+                if command_ready_compaction else 0.),
+            command_ready_compaction=command_ready_compaction,
+            prepared_source_ns=proposal.get('prepared_source_ns'),
+            current_source_ns=value.get('source_stamp_ns'),
+            worker_path_grants_no_permission=True,
+            all_owner_safety_proofs_pending=True)
+        return dynamic,selected
+    def _schedule_phase_f_owner_plan(self,proposal,pose,lead,value,kwargs):
+        """Warm one non-executable current-pose path on the maneuver worker."""
+        executor=getattr(self,'_geometry_executor',None)
+        if executor is None:return None
+        pair=proposal.get('pair')
+        context=(proposal.get('generation'),proposal.get('prepared_source_ns'),
+            value.get('tracker_session_id'),lead['track'].get('id'),
+            tuple(getattr(pair,'ids',())),
+            proposal.get('command_ready_compaction') is True)
+        future=getattr(self,'_owner_regeneration_future',None)
+        if (future is not None and
+                getattr(self,'_owner_regeneration_context',None)!=context):
+            future.cancel();future=None
+            self._owner_regeneration_future=None
+            self._owner_regeneration_context=None
+        if future is None:
+            future=executor.submit(regenerate_phase_f_current,pair,
+                proposal.get('prepared_source_ns'),pose,lead['track'],
+                value.get('tracker_session_id'),value.get('source_stamp_ns'),
+                kwargs['actual_curvature'],kwargs['speed_kmh'],
+                proposal.get('command_ready_compaction') is True)
+            self._owner_regeneration_future=future
+            self._owner_regeneration_context=context
+        return future
+    def _phase_f_owner_plan(self,proposal,pose,lead,value,kwargs):
+        """Collect or schedule one current-pose path without blocking ROS."""
+        executor=getattr(self,'_geometry_executor',None)
+        if executor is None:
+            return self._regenerate_phase_f_owner_plan(
+                proposal,pose,lead,value,kwargs)
+        future=self._schedule_phase_f_owner_plan(
+            proposal,pose,lead,value,kwargs)
+        if not future.done():
+            self.dynamic_debug['owner_regeneration_pending']=dict(
+                worker_queue='MANEUVER_ISOLATED_PROCESS',
+                current_source_ns=value.get('source_stamp_ns'),
+                current_pose=tuple(float(v) for v in pose),
+                normal_follow_remains_live=True,
+                lateral_permission=False,entry_permission=False)
+            self.dynamic_debug['proposal_rejected']=\
+                'D_OWNER_REGENERATION_PENDING'
+            return None
+        self._owner_regeneration_future=None
+        self._owner_regeneration_context=None
+        try:current,worker_debug=future.result()
+        except Exception as error:
+            self.dynamic_debug['owner_regeneration_error']=repr(error)
+            self.dynamic_debug['proposal_rejected']=\
+                'D_OWNER_REGENERATION_FAILED'
+            return None
+        if isinstance(worker_debug,dict):
+            self.dynamic_debug.update(worker_debug)
+        if current is None:
+            self.dynamic_debug.setdefault('proposal_rejected',
+                'D_OWNER_REGENERATION_UNAVAILABLE')
+            return None
+        self.dynamic_debug['owner_regeneration_collected']=dict(
+            source_independent_geometry=True,
+            every_live_owner_gate_pending=True,
+            source_clocks_renewed=False,motion_permission=False)
+        return current
+    def _schedule_phase_f_speed_recovery_validation(self,proposal,d,pair,
+            pose,groups,value,kwargs,owner_regenerated):
+        """Warm immutable path proofs while longitudinal recovery runs.
+
+        This worker result never grants motion.  It only prepares the path
+        corridor and conservative obstacle certificate which the later exact
+        current-source admission revalidates.  Starting it before Ego reaches
+        the entry command prevents serialized validation from consuming the
+        short fixed approach after acceleration is complete.
+        """
+        executor=getattr(self,'_live_validation_executor',None)
+        if executor is None or not owner_regenerated:return False
+        path_key=tuple(tuple(float(item) for item in point)
+            for point in d['points'])
+        pending=proposal.get('_live_validation_pending')
+        if isinstance(pending,dict):
+            future=pending.get('future')
+            if pending.get('path_key')==path_key and future is not None:
+                self.dynamic_debug['speed_recovery_live_validation']=dict(
+                    pending=not future.done(),completed=future.done(),
+                    source_clocks_renewed=False,motion_permission=False,
+                    current_source_revalidation_required=True)
+                return True
+            if future is not None:future.cancel()
+            proposal.pop('_live_validation_pending',None)
+        observed=obstacle_polygons(groups)
+        raw=tuple(self._inflate(p,self.config.observation_padding_m)
+            for p in future_fixed_pieces(observed,value,
+                now_ns=time.time_ns()))
+        static=tuple(tuple(part.exterior.coords)[:-1]
+            for record in self.normal_guard.occupancy.static.tracks
+            for part in collision_parts(record['shape'])
+            if part.geom_type=='Polygon')
+        owner_certificate_matches=(proposal.get('owner_live_path_key')==
+            path_key)
+        corridor=(proposal.get('owner_path_corridor_wkb')
+            if owner_certificate_matches else None)
+        certificate=(proposal.get('owner_path_obstacle_certificate_wkb')
+            if owner_certificate_matches else None)
+        handoff=None
+        if hasattr(pair,'native_handoff_reference'):
+            from edgenode_planning.lane_geometry import curvature_at
+            point,tangent=sample(pair.original,d['return_end_s'])
+            handoff_pose=(*point[:2],math.atan2(tangent[1],tangent[0]))
+            handoff=(handoff_pose,
+                curvature_at(pair.original,d['return_end_s']))
+        speed=max(kwargs['speed_kmh'],self._dynamic_speed())
+        future=executor.submit(validate_live_current,d['points'],
+            {name:d[name] for name in ('approach','entry','back')},pose,
+            raw+static,raw,speed,kwargs['actual_curvature'],
+            control_horizon_m=self._control_horizon_m,
+            owner_regenerated=True,handoff=handoff,
+            path_corridor_wkb=corridor,
+            path_obstacle_certificate_wkb=certificate)
+        proposal['_live_validation_pending']=dict(
+            future=future,path_key=path_key)
+        self.dynamic_debug['speed_recovery_live_validation']=dict(
+            pending=True,completed=False,source_clocks_renewed=False,
+            motion_permission=False,current_source_revalidation_required=True)
+        return True
+    def _retain_command_ready_owner_continuation(self,proposal,d,
+            remaining_approach_m,current_speed_kmh,command_speed_kmh):
+        """Keep an already regenerated path when its live onset is usable.
+
+        The original owner path was built with the full 0.6 s source-life
+        reserve.  Once its physically remaining prefix also covers the
+        unchanged active-cycle reserve plus any acceleration still required,
+        replacing it with an almost identical compact path only invalidates
+        the path-specific live certificate.  This marker grants no motion;
+        all exact-current path, traffic, rear and source gates still follow.
+        """
+        acceleration=getattr(self,'speed_recovery_acceleration_mps2',0.)
+        reserve=getattr(self,'active_source_reserve_s',.4)
+        if (acceleration<=0. or reserve<=0. or
+                not all(math.isfinite(float(value)) for value in (
+                    remaining_approach_m,current_speed_kmh,
+                    command_speed_kmh))):return False
+        current=max(0.,float(current_speed_kmh)/3.6)
+        command=max(0.,float(command_speed_kmh)/3.6)
+        acceleration_distance=max(0.,
+            (command*command-current*current)/(2.*acceleration))
+        # Retaining an old path must cover the same complete first source
+        # lifetime and one traffic-source retry as a compact latest-pose path.
+        # The 0.4 s active reserve remains the final admission contract; this
+        # larger value is only physical straight-prefix lifetime.
+        source_lifetime=.6
+        required=(acceleration_distance+current*(source_lifetime+
+            PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S)+2.5)
+        maximum_slack=6.+(command*
+            PHASE_F_COMMAND_PREVALIDATION_RESERVE_S
+            if acceleration_distance>0. else 0.)
+        slack=float(remaining_approach_m)-required
+        if slack<0. or slack>maximum_slack:return False
+        proposal['command_ready_owner_path']=True
+        d['command_ready_owner_path']=True
+        self.dynamic_debug['command_ready_owner_continuation']=dict(
+            remaining_approach_m=float(remaining_approach_m),
+            required_approach_m=required,
+            acceleration_distance_m=acceleration_distance,
+            active_source_travel_reserve_m=current*reserve,
+            active_source_reserve_s=reserve,terminal_reserve_m=2.5,
+            command_source_lifetime_travel_reserve_m=current*source_lifetime,
+            command_source_retry_travel_reserve_m=(current*
+                PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S),
+            command_source_retry_reserve_s=
+                PHASE_F_COMMAND_SOURCE_RETRY_RESERVE_S,
+            maximum_extra_slack_m=maximum_slack,motion_permission=False,
+            entry_permission=False,current_source_revalidation_required=True)
+        return True
     def _admit_proposal(self,proposal,reference,groups,pose,lead,value,kwargs):
         if proposal['generation']!=self._proposal_generation:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_GENERATION_CHANGED';return False
-        if proposal['current_link']!=kwargs.get('current_link_id'):
-            self.dynamic_debug['proposal_rejected']='D_PREPARED_CURRENT_LINK_CHANGED';return False
+        pair=proposal.get('pair');current_link=kwargs.get('current_link_id')
+        if proposal['current_link']!=current_link:
+            continued=phase_f_prepared_link_continuation(pair,
+                proposal['current_link'],current_link,getattr(
+                    self,'mixed_traffic_normal_enabled',False))
+            if not continued:
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_PREPARED_CURRENT_LINK_CHANGED';return False
+            self.dynamic_debug['prepared_link_forward_continuation']=dict(
+                prepared_link=proposal['current_link'],
+                current_link=current_link,
+                paired_original_ids=[first for first,_ in pair.ids],
+                current_pose_regeneration_required=True,
+                worker_path_grants_no_permission=True)
+            if proposal.get('owner_regenerated_path') is not True:
+                proposal['regenerate_from_current_owner']=True
         if proposal['tracker_session']!=value['tracker_session_id']:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_TRACKER_SESSION_CHANGED';return False
         if proposal['lead_id']!=lead['track']['id']:
@@ -2422,126 +3502,335 @@ class DynamicPlanner(Static20Planner):
         d=proposal['dynamic']
         if not proposal['accepted_geometry'] or d is None:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_GEOMETRY_UNAVAILABLE';return False
-        index=PolylineIndex(d['points']);station=index.project(pose[:2]);nearest=sample(d['points'],max(0.,min(index.lengths[-1],station)),index.lengths)
-        native_station=proposal['pair'].original_index.project(pose[:2])
-        if d['approach_end_s']-native_station<2.5:
-            self.dynamic_debug['proposal_rejected']='D_PREPARED_APPROACH_CONSUMED';return False
+        selected=proposal.get('selected')
+        # Parallel selection uses only the current track and immutable lane
+        # pair.  Prove it before freezing a current-pose executable path;
+        # rebuilding while this gate was still pending consumed the approach
+        # and placed the 30 m preparation horizon through the lead vehicle.
         if proposal.get('parallel_clearance_deferred_to_owner',False):
             source_stamp=value.get('source_stamp_ns')
             measured_age=((time.time_ns()-source_stamp)/1e9
-                if isinstance(source_stamp,int) and not isinstance(source_stamp,bool)
-                else .6)
+                if isinstance(source_stamp,int) and
+                not isinstance(source_stamp,bool) else .6)
             if not -.05<=measured_age<=.6:
-                self.dynamic_debug['proposal_rejected']='D_TRAFFIC_SOURCE_STALE';return False
-            parallel=parallel_clearance(proposal['pair'],lead['track'],self.body,
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_TRAFFIC_SOURCE_STALE'
+                return False
+            parallel=parallel_clearance(pair,lead['track'],self.body,
                 max(0.,measured_age))
             self.dynamic_debug['current_parallel_reservation']=parallel
             if not parallel['proven']:
-                self.dynamic_debug['proposal_rejected']='D_CURRENT_PARALLEL_CLEARANCE_UNPROVEN';return False
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_CURRENT_PARALLEL_CLEARANCE_UNPROVEN'
+                return False
             if not self._parallel_selection_ready(parallel):
-                self.dynamic_debug['proposal_rejected']='D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN';return False
+                if proposal.get('regenerate_from_current_owner') is True:
+                    future=self._schedule_phase_f_owner_plan(
+                        proposal,pose,lead,value,kwargs)
+                    if future is not None:
+                        self.dynamic_debug[
+                            'owner_regeneration_warmed_during_parallel_reserve']=dict(
+                                pending=not future.done(),
+                                motion_permission=False,
+                                entry_permission=False,
+                                current_parallel_proof_required_again=True)
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN'
+                return False
+        # Once rebuilt from the serialized owner's current pose, freeze that
+        # trajectory for source-only retries.  Rebuilding it on every rear
+        # wakeup consumes the new epoch before the final proof and keeps
+        # shifting the finite HOLD/RETURN window.  The marker still forces all
+        # owner-only map/body/primitive/controller checks on every retry.
+        owner_regenerated=proposal.get('owner_regenerated_path') is True
+        if proposal.get('regenerate_from_current_owner') is True:
+            current=self._phase_f_owner_plan(
+                proposal,pose,lead,value,kwargs)
+            if current is None:return False
+            d,selected=current
+            proposal['dynamic']=d;proposal['selected']=selected
+            proposal['regenerate_from_current_owner']=False
+            proposal['owner_regenerated_path']=True
+            proposal['command_ready_owner_path']=bool(
+                d.get('command_ready_owner_path'))
+            owner_regenerated=True
+        mixed_traffic_owner=getattr(
+            self,'mixed_traffic_normal_enabled',False)
+        command_speed=(self._proposal_entry_command_speed(proposal)
+            if mixed_traffic_owner else None)
+        command_ready_speed=(None if command_speed is None else max(
+            0.,command_speed-PHASE_F_REAR_PROOF_SPEED_BAND_KMH))
+        native_station=pair.original_index.project(pose[:2])
+        remaining_approach=d['approach_end_s']-native_station
+        if (owner_regenerated and mixed_traffic_owner and
+                proposal.get('command_ready_owner_path') is not True):
+            self._retain_command_ready_owner_continuation(
+                proposal,d,remaining_approach,kwargs['speed_kmh'],
+                command_speed)
+        if (owner_regenerated and mixed_traffic_owner and
+                proposal.get('command_ready_owner_path') is not True and
+                command_ready_speed<=kwargs['speed_kmh']<=command_speed+3.):
+            # Compact the already-safe native prefix once inside the same
+            # measured command band used by the existing rear-proof gate.
+            # The process result is non-executable and all
+            # exact-current owner proofs still follow before ENTRY.
+            proposal['command_ready_compaction']=True
+            proposal['regenerate_from_current_owner']=True
+            current=self._phase_f_owner_plan(
+                proposal,pose,lead,value,kwargs)
+            if current is None:return False
+            d,selected=current
+            proposal['dynamic']=d;proposal['selected']=selected
+            proposal['regenerate_from_current_owner']=False
+            proposal['owner_regenerated_path']=True
+            proposal['command_ready_owner_path']=True
+            owner_regenerated=True
+        index=PolylineIndex(d['points']);station=index.project(pose[:2]);nearest=sample(d['points'],max(0.,min(index.lengths[-1],station)),index.lengths)
+        native_station=pair.original_index.project(pose[:2])
+        remaining_approach=d['approach_end_s']-native_station
+        if remaining_approach<2.5:
+            self.dynamic_debug['proposal_rejected']='D_PREPARED_APPROACH_CONSUMED';return False
+        recovery_accel=getattr(self,'speed_recovery_acceleration_mps2',0.)
+        command_speed=None;physical_recovery_ready=False
+        recovery_context=(getattr(self,'independent_warmup_geometry',False)
+            and getattr(self,'mixed_traffic_normal_enabled',False))
+        if recovery_context:
+            command_speed=self._entry_command_speed()
+            physical_recovery_ready=kwargs['speed_kmh']>=command_speed
+        if (recovery_context and recovery_accel>0. and
+                kwargs['speed_kmh']<self._entry_speed()):
+            current=max(0.,kwargs['speed_kmh']/3.6)
+            recovery_speed=command_speed
+            entry=recovery_speed/3.6
+            acceleration_distance=max(0.,
+                (entry*entry-current*current)/(2.*recovery_accel))
+            # Admission can consume one complete unchanged 0.6 s source
+            # lifetime before a newer owner result is usable. Reserve the
+            # distance Ego travels during that existing safety window, so a
+            # proposal is rebuilt before (not after) its fixed onset expires.
+            command_ready_band=(
+                proposal.get('command_ready_owner_path') is True and
+                kwargs['speed_kmh']>=max(0.,command_speed-
+                    PHASE_F_REAR_PROOF_SPEED_BAND_KMH))
+            validation_window=(getattr(
+                self,'active_source_reserve_s',.4)
+                if command_ready_band else .6)
+            validation_travel=current*validation_window
+            required=acceleration_distance+validation_travel+2.5
+            self.dynamic_debug['prepared_approach_recovery_distance']=dict(
+                remaining_m=remaining_approach,required_m=required,
+                acceleration_distance_m=acceleration_distance,
+                validation_travel_reserve_m=validation_travel,
+                validation_window_s=validation_window,
+                command_ready_active_reserve=command_ready_band,
+                terminal_reserve_m=2.5,current_speed_kmh=kwargs['speed_kmh'],
+                entry_speed_kmh=self._entry_speed(),
+                recovery_command_speed_kmh=recovery_speed,
+                speed_recovery_acceleration_mps2=recovery_accel,
+                lateral_permission=False,entry_permission=False)
+            if remaining_approach<required:
+                # Keep native-lane FOLLOW at its conservative preparation
+                # speed while a new immutable proposal is built.  Reusing a
+                # path which cannot reach its command speed before
+                # the fixed onset caused the only viable F window to expire.
+                # This grants no lateral permission and changes no rear/map/
+                # collision/source threshold.
+                retained=getattr(self,'_phase_f_longitudinal_recovery',None)
+                same_native_recovery=(isinstance(retained,dict) and
+                    retained.get('ready') is True and
+                    retained.get('lead_id')==lead['track']['id'] and
+                    retained.get('tracker_session')==value['tracker_session_id'] and
+                    retained.get('lateral_permission') is False and
+                    retained.get('entry_permission') is False)
+                if not same_native_recovery:
+                    self._phase_f_longitudinal_recovery=None
+                else:
+                    self.dynamic_debug[
+                        'native_recovery_retained_while_geometry_refreshes']=True
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_PREPARED_APPROACH_RECOVERY_DISTANCE_UNPROVEN'
+                return False
+            physical_recovery_ready=True
         if getattr(self,'independent_warmup_geometry',False):
             from .completion_space import current_completion_space
-            feasibility=current_completion_space(d,proposal['pair'],pose,lead['track'],self.body,
-                kwargs['speed_kmh'],self._dynamic_speed(),self._entry_speed())
+            if command_speed is None:
+                command_speed=self._entry_command_speed()
+            feasibility=current_completion_space(d,pair,pose,lead['track'],self.body,
+                kwargs['speed_kmh'],self._dynamic_speed(),command_speed)
             self.dynamic_debug['current_completion_space']=feasibility
             if not feasibility['proven']:
+                recovery=None
                 if (getattr(self,'mixed_traffic_normal_enabled',False) and
                         feasibility.get('reason')==
                         'D_FRESH_PASSING_SPACE_UNPROVEN' and
-                        kwargs['speed_kmh']<self._entry_speed()):
-                    recovery=current_completion_space(d,proposal['pair'],pose,
-                        lead['track'],self.body,self._entry_speed(),
-                        self._dynamic_speed(),self._entry_speed())
+                        kwargs['speed_kmh']<command_speed):
+                    recovery=current_completion_space(d,pair,pose,
+                        lead['track'],self.body,command_speed,
+                        self._dynamic_speed(),command_speed)
                     self.dynamic_debug[
-                        'entry_speed_completion_space']=recovery
-                    if recovery['proven']:
-                        # This is longitudinal speed permission only.  The
-                        # same fixed geometry has already passed the current
-                        # repeated-view parallel reservation above, but every
-                        # rear, raw-body, map, controller and timed-traffic
-                        # gate remains pending and is repeated before ENTRY.
-                        self.dynamic_debug['proposal_kinematic_recovery']=dict(
-                            ready=True,speed_cap_kmh=self._entry_speed(),
-                            basis='CURRENT_OWNER_ENTRY_SPEED_COMPLETION_SPACE',
-                            fixed_geometry_reused=True,
-                            lateral_permission=False,entry_permission=False,
-                            normal_guard_unchanged=True)
-                        self._phase_f_longitudinal_recovery=dict(
-                            self.dynamic_debug['proposal_kinematic_recovery'],
-                            lead_id=lead['track']['id'],
-                            tracker_session=value['tracker_session_id'])
+                        'command_speed_completion_space']=recovery
+                    staging=(self._phase_f_staging_proof(lead,value,
+                        kwargs['speed_kmh'],command_speed,
+                        remaining_approach) if recovery['proven'] and
+                        physical_recovery_ready else None)
+                    rear_window=(self._phase_f_recovery_rear_window(
+                        pair,pose,value,command_speed,
+                        d['entry_end_s']-native_station,staging) if
+                        staging is not None and staging['proven'] else None)
+                    if (recovery['proven'] and physical_recovery_ready and
+                            staging['proven'] and rear_window['proven']):
+                        # This is native-lane longitudinal preparation only.
+                        # The unchanged NORMAL raw collision/visibility guard
+                        # still owns its speed.  The early rear view only
+                        # decides whether consuming the reserved lead gap is
+                        # useful; ENTRY repeats the fresh physical proof and
+                        # remains the sole lateral-permission boundary.
+                        self._set_phase_f_longitudinal_recovery(
+                            lead,value,command_speed,
+                            'PHYSICAL_APPROACH_PLUS_COMMAND_COMPLETION_NATIVE_ONLY',
+                            measured_speed_completion_proven=False,
+                            command_speed_completion_proven=True,
+                            physical_acceleration_distance_proven=True,
+                            rear_permission_deferred_to_entry=True)
+                    elif (recovery is not None and recovery['proven'] and
+                            physical_recovery_ready and staging is not None and
+                            not staging['proven']):
+                        self.dynamic_debug['proposal_rejected']=\
+                            'D_LONGITUDINAL_STAGING_GAP_UNPROVEN'
+                        return False
+                    elif (recovery is not None and recovery['proven'] and
+                            physical_recovery_ready and rear_window is not None
+                            and not rear_window['proven']):
+                        self.dynamic_debug['proposal_rejected']=\
+                            'D_RECOVERY_REAR_WINDOW_UNPROVEN'
+                        return False
+                    elif recovery is not None and recovery['proven']:
+                        self.dynamic_debug[
+                            'command_speed_completion_grants_no_recovery']=True
+                if 'proposal_kinematic_recovery' not in self.dynamic_debug:
+                    self._phase_f_longitudinal_recovery=None
                 self.dynamic_debug['proposal_rejected']=feasibility['reason'];return False
+            if recovery_context and physical_recovery_ready:
+                staging=self._phase_f_staging_proof(lead,value,
+                    kwargs['speed_kmh'],command_speed,remaining_approach)
+                if not staging['proven']:
+                    self.dynamic_debug['proposal_rejected']=\
+                        'D_LONGITUDINAL_STAGING_GAP_UNPROVEN'
+                    return False
+                rear_window=self._phase_f_recovery_rear_window(
+                    pair,pose,value,command_speed,
+                    d['entry_end_s']-native_station,staging)
+                if not rear_window['proven']:
+                    self.dynamic_debug['proposal_rejected']=\
+                        'D_RECOVERY_REAR_WINDOW_UNPROVEN'
+                    return False
+                self._set_phase_f_longitudinal_recovery(
+                    lead,value,command_speed,
+                    'CURRENT_COMPLETION_NATIVE_ONLY',
+                    measured_speed_completion_proven=True,
+                    command_speed_completion_proven=True,
+                    physical_acceleration_distance_proven=True,
+                    rear_permission_deferred_to_entry=True)
         if math.dist(pose[:2],nearest[0][:2])>self.config.tracking_limit_m:
             self.dynamic_debug['proposal_rejected']='D_PREPARED_GEOMETRY_TRACKING_UNPROVEN';return False
-        pair=proposal['pair']
-        if (getattr(self,'independent_warmup_geometry',False) and
-                getattr(self,'mixed_traffic_normal_enabled',False) and
-                kwargs['speed_kmh']<self._entry_speed()):
-            # This token authorizes only native-lane longitudinal recovery.
-            # The prepared path is aligned to the measured pose and the
-            # repeated-view parallel/completion gates above already passed,
-            # but rear coverage, current raw bodies, map adoption, PP rollout
-            # and timed traffic are still rechecked before any ENTRY.  Keeping
-            # rear-lane evidence out of current-lane acceleration prevents the
-            # fixed approach from expiring while retaining fail-closed lateral
-            # admission.
-            self.dynamic_debug['proposal_kinematic_recovery']=dict(
-                ready=True,speed_cap_kmh=self._entry_speed(),
-                basis='CURRENT_OWNER_ALIGNED_COMPLETION_SPACE',
-                fixed_geometry_reused=True,lateral_permission=False,
-                entry_permission=False,rear_permission_pending=True,
-                actual_speed_rear_recheck_required=True,
+        mixed_traffic=getattr(self,'mixed_traffic_normal_enabled',False)
+        if mixed_traffic and command_speed is None:
+            command_speed=self._entry_command_speed()
+        nominal_command=bool(mixed_traffic and
+            command_speed>=self._entry_speed()-1e-6)
+        useful_rear_proof_speed=(None if not mixed_traffic else
+            command_speed if not nominal_command else
+            max(0.,command_speed-PHASE_F_REAR_PROOF_SPEED_BAND_KMH))
+        if (mixed_traffic and kwargs['speed_kmh']<useful_rear_proof_speed):
+            # A final rear sweep at crawl speed can require hundreds of metres
+            # solely because the certified lane-change exposure becomes very
+            # long.  Repeating it while a staging reservation holds that crawl
+            # creates a stop/go deadlock.  Before releasing the reservation,
+            # prove both the nominal-speed completion space and the complete
+            # native-lane acceleration gap.  This token grants longitudinal
+            # recovery only; NORMAL raw collision/visibility/lead caps remain
+            # authoritative and every lateral/rear/source gate is repeated at
+            # the measured recovered speed.
+            if nominal_command and recovery_context:
+                command_completion=current_completion_space(
+                    d,pair,pose,lead['track'],self.body,command_speed,
+                    self._dynamic_speed(),command_speed)
+                self.dynamic_debug[
+                    'nominal_command_completion_space']=command_completion
+                if not command_completion['proven']:
+                    self._phase_f_longitudinal_recovery=None
+                    self.dynamic_debug['proposal_rejected']=\
+                        command_completion['reason']
+                    return False
+                staging=self._phase_f_staging_proof(
+                    lead,value,kwargs['speed_kmh'],command_speed,
+                    remaining_approach)
+                if not staging['proven']:
+                    self.dynamic_debug['proposal_rejected']=\
+                        'D_LONGITUDINAL_STAGING_GAP_UNPROVEN'
+                    return False
+                self._set_phase_f_longitudinal_recovery(
+                    lead,value,command_speed,
+                    'NOMINAL_COMMAND_COMPLETION_NATIVE_ONLY',
+                    measured_speed_completion_proven=True,
+                    command_speed_completion_proven=True,
+                    physical_acceleration_distance_proven=
+                        physical_recovery_ready,
+                    rear_permission_deferred_to_entry=True)
+            self.dynamic_debug['entry_command_speed_pending']=dict(
+                current_speed_kmh=kwargs['speed_kmh'],
+                required_speed_kmh=useful_rear_proof_speed,
+                nominal_command_speed_kmh=command_speed,
+                lateral_permission=False,entry_permission=False,
+                rear_permission_deferred_to_entry=True,
                 normal_guard_unchanged=True)
-            self._phase_f_longitudinal_recovery=dict(
-                self.dynamic_debug['proposal_kinematic_recovery'],
-                lead_id=lead['track']['id'],
-                tracker_session=value['tracker_session_id'])
-        started=time.perf_counter();timing={};mark=started
+            self._schedule_phase_f_speed_recovery_validation(
+                proposal,d,pair,pose,groups,value,kwargs,
+                owner_regenerated)
+            self.dynamic_debug['proposal_rejected']=\
+                'D_ENTRY_COMMAND_SPEED_PENDING'
+            return False
+        started=time.perf_counter();timing={}
         entry_end=d.get('entry_end_s')
-        if (isinstance(entry_end,(int,float,np.integer,np.floating)) and
+        # F has an explicit fresh-evidence transaction immediately before
+        # ENTRY.  Running the same physical rear sweep here on the older
+        # owner snapshot both duplicates the expensive work and can reject a
+        # usable freshly decoded rear epoch before the final refresher gets a
+        # chance to adopt it.  Mixed-traffic therefore performs exactly one
+        # permission-bearing sweep: after every forward/map/body gate and the
+        # bounded final refresh below.  No lateral motion is granted before
+        # that sweep and the unchanged exact-source commit check.
+        final_only_rear=getattr(self,'mixed_traffic_normal_enabled',False)
+        rear_started=time.perf_counter()
+        if final_only_rear:
+            self.dynamic_debug['initial_rear_proof_deferred_to_commit']=dict(
+                measured_speed_kmh=kwargs['speed_kmh'],
+                entry_speed_kmh=self._entry_speed(),
+                lateral_permission=False,entry_permission=False,
+                source_freshness_unchanged=True)
+            rear=None
+        elif (isinstance(entry_end,(int,float,np.integer,np.floating)) and
                 not isinstance(entry_end,bool) and math.isfinite(float(entry_end))):
-            rear=self._rear_proof(pair,pose,value,kwargs['speed_kmh'],
+            rear=self._observed_rear_proof(pair,pose,value,kwargs['speed_kmh'],
                 float(entry_end)-native_station)
         else:
-            # Preserve the original D caller contract for synthetic/legacy
-            # proposals that have no immutable prepared entry endpoint.
-            rear=self._rear_proof(pair,pose,value,kwargs['speed_kmh'])
-        self.dynamic_debug['latest_rear']=rear
-        timing['rear_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter();self.dynamic_debug['admission_timing_ms']=timing
-        if not rear['proven']:
-            if (getattr(self,'mixed_traffic_normal_enabled',False) and
-                    kwargs['speed_kmh']<self._entry_speed()):
-                if (isinstance(entry_end,(int,float,np.integer,np.floating)) and
-                        not isinstance(entry_end,bool) and
-                        math.isfinite(float(entry_end))):
-                    recovery_rear=self._rear_proof(pair,pose,value,
-                        self._entry_speed(),float(entry_end)-native_station)
-                else:
-                    recovery_rear=self._rear_proof(pair,pose,value,
-                        self._entry_speed())
-                self.dynamic_debug['entry_speed_rear_coverage']=recovery_rear
-                if recovery_rear['proven']:
-                    # Hypothetical entry-speed coverage grants only native
-                    # longitudinal acceleration.  ENTRY still requires the
-                    # original rear proof above to pass again using the
-                    # measured speed on a fresh source.
-                    self.dynamic_debug['proposal_kinematic_recovery']=dict(
-                        ready=True,speed_cap_kmh=self._entry_speed(),
-                        basis='CURRENT_OWNER_ENTRY_SPEED_REAR_COVERAGE',
-                        fixed_geometry_reused=True,
-                        lateral_permission=False,entry_permission=False,
-                        actual_speed_rear_recheck_required=True,
-                        maximum_rear_speed_kmh=getattr(
-                            self,'maximum_rear_traffic_speed_kmh',30.),
-                        normal_guard_unchanged=True)
-                    self._phase_f_longitudinal_recovery=dict(
-                        self.dynamic_debug['proposal_kinematic_recovery'],
-                        lead_id=lead['track']['id'],
-                        tracker_session=value['tracker_session_id'])
-            self.dynamic_debug['proposal_rejected']='D_CURRENT_REAR_COVERAGE_UNPROVEN'
+            rear=self._observed_rear_proof(
+                pair,pose,value,kwargs['speed_kmh'])
+        if rear is not None:
+            self.dynamic_debug['latest_rear']=rear
+            timing['rear_ms']=(time.perf_counter()-rear_started)*1000
+            self.dynamic_debug['admission_timing_ms']=timing
+        if rear is not None and not rear['proven']:
+            if 'proposal_kinematic_recovery' not in self.dynamic_debug:
+                self._phase_f_longitudinal_recovery=None
+            else:
+                self.dynamic_debug[
+                    'native_recovery_grants_no_rear_or_lateral_permission']=True
+            self.dynamic_debug['proposal_rejected']=\
+                'D_CURRENT_REAR_COVERAGE_UNPROVEN'
             return False
-        command_speed=self._entry_command_speed()
+        if command_speed is None:
+            command_speed=self._entry_command_speed()
         if command_speed<self._entry_speed():
             # The fixed geometry and timed traffic remain certified at the
             # nominal entry speed.  A lower command can only be issued after
@@ -2549,46 +3838,245 @@ class DynamicPlanner(Static20Planner):
             if (isinstance(entry_end,(int,float,np.integer,np.floating)) and
                     not isinstance(entry_end,bool) and
                     math.isfinite(float(entry_end))):
-                command_rear=self._rear_proof(pair,pose,value,command_speed,
+                command_rear=self._observed_rear_proof(
+                    pair,pose,value,command_speed,
                     float(entry_end)-native_station)
             else:
-                command_rear=self._rear_proof(pair,pose,value,command_speed)
+                command_rear=self._observed_rear_proof(
+                    pair,pose,value,command_speed)
             self.dynamic_debug['entry_command_rear_coverage']=command_rear
             if not command_rear['proven']:
                 self.dynamic_debug['proposal_rejected']=\
                     'D_ENTRY_COMMAND_REAR_COVERAGE_UNPROVEN'
                 return False
         self._optional_source_budget(value,.16)
-        self.selected=proposal['selected'];self.pair=pair;self._road_area=getattr(self.network,'road_corridor',None);self._boundary_check_mode='avoidance';self._observation_curvature_limit=None;self._min_clearance=math.inf
+        self.selected=selected;self.pair=pair;self._road_area=getattr(self.network,'road_corridor',None);self._boundary_check_mode='avoidance';self._observation_curvature_limit=None;self._min_clearance=math.inf
         if proposal['owner_map_context']!=self._map_identity() or proposal['config']!=self.config or proposal['body']!=self.body:
+            self.dynamic_debug['proposal_rejected']=\
+                'D_PREPARED_OWNER_MAP_CONTEXT_CHANGED'
             self._clear_proposed_selection();return False
+        mark=time.perf_counter()
         context=self._geometry_context()
-        self._map_sweep_cache.update(((context,first,second),result) for first,second,result in proposal['map_proofs'])
-        self._fixed_sweep_cache.update(proposal['fixed_sweeps'])
-        timing['map_proof_adoption_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
-        window=control_local_path(d['points'],pose,max(20.,kwargs['speed_kmh']/3.6*3.))
-        # Prepared GEOS/map objects remain in ONE owner thread. The separate
-        # geometry worker owns its process-local copies; no map is queried by
-        # the old NORMAL/PP ThreadPool concurrently after D62's native crash.
-        normal=self.normal_guard.plan(window,groups,pose,**kwargs)
-        timing['normal_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
-        if normal['blocked']:
-            self._clear_proposed_selection();self.stop('D_ADMISSION_'+normal['reason']);return False
-        self._optional_source_budget(value,.12)
-        all_raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in obstacle_polygons(groups))
+        if not owner_regenerated:
+            self._map_sweep_cache.update(((context,first,second),result) for first,second,result in proposal['map_proofs'])
+            self._fixed_sweep_cache.update(proposal['fixed_sweeps'])
+        timing['map_proof_adoption_ms']=(time.perf_counter()-mark)*1000
+        observed=obstacle_polygons(groups)
+        all_raw=tuple(self._inflate(p,self.config.observation_padding_m)
+            for p in observed)
         measured_reason=self._body_safety(pose,pose,all_raw)
         if measured_reason:
             self.dynamic_debug['proposal_rejected']='D_MEASURED_'+measured_reason;self._clear_proposed_selection();return False
-        raw=tuple(self._inflate(p,self.config.observation_padding_m) for p in future_fixed_pieces(obstacle_polygons(groups),value,now_ns=time.time_ns()))
+        raw=tuple(self._inflate(p,self.config.observation_padding_m)
+            for p in future_fixed_pieces(observed,value,
+                now_ns=time.time_ns()))
+        # Snapshot retained static solids before NORMAL updates SceneMemory.
+        # Current raw geometry is included independently above, so this is a
+        # conservative superset if NORMAL retires history and cannot omit a
+        # newly observed body from the current transaction.
         static=tuple(tuple(part.exterior.coords)[:-1] for record in self.normal_guard.occupancy.static.tracks for part in collision_parts(record['shape']) if part.geom_type=='Polygon')
         speed=max(kwargs['speed_kmh'],self._dynamic_speed())
-        reason=self._path_safety(d['points'],raw+static,speed,native_reference=True)
-        timing['path_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
+        path_key=tuple(tuple(float(value) for value in point)
+            for point in d['points'])
+        pending_live=proposal.get('_live_validation_pending')
+        if isinstance(pending_live,dict):
+            pending_future=pending_live.get('future')
+            if (pending_live.get('path_key')!=path_key or
+                    pending_future is None):
+                if pending_future is not None:pending_future.cancel()
+                proposal.pop('_live_validation_pending',None)
+            elif not pending_future.done():
+                self.dynamic_debug['live_validation_pending']=dict(
+                    worker_queue='MANEUVER_ISOLATED_PROCESS',
+                    owner_wait_blocked=False,
+                    stale_result_grants_no_permission=True)
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_LIVE_VALIDATION_PENDING'
+                self._clear_proposed_selection();return False
+            else:
+                proposal.pop('_live_validation_pending',None)
+                try:warm=pending_future.result()
+                except Exception as error:
+                    self.dynamic_debug['live_validation_worker_error']=\
+                        repr(error)
+                    warm=None
+                # This completed result belongs to an older raw source and
+                # grants no permission.  Only its immutable path corridor and
+                # conservative obstacle certificate may accelerate the new
+                # source's complete validation below.
+                corridor=(warm.get('path_corridor_wkb')
+                    if isinstance(warm,dict) and
+                    warm.get('path_proven') is True else None)
+                certificate=(warm.get('path_obstacle_certificate_wkb')
+                    if isinstance(warm,dict) else None)
+                if (type(corridor)is bytes and
+                        isinstance(certificate,(tuple,list)) and
+                        len(certificate)==2 and
+                        all(type(item)is bytes for item in certificate)):
+                    proposal['owner_path_corridor_wkb']=corridor
+                    proposal['owner_path_obstacle_certificate_wkb']=tuple(
+                        certificate)
+                    proposal['owner_live_path_key']=path_key
+                    self.dynamic_debug['live_validation_warm_certificate']=\
+                        dict(source_clocks_renewed=False,
+                            motion_permission=False,
+                            current_source_revalidation_required=True)
+        owner_certificate_matches=(proposal.get('owner_live_path_key')==
+            path_key)
+        prepared_corridor=(
+            proposal.get('owner_path_corridor_wkb')
+            if owner_regenerated and owner_certificate_matches else
+            (proposal.get('path_corridor_wkb')
+             if not owner_regenerated else None))
+        path_obstacle_certificate=(proposal.get(
+            'owner_path_obstacle_certificate_wkb')
+            if owner_regenerated and owner_certificate_matches else None)
+        handoff=None
+        if (owner_regenerated and
+                hasattr(pair,'native_handoff_reference')):
+            from edgenode_planning.lane_geometry import curvature_at
+            point,tangent=sample(pair.original,d['return_end_s'])
+            handoff_pose=(*point[:2],math.atan2(tangent[1],tangent[0]))
+            handoff=(handoff_pose,
+                curvature_at(pair.original,d['return_end_s']))
+        live_executor=getattr(self,'_live_validation_executor',None)
+        live_future=None
+        if live_executor is not None:
+            # Path/body/primitive/PP checks use the exact current source and
+            # immutable map copy in the proposal process while the owner runs
+            # the stateful NORMAL guard.  Neither branch can publish motion;
+            # the owner joins both before timed traffic and rear commit.
+            live_future=live_executor.submit(validate_live_current,
+                d['points'],{name:d[name] for name in
+                    ('approach','entry','back')},pose,raw+static,raw,speed,
+                kwargs['actual_curvature'],
+                control_horizon_m=self._control_horizon_m,
+                owner_regenerated=owner_regenerated,handoff=handoff,
+                path_corridor_wkb=prepared_corridor,
+                path_obstacle_certificate_wkb=
+                    path_obstacle_certificate)
+        mark=time.perf_counter()
+        window=control_local_path(d['points'],pose,
+            max(20.,kwargs['speed_kmh']/3.6*3.))
+        normal=self.normal_guard.plan(window,
+            prepared_obstacle_groups(observed),pose,**kwargs)
+        timing['normal_ms']=(time.perf_counter()-mark)*1000
+        if normal['blocked']:
+            if live_future is not None:live_future.cancel()
+            self._clear_proposed_selection();self.stop(
+                'D_ADMISSION_'+normal['reason']);return False
+        self._optional_source_budget(value,.12)
+        if live_future is not None:
+            wait_started=time.perf_counter()
+            source_age=max(0.,(time.time_ns()-value['source_stamp_ns'])/1e9)
+            wait_budget=max(0.,min(.05,.5-source_age-.10))
+            timing['live_validation_wait_budget_ms']=wait_budget*1000.
+            try:live=live_future.result(timeout=wait_budget)
+            except FutureTimeoutError:
+                proposal['_live_validation_pending']=dict(
+                    future=live_future,path_key=path_key)
+                timing['live_validation_wait_ms']=(
+                    time.perf_counter()-wait_started)*1000
+                self.dynamic_debug['admission_timing_ms']=timing
+                self.dynamic_debug['live_validation_pending']=dict(
+                    worker_queue='MANEUVER_ISOLATED_PROCESS',
+                    owner_wait_budget_ms=wait_budget*1000.,
+                    owner_wait_blocked=False,
+                    stale_result_grants_no_permission=True)
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_LIVE_VALIDATION_PENDING'
+                self._clear_proposed_selection();return False
+            except Exception as error:
+                self.dynamic_debug['live_validation_worker_error']=repr(error)
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_LIVE_VALIDATION_WORKER_FAILED'
+                self._clear_proposed_selection();return False
+            timing['live_validation_wait_ms']=(
+                time.perf_counter()-wait_started)*1000
+            live_timing=live.get('timing',{}) if isinstance(live,dict) else {}
+            if (not isinstance(live,dict) or
+                    live.get('source_clocks_renewed') is not False or
+                    live.get('motion_permission') is not False or
+                    not isinstance(live_timing,dict)):
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_LIVE_VALIDATION_WORKER_INVALID'
+                self._clear_proposed_selection();return False
+            timing['path_ms']=live_timing.get('path_ms')
+            timing['rollout_ms']=live_timing.get('rollout_ms')
+            timing['live_validation_total_ms']=live_timing.get('total_ms')
+            minimum=live.get('minimum_clearance_m')
+            if (isinstance(minimum,(int,float)) and
+                    not isinstance(minimum,bool) and math.isfinite(minimum)):
+                self._min_clearance=min(self._min_clearance,minimum)
+            self._boundary_check_mode=live.get(
+                'boundary_check_mode',self._boundary_check_mode)
+            self._boundary_contact_reason=live.get(
+                'boundary_contact_reason',
+                getattr(self,'_boundary_contact_reason',''))
+            if isinstance(live.get('collision_context'),dict):
+                self._collision_context=live['collision_context']
+            if isinstance(live.get('dynamic_debug'),dict):
+                self.dynamic_debug.update(live['dynamic_debug'])
+            reason=live.get('reason')
+            corridor_wkb=live.get('path_corridor_wkb')
+            obstacle_certificate=live.get(
+                'path_obstacle_certificate_wkb')
+            if (live.get('path_proven') is True and
+                    type(corridor_wkb)is bytes and
+                    isinstance(obstacle_certificate,(tuple,list)) and
+                    len(obstacle_certificate)==2 and
+                    all(type(value)is bytes for value in
+                        obstacle_certificate)):
+                self._install_path_corridor(d['points'],corridor_wkb)
+                if owner_regenerated:
+                    proposal['owner_path_corridor_wkb']=corridor_wkb
+                    proposal['owner_path_obstacle_certificate_wkb']=tuple(
+                        obstacle_certificate)
+                    proposal['owner_live_path_key']=path_key
+        else:
+            # Standalone/test planners retain the original serialized path.
+            if prepared_corridor is not None:
+                self._install_path_corridor(d['points'],prepared_corridor)
+            else:self._d_path_corridor=None
+            mark=time.perf_counter()
+            reason=self._path_safety(
+                d['points'],raw+static,speed,native_reference=True)
+            if not reason and owner_regenerated:
+                for section in ('approach','entry','back'):
+                    reason=self._path_safety(
+                        d[section],(),speed,geometry_check=False)
+                    if reason:
+                        self.dynamic_debug[
+                            'owner_regenerated_rejected_primitive']=section
+                        break
+            timing['path_ms']=(time.perf_counter()-mark)*1000
         self._optional_source_budget(value,.085)
-        if not reason:
-            self._install_path_corridor(d['points'])
-            reason=self._dynamic_rollout(d['points'],pose,speed,kwargs['actual_curvature'],raw)
-        timing['rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
+        if live_future is None and not reason:
+            # Legacy/test proposals without a worker certificate retain the
+            # original owner construction after complete live path safety.
+            if self._d_path_corridor is None:
+                self._install_path_corridor(d['points'])
+            if (owner_regenerated and
+                    proposal.get('owner_path_corridor_wkb') is None and
+                    self._d_path_corridor is not None and
+                    getattr(self._d_path_corridor,'points',None) is d['points']):
+                # The immediately preceding exact sweep proved only immutable
+                # map/boundary coverage. Preserve that tube for a newer-source
+                # retry of this frozen path. CertifiedPathCorridor still falls
+                # back per segment if context or coverage differs; current raw
+                # obstacles and every controller/source gate run again below.
+                proposal['owner_path_corridor_wkb']=bytes(
+                    self._d_path_corridor.geometry.wkb)
+            mark=time.perf_counter()
+            reason=self._dynamic_rollout(d['points'],pose,speed,
+                kwargs['actual_curvature'],raw)
+            if not reason and handoff is not None:
+                reason=self._dynamic_rollout(
+                    d['points'],handoff[0],speed,handoff[1],raw)
+                self.dynamic_debug[
+                    'owner_regenerated_handoff_rollout']=dict(
+                        ready=not reason,reason=reason)
+            timing['rollout_ms']=(time.perf_counter()-mark)*1000
         self._optional_source_budget(value,.025)
         if reason:
             self.dynamic_debug['proposal_rejected']=reason;self._clear_proposed_selection();return False
@@ -2604,23 +4092,135 @@ class DynamicPlanner(Static20Planner):
                 aliases=prediction_aliases,
                 only_proven_missed_aliases_excluded=True,
                 all_other_stale_tracks_fail_closed=True)
-        prediction_options=dict(now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],self._entry_speed()),horizon_s=2.3,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)
-        risk=assess(d['points'],pose,speed,prediction_tracks,self.body,**prediction_options)
+        mark=time.perf_counter()
+        prediction_speed=max(kwargs['speed_kmh'],command_speed)
+        prediction_options=dict(now_ns=time.time_ns(),source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],command_speed),horizon_s=2.3,margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None))
+        risk=assess(d['points'],pose,prediction_speed,
+            prediction_tracks,self.body,**prediction_options)
         self.dynamic_debug['latest_admission_prediction']=risk
         timing['timed_ms']=(time.perf_counter()-mark)*1000;timing['total_ms']=(time.perf_counter()-started)*1000
         observer=getattr(self,'admission_prediction_observer',None)
-        if observer is not None:observer(d['points'],pose,speed,prediction_tracks,self.body,prediction_options,risk)
+        if observer is not None:observer(d['points'],pose,prediction_speed,prediction_tracks,self.body,prediction_options,risk)
+        adaptive_command=(self._phase_f_adaptive_entry_command(
+            proposal,d,pose,prediction_tracks,prediction_options,risk,
+            command_speed,lead,value) if not risk['ready'] else None)
+        if adaptive_command is not None:
+            self.dynamic_debug['proposal_rejected']=\
+                'D_ADAPTIVE_ENTRY_SPEED_PENDING'
+            self._clear_proposed_selection();return False
         if reason or not risk['ready'] or (time.time_ns()-value['source_stamp_ns'])/1e9>.5:
             self.dynamic_debug['proposal_rejected']=reason or (risk['reason'] if not risk['ready'] else 'D_ADMISSION_SOURCE_AGE_MARGIN')
             self._clear_proposed_selection();return False
+        commit_admitter=getattr(self,'rear_commit_admitter',None)
+        # Reacquire live rear coverage at the commit boundary. The first rear
+        # proof precedes normal/path/rollout/timed checks and may expire while
+        # they run. The exact-source transaction certificate avoids rebuilding
+        # identical targets, but a changed epoch recomputes the complete proof.
+        # No preliminary lifetime check can authorize motion; the single exact
+        # commit check below still requires the unchanged 0.4 s reserve after
+        # this physical proof has completed.
+        refresher=getattr(self,'rear_evidence_refresher',None)
+        if refresher is not None:
+            refresh_started=time.perf_counter()
+            refresh=refresher()
+            timing['final_rear_refresh_ms']=(
+                time.perf_counter()-refresh_started)*1000
+            self.dynamic_debug['final_rear_refresh']=refresh
+            if (isinstance(refresh,dict) and
+                    refresh.get('ready_for_physical_proof') is False):
+                self.dynamic_debug['admission_timing_ms']=timing
+                # Keep only the source-lifetime scalars in the bounded armed
+                # diagnostic.  The full refresh object can be replaced by a
+                # following safe-FOLLOW cycle before the observer samples it.
+                self.dynamic_debug[
+                    'final_rear_available_source_reserve_s']=refresh.get(
+                        'available_source_reserve_s')
+                self.dynamic_debug[
+                    'final_rear_required_source_reserve_s']=refresh.get(
+                        'required_source_reserve_s')
+                self.dynamic_debug[
+                    'final_rear_measured_proof_budget_s']=refresh.get(
+                        'measured_proof_budget_s')
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_FINAL_REAR_REFRESH_BUDGET_UNPROVEN'
+                self._clear_proposed_selection();return False
+        final_rear_started=time.perf_counter()
+        if (isinstance(entry_end,(int,float,np.integer,np.floating)) and
+                not isinstance(entry_end,bool) and math.isfinite(float(entry_end))):
+            final_rear=self._observed_rear_proof(
+                pair,pose,value,kwargs['speed_kmh'],
+                float(entry_end)-native_station)
+        else:
+            final_rear=self._observed_rear_proof(
+                pair,pose,value,kwargs['speed_kmh'])
+        final_rear_elapsed=time.perf_counter()-final_rear_started
+        timing['final_rear_ms']=final_rear_elapsed*1000
+        self.dynamic_debug['admission_timing_ms']=timing
+        self.dynamic_debug['final_rear']=final_rear
+        if not final_rear['proven']:
+            self.dynamic_debug['proposal_rejected']=\
+                'D_FINAL_REAR_COVERAGE_UNPROVEN'
+            self._clear_proposed_selection();return False
+        if commit_admitter is not None:
+            # The ray sweep above can consume most of the 0.6 s epoch. Bind a
+            # second commit check to the exact evidence it just proved; a
+            # newly decoded epoch must be proved on the next owner cycle and
+            # an old epoch must retain the active-cycle reserve.
+            self._rear_commit_proof=final_rear
+            try:commit_ready=commit_admitter()
+            finally:self._rear_commit_proof=None
+            if not commit_ready:
+                self.dynamic_debug['proposal_rejected']=\
+                    'D_FINAL_REAR_SOURCE_BUDGET_UNPROVEN'
+                self._clear_proposed_selection();return False
         self._phase_f_longitudinal_recovery=None
+        self._phase_f_staging_gap=None
         self.dynamic=d;self.state='AVOID_ENTRY';self.reason='';self.entry_commits+=1;self.dynamic_pose=pose;self._last_pose=pose
         self._original=self.pair.original;setattr(self,self.pair.side+'_lane',self.pair.adjacent)
         self.dynamic_debug.update(decision='ENTRY',geometry_prepared_off_callback=True,latest_observations_revalidated=True,plan={k:v for k,v in d.items() if k not in ('points','approach','entry','hold','back')},nominal_completion_is_not_live_permission=True)
         return True
     def _map_identity(self):
         return (self.network,getattr(self.network,'boundaries',None),getattr(self.network,'road_corridor',None),self.config,self.body)
+    def _retain_phase_f_pair_for_owner_rebuild(self,proposal,debug_key):
+        if not getattr(self,'mixed_traffic_normal_enabled',False):
+            return False
+        # The map-proved lane pair remains valid when only its pose-relative
+        # executable prefix is consumed.  Keep no old motion permission: the
+        # serialized owner must rebuild from the next current pose and repeat
+        # every live/raw/rear/map/controller gate before ENTRY.
+        proposal['regenerate_from_current_owner']=True
+        proposal['owner_regenerated_path']=False
+        proposal['command_ready_owner_path']=False
+        proposal['command_ready_compaction']=False
+        live=proposal.pop('_live_validation_pending',None)
+        live_future=(live.get('future')
+            if isinstance(live,dict) else None)
+        if live_future is not None:live_future.cancel()
+        for key in ('owner_live_path_key','owner_path_corridor_wkb',
+                'owner_path_obstacle_certificate_wkb'):
+            proposal.pop(key,None)
+        owner=getattr(self,'_owner_regeneration_future',None)
+        if owner is not None:owner.cancel()
+        self._owner_regeneration_future=None
+        self._owner_regeneration_context=None
+        self.dynamic_debug[debug_key]=True
+        return True
     def _try_entry(self,reference,groups,pose,lead,value,kwargs):
+        self._promote_refreshed_proposal()
+        if getattr(self,'preparation_only',False):
+            # Execute only immutable proposal preparation.  A worker result
+            # which becomes ready inside this transaction is deliberately not
+            # admitted; the next owner cycle must reacquire all live evidence.
+            self._refresh_normal_bank(kwargs)
+            if getattr(self,'refresh_prepared_geometry_during_follow',False):
+                self._prepare_during_warmup(
+                    reference,groups,pose,lead,value,kwargs)
+            else:
+                self._prepare_proposal_if_idle(
+                    reference,groups,pose,lead,value,kwargs)
+            self.dynamic_debug['preparation_only']=True
+            self.dynamic_debug['preparation_grants_no_lateral_permission']=True
+            return False
         if not self.lateral_admission_allowed:
             self.dynamic_debug['lateral_admission_deferred_for_safe_follow']=True
             if value is not None and lead is not None:
@@ -2655,23 +4255,165 @@ class DynamicPlanner(Static20Planner):
                 self.dynamic_debug['prepared_geometry_retained_for_fresh_revalidation']=True
                 raise
             if self.state=='BLOCKED':return False
+            if self.dynamic_debug.get('proposal_rejected')==\
+                    'D_OWNER_REGENERATION_PENDING':
+                # The independent maneuver process owns only non-executable
+                # geometry. Keep publishing a newly validated NORMAL follow
+                # while the same proposal awaits collection.
+                self._proposal_future=pending
+                self.dynamic_debug[
+                    'prepared_geometry_retained_for_owner_regeneration']=True
+                return False
+            if self.dynamic_debug.get('proposal_rejected')==\
+                    'D_LIVE_VALIDATION_PENDING':
+                # The worker carries no motion permission. Keep native-lane
+                # NORMAL live and revisit only after it finishes; its old raw
+                # result can contribute an immutable corridor certificate,
+                # while the next source still reruns every live safety gate.
+                self._proposal_future=pending
+                self.dynamic_debug[
+                    'prepared_geometry_retained_for_live_validation']=True
+                return False
             if self.dynamic_debug.get('proposal_rejected')=='D_CURRENT_PARALLEL_CLEARANCE_UNPROVEN':
                 self._proposal_future=pending
                 self.dynamic_debug['prepared_geometry_retained_for_current_parallel_proof']=True
+                if getattr(self,'mixed_traffic_normal_enabled',False):
+                    # Retain the non-executable fallback while the isolated
+                    # worker ranks a replacement from the latest covariance
+                    # and source pose.  The replacement still grants no
+                    # permission and repeats every owner live gate.
+                    self._prepare_refresh_proposal_if_idle(
+                        reference,groups,pose,lead,value,kwargs)
+                    self.dynamic_debug[
+                        'prepared_geometry_refresh_for_current_parallel_proof']=True
                 return False
             if self.dynamic_debug.get('proposal_rejected')=='D_CURRENT_PARALLEL_SELECTION_RESERVE_UNPROVEN':
                 self._proposal_future=pending
                 self.dynamic_debug['prepared_geometry_retained_for_current_parallel_selection_reserve']=True
+                if getattr(self,'mixed_traffic_normal_enabled',False):
+                    self._prepare_refresh_proposal_if_idle(
+                        reference,groups,pose,lead,value,kwargs)
+                    self.dynamic_debug[
+                        'prepared_geometry_refresh_for_current_parallel_selection_reserve']=True
                 return False
             if self.dynamic_debug.get('proposal_rejected')=='D_FRESH_PASSING_SPACE_UNPROVEN':
+                recovery=getattr(self,'_phase_f_longitudinal_recovery',None) or {}
+                refresh=(getattr(self,'mixed_traffic_normal_enabled',False)
+                    and recovery.get('ready') is True
+                    and recovery.get('lateral_permission') is False
+                    and recovery.get('entry_permission') is False)
+                if not refresh:
+                    self._proposal_future=pending
+                    self.dynamic_debug['prepared_geometry_retained_for_current_kinematic_proof']=True
+                    return False
+                # Phase F may prove only native-lane longitudinal recovery
+                # while lateral admission remains closed.  Do not pin that
+                # recovery to geometry prepared at the old low-speed pose:
+                # queue a latest-pose immutable replacement while the normal
+                # collision/stopping guard continues to own longitudinal
+                # motion.  The replacement still repeats every owner safety
+                # gate and grants no ENTRY by being prepared.
+                self.dynamic_debug[
+                    'prepared_geometry_refresh_for_longitudinal_recovery']=True
                 self._proposal_future=pending
-                self.dynamic_debug['prepared_geometry_retained_for_current_kinematic_proof']=True
+                self._prepare_refresh_proposal_if_idle(
+                    reference,groups,pose,lead,value,kwargs)
                 return False
             if self.dynamic_debug.get('proposal_rejected')=='D_CURRENT_REAR_COVERAGE_UNPROVEN':
-                # Rear occupancy is live evidence. Keep the nonexecutable
-                # geometry and rerun all admission gates on the next frame.
+                recovery=getattr(self,'_phase_f_longitudinal_recovery',None) or {}
+                refresh=(getattr(self,'mixed_traffic_normal_enabled',False)
+                    and recovery.get('ready') is True
+                    and recovery.get('lateral_permission') is False
+                    and recovery.get('entry_permission') is False)
+                if not refresh:
+                    self._proposal_future=pending
+                    self.dynamic_debug[
+                        'prepared_geometry_retained_for_current_rear_proof']=True
+                    return False
+                # Native-lane acceleration remains under the unchanged NORMAL
+                # raw collision/visibility guard. Rebuild immutable geometry
+                # from the latest pose while ENTRY stays closed; actual rear
+                # coverage and every live/map/controller gate remain required
+                # again before any lateral motion.
+                self.dynamic_debug[
+                    'prepared_geometry_refresh_for_longitudinal_recovery']=True
                 self._proposal_future=pending
-                self.dynamic_debug['prepared_geometry_retained_for_current_rear_proof']=True
+                self._prepare_refresh_proposal_if_idle(
+                    reference,groups,pose,lead,value,kwargs)
+                return False
+            if self.dynamic_debug.get('proposal_rejected') in (\
+                    'D_ENTRY_COMMAND_SPEED_PENDING',
+                    'D_ADAPTIVE_ENTRY_SPEED_PENDING'):
+                self._proposal_future=pending
+                self.dynamic_debug[
+                    'prepared_geometry_retained_until_entry_speed']=True
+                # Keep the proved fixed onset while Ego reaches the command.
+                # The isolated live validation was already scheduled above;
+                # its immutable certificate grants no permission, but avoids
+                # starting that expensive work only after this approach has
+                # nearly expired.  Never refresh every owner cycle because
+                # that moves the onset indefinitely and consumes the lead gap.
+                return False
+            if self.dynamic_debug.get('proposal_rejected') in (\
+                    'D_PREPARED_APPROACH_CONSUMED',
+                    'D_PREPARED_APPROACH_RECOVERY_DISTANCE_UNPROVEN') and \
+                    self._retain_phase_f_pair_for_owner_rebuild(proposal,
+                        'prepared_pair_retained_for_consumed_owner_rebuild'):
+                # Reusing the immutable pair avoids a whole geometry search
+                # and preserves its safe lateral offset.  The consumed path
+                # itself is never reused and grants no motion permission.
+                self._proposal_future=pending
+                return False
+            if self.dynamic_debug.get('proposal_rejected')=='D_FINAL_REAR_COVERAGE_UNPROVEN':
+                # The first live rear epoch expired during admission. Retain
+                # only immutable geometry and repeat every owner gate on the
+                # next fresh epoch; this cycle grants no ENTRY.
+                if proposal.get('owner_regenerated_path') is not True:
+                    proposal['regenerate_from_current_owner']=True
+                self._proposal_future=pending
+                self.dynamic_debug[
+                    'prepared_geometry_retained_for_final_rear_proof']=True
+                self.dynamic_debug[
+                    'prepared_geometry_owner_regeneration_after_rear_wait']=True
+                return False
+            if self.dynamic_debug.get('proposal_rejected')==\
+                    'D_FINAL_REAR_REFRESH_BUDGET_UNPROVEN':
+                # The refresher has already scheduled a strictly newer rear
+                # epoch. Keep the non-executable map geometry in admission so
+                # that source-ready wakeup can repeat every live proof as soon
+                # as that epoch arrives. Rebuilding the identical geometry
+                # changed the phase to preparation, cleared the wakeup wait,
+                # and consumed the short physical passing opportunity.
+                if proposal.get('owner_regenerated_path') is not True:
+                    proposal['regenerate_from_current_owner']=True
+                self._proposal_future=pending
+                self.dynamic_debug[
+                    'prepared_geometry_retained_for_final_rear_refresh']=True
+                self.dynamic_debug[
+                    'prepared_geometry_owner_regeneration_after_rear_wait']=True
+                return False
+            if self.dynamic_debug.get('proposal_rejected')=='D_FINAL_REAR_SOURCE_BUDGET_UNPROVEN':
+                if proposal.get('owner_regenerated_path') is not True:
+                    proposal['regenerate_from_current_owner']=True
+                self._proposal_future=pending
+                self.dynamic_debug[
+                    'prepared_geometry_retained_for_final_rear_source_budget']=True
+                self.dynamic_debug[
+                    'prepared_geometry_owner_regeneration_after_rear_wait']=True
+                return False
+            if self.dynamic_debug.get('proposal_rejected') in (
+                    'BODY_COLLISION','REFERENCE_CLEARANCE',
+                    'D_PREDICTED_TRAFFIC_CONFLICT'):
+                # These reasons come from the owner-only live obstacle sweep,
+                # not from immutable map/controller preparation.  Reject the
+                # current source exactly as before, but retain only the
+                # non-executable geometry so the next original sensor frame
+                # can repeat every live/raw/rear/timed gate immediately.
+                # Rebuilding the identical map geometry here consumed the
+                # short passing window after a transient split vehicle view.
+                self._proposal_future=pending
+                self.dynamic_debug[
+                    'prepared_geometry_retained_for_live_obstacle_revalidation']=True
                 return False
             if self.dynamic_debug.get('proposal_rejected')=='D_ADMISSION_SOURCE_AGE_MARGIN' or (value is not None and (time.time_ns()-value['source_stamp_ns'])/1e9>.5):
                 self._proposal_future=pending
@@ -2679,36 +4421,77 @@ class DynamicPlanner(Static20Planner):
                 raise PlanningTransactionDeferred('D_ADMISSION_SOURCE_AGE_MARGIN_NO_SECOND_FOLLOW_COMPUTATION')
         self._prepare_proposal_if_idle(reference,groups,pose,lead,value,kwargs)
         return False
+    def _proposal_task(self,reference,pose,lead,value,kwargs):
+        # Node-bound asynchronous search helpers are not geometry inputs.
+        arguments={k:v for k,v in kwargs.items()
+            if k not in ('entry_search','return_search')}
+        # Geometry-only preparation defers all transient/raw occupancy to the
+        # owner. Avoid copying those large objects to the worker only to
+        # discard them there; retain the exact lead and identity fields used
+        # by immutable map/controller preparation.
+        worker_lead=dict(track=dict(lead['track']))
+        worker_value={key:value[key] for key in
+            ('tracker_session_id','source_stamp_ns')}
+        executor=(getattr(self,'_geometry_executor',None) or
+            self._proposal_executor)
+        return executor.submit(
+            prepare_current,self._lane_snapshot,self.config,(),reference,
+            (),pose,worker_lead,worker_value,arguments,
+            self._proposal_generation)
+    def _promote_refreshed_proposal(self):
+        refresh=getattr(self,'_proposal_refresh_future',None)
+        if refresh is None or not refresh.done():return False
+        self._proposal_future=refresh
+        self._proposal_map_context=self._proposal_refresh_map_context
+        self._proposal_refresh_future=None
+        self._proposal_refresh_map_context=None
+        self.dynamic_debug['refreshed_geometry_promoted']=True
+        return True
+    def _prepare_refresh_proposal_if_idle(self,reference,groups,pose,lead,value,kwargs):
+        if (getattr(self,'_proposal_refresh_future',None) is None and
+                self._lane_snapshot is not None):
+            self._proposal_refresh_map_context=self._map_identity()
+            self._proposal_refresh_future=self._proposal_task(
+                reference,pose,lead,value,kwargs)
+        self.dynamic_debug['geometry_refresh_pending']=\
+            self._proposal_refresh_future is not None
     def _prepare_proposal_if_idle(self,reference,groups,pose,lead,value,kwargs):
         # Preparation owns process-local geometry and grants no permission.
         # Safe following must not prevent future geometry from being ready.
-        if self._proposal_future is None and self._lane_snapshot is not None:
+        if (self._proposal_future is None and
+                getattr(self,'_proposal_refresh_future',None) is None and
+                self._lane_snapshot is not None):
             self._proposal_map_context=self._map_identity()
-            # Node-bound asynchronous search helpers are not geometry inputs.
-            arguments={k:v for k,v in kwargs.items() if k not in ('entry_search','return_search')}
-            # Geometry-only preparation defers all transient/raw occupancy to
-            # the owner. Avoid copying those large objects to the worker only
-            # to discard them there; retain the exact lead and identity fields
-            # consumed by immutable map/controller preparation.
-            worker_lead=dict(track=dict(lead['track']))
-            worker_value={key:value[key] for key in
-                ('tracker_session_id','source_stamp_ns')}
-            self._proposal_future=self._proposal_executor.submit(
-                prepare_current,self._lane_snapshot,self.config,(),reference,
-                (),pose,worker_lead,worker_value,arguments,
-                self._proposal_generation)
-        self.dynamic_debug['geometry_preparation_pending']=self._proposal_future is not None
+            self._proposal_future=self._proposal_task(
+                reference,pose,lead,value,kwargs)
+        self.dynamic_debug['geometry_preparation_pending']=bool(
+            self._proposal_future is not None or
+            getattr(self,'_proposal_refresh_future',None) is not None)
     def _prepare_during_warmup(self,reference,groups,pose,lead,value,kwargs):
+        self._promote_refreshed_proposal()
         self._refresh_normal_bank(kwargs)
         pending=self._proposal_future
         if pending is not None and pending.done():
             proposal=pending.result();plan=proposal.get('dynamic');pair=proposal.get('pair')
-            keep=(proposal.get('accepted_geometry') and plan is not None and pair is not None
+            identity_keep=(proposal.get('accepted_geometry') and
+                plan is not None and pair is not None
                 and proposal.get('generation')==self._proposal_generation
                 and proposal.get('tracker_session')==value['tracker_session_id']
-                and proposal.get('lead_id')==lead['track']['id']
-                and plan['approach_end_s']-pair.original_index.project(pose[:2])>=2.5)
-            if not keep:self._proposal_future=None
+                and proposal.get('lead_id')==lead['track']['id'])
+            approach_keep=(identity_keep and
+                plan['approach_end_s']-
+                    pair.original_index.project(pose[:2])>=2.5)
+            if (identity_keep and not approach_keep and
+                    getattr(self,'mixed_traffic_normal_enabled',False)):
+                # Tracking/time warmup may outlive the pose-relative path,
+                # but it does not invalidate the already map-proved lane pair.
+                # Keep only that non-executable geometry and rebuild the path
+                # from the next current owner pose. D/E retain their existing
+                # replacement behavior. Every live/raw/rear gate reruns.
+                self._retain_phase_f_pair_for_owner_rebuild(proposal,
+                    'warmup_immutable_pair_retained_for_owner_rebuild')
+            elif not approach_keep:
+                self._proposal_future=None
         self._prepare_proposal_if_idle(reference,groups,pose,lead,value,kwargs)
         self.dynamic_debug['warmup_geometry_grants_no_permission']=True
     def plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
@@ -2723,13 +4506,15 @@ class DynamicPlanner(Static20Planner):
         # geometry worker and later used by Control. D/E continue receiving
         # their unchanged 20 m value; F receives its configured 25 m value.
         self._control_horizon_m=float(horizon)
-        self._planning_transaction_value=None
+        self._planning_transaction_value=None;self._rear_proof_cache={}
         try:return self._plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
         except Exception:
             import traceback
             traceback.print_exc()
             raise
-        finally:self._planning_transaction_value=None
+        finally:
+            self._planning_transaction_value=None
+            self._rear_proof_cache=None
     def _plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
         if self.state=='BLOCKED':return self._result()
         self.dynamic_debug=dict(getattr(self,'dynamic_debug',{}))
@@ -2963,6 +4748,7 @@ class DynamicPlanner(Static20Planner):
             # Cancel only uncommitted static search; retain the normal guard,
             # its exact static history and last observed vehicle solids.
             completed=self.dynamic_completed;LaneCandidatePlanner.reset(self);self.dynamic_completed=completed
+        kinematic_time_reacquisition=False
         if getattr(self,'reported_time_enabled',False) and (traffic_risk or retained_mover or self.dynamic is not None):
             from .reported_time import reported_time_view
             converted=reported_time_view(value)
@@ -2992,6 +4778,9 @@ class DynamicPlanner(Static20Planner):
                 return self._follow(reference,groups,pose,kwargs,lead,
                     reason='D_KINEMATIC_TIME_WARMUP',
                     normal_clear=normal_clear)
+            kinematic_time_reacquisition=bool(isinstance(
+                value.get('kinematic_time'),dict) and isinstance(
+                value['kinematic_time'].get('low_speed_continuation'),dict))
             value=select_basis(converted,getattr(self,'prediction_time_basis',SOURCE_CLOCK))
             if self.dynamic is not None and self._time_uncertainty_hold_active:
                 return self._time_uncertainty_hold_result(
@@ -3001,6 +4790,22 @@ class DynamicPlanner(Static20Planner):
             self._refresh_normal_bank(kwargs)
             return self._follow(reference,groups,pose,kwargs,lead,'D_DISARMED_NO_LATERAL_PREPARATION')
         if self.dynamic is None:
+            if kinematic_time_reacquisition:
+                # A continuation retains the last native rate at the
+                # unchanged 0.15 precision limit; it is not a new time
+                # measurement.  Keep lateral authority closed and remain
+                # below the existing reacquisition cap until the fixed 2.4 s
+                # native window is measurable again.  Accelerating above the
+                # continuation bound here used to create an endless
+                # accelerate/discard/brake cycle.
+                self.dynamic_debug['kinematic_time_reacquisition']=dict(
+                    basis='BOUNDED_LOW_SPEED_NATIVE_WINDOW_REACQUISITION_V1',
+                    lateral_permission=False,entry_permission=False,
+                    speed_cap_kmh=TIME_HOLD_REACQUISITION_SPEED_KMH,
+                    precision_limit_unchanged=.15,
+                    native_fixed_window_required=True)
+                return self._follow(reference,groups,pose,kwargs,lead,
+                    'D_KINEMATIC_TIME_REACQUISITION')
             if lead is None:
                 if traffic_risk or retained_mover:
                     adjacent=self._phase_f_adjacent_moving_traffic(
@@ -3041,7 +4846,15 @@ class DynamicPlanner(Static20Planner):
                 return self._follow(reference,groups,pose,kwargs,lead,'D_VELOCITY_WARMUP')
             if not self._try_entry(reference,groups,pose,lead,value,kwargs):
                 if self.state=='BLOCKED':return self._result()
-                return self._follow(reference,groups,pose,kwargs,lead,'D_PASSING_UNPROVEN')
+                # ``reason`` is a control input in ``_follow``: it decides
+                # whether an exact, same-lead longitudinal recovery proof may
+                # persist while the lateral admission gates are retried.
+                # Keep the detailed lateral rejection in its own field.  A
+                # diagnostic suffix here used to turn harmless rear/parallel
+                # retries into a 30 -> 5 km/h command drop, consume the fixed
+                # approach, and make otherwise valid geometry unavailable.
+                return self._follow(reference,groups,pose,kwargs,lead,
+                    'D_PASSING_UNPROVEN')
             self.dynamic_debug['admitted_rear_sources']=rear_sources
             return self._result(self.dynamic['points'],
                 speed_cap=self._entry_command_speed()) # Admission checked the nominal geometry and lower-command rear exposure.
@@ -3118,7 +4931,8 @@ class DynamicPlanner(Static20Planner):
                 path,pose,kwargs['speed_kmh'],kwargs['actual_curvature'],raw,
                 force_reacquisition_cap=force_reacquisition_cap)
         timing['pp_rollout_ms']=(time.perf_counter()-mark)*1000;mark=time.perf_counter()
-        prediction_speed=max(kwargs['speed_kmh'],self._dynamic_speed())
+        prediction_command=self._active_prediction_command_speed()
+        prediction_speed=max(kwargs['speed_kmh'],prediction_command)
         memory_debug=getattr(memory,'debug',{}) if memory is not None else {}
         prediction_tracks,prediction_aliases=_live_prediction_tracks(
             value['tracks'],memory_debug.get(
@@ -3140,16 +4954,24 @@ class DynamicPlanner(Static20Planner):
                 aliases=prediction_aliases,
                 only_proven_missed_aliases_excluded=True,
                 all_other_stale_tracks_fail_closed=True)
-        prediction_options=dict(now_ns=now,source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],self._entry_speed() if self.state=='AVOID_ENTRY' else self._dynamic_speed()),margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m)
+        prediction_options=dict(now_ns=now,source_ns=value['source_stamp_ns'],minimum_speed_kmh=min(kwargs['speed_kmh'],prediction_command),margin_m=self.config.obstacle_margin_m+self.config.tracking_limit_m,maximum_stale_track_speed_kmh=(self.maximum_rear_traffic_speed_kmh if getattr(self,'mixed_traffic_normal_enabled',False) else None))
         risk=assess(path,pose,prediction_speed,prediction_tracks,self.body,**prediction_options);self.dynamic_debug['live_prediction']=risk
         timing['timed_traffic_ms']=(time.perf_counter()-mark)*1000
         if not risk['ready']:
             observer=getattr(self,'live_prediction_failure_observer',None)
             if observer is not None:observer(path,pose,prediction_speed,prediction_tracks,self.body,prediction_options,risk)
+        risk,live_prediction_cap,conflict_hold=\
+            self._phase_f_adaptive_live_prediction(path,pose,
+                prediction_speed,prediction_tracks,prediction_options,risk,
+                kwargs['speed_kmh'])
         if reason:return self.stop('D_LIVE_'+reason)
         if not risk['ready']:
             if self._time_uncertainty_reacquisition_active:
                 return self._live_traffic_reacquisition_hold_result(path,risk)
+            if risk.get('reason')=='D_TRAFFIC_TRACK_STALE':
+                return self._live_traffic_stale_hold_result(path,risk)
+            if conflict_hold:
+                return self._live_traffic_conflict_hold_result(path,risk)
             return self.stop('D_LIVE_'+risk['reason'])
         if (self._time_uncertainty_reacquisition_active and
                 reacquisition_cap is None):
@@ -3172,4 +4994,9 @@ class DynamicPlanner(Static20Planner):
             cap=min(cap,reacquisition_cap)
             self.dynamic_debug['decision']='D_TRACKING_REACQUISITION'
             self.dynamic_debug['tracking_reacquisition']['commanded_speed_cap_kmh']=cap
+        if live_prediction_cap is not None:
+            cap=min(cap,live_prediction_cap)
+            self.dynamic_debug['decision']='D_LIVE_LEAD_SPEED_ADAPTATION'
+            self.dynamic_debug['phase_f_live_lead_speed_adaptation'][
+                'commanded_speed_cap_kmh']=cap
         return self._result(path,speed_cap=cap)

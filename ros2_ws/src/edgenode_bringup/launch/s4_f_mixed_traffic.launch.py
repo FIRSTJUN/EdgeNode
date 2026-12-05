@@ -70,12 +70,15 @@ def generate_launch_description():
             default_value='true'),
         DeclareLaunchArgument('rear_evidence_on_demand',
             default_value='true'),
-        # Fixed 16-core MORAI host measurement: Planning owns 4--7, MORAI's
-        # saturated main thread remains on 11, and the remaining ROS nodes use
-        # the disjoint support set below.
-        DeclareLaunchArgument('planning_cpu_affinity', default_value='4-7'),
+        # Keep two CPUs for the serialized Planning owner and its independent
+        # sensor inbox callbacks. Rear decode, geometry/search, exact-current
+        # live validation and proposal/history each receive a separate CPU;
+        # no optional maneuver queue can postpone fresh Planning publication.
+        # MORAI's measured main thread remains on 11 and every obstacle/rear
+        # worker remains outside the two owner CPUs after the existing split.
+        DeclareLaunchArgument('planning_cpu_affinity', default_value='2-7'),
         DeclareLaunchArgument('support_cpu_affinity',
-            default_value='0-3,8-10,12-15'),
+            default_value='0-1,8-10,12-15'),
         DeclareLaunchArgument('perception_input_scheduling',
             default_value='serialized_drain_fast_ground'),
         # NORMAL collision safety consumes the original main PointCloud2

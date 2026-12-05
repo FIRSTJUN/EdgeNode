@@ -60,6 +60,7 @@ def test_owner_zero_holds_actual_negative_before_even_requesting_cpu_budget(monk
         get_parameter=lambda name:SimpleNamespace(value=True),
         sensor_guard=SimpleNamespace(matched=(dict(source_stamp_ns=value['source_stamp_ns']),[],0,0)),
         sensor_reason=lambda ns:'',_sensor_pause=None,drain_d_inputs=lambda:None,
+        _advance_rear_decode=lambda required:None,
         target_speed_pub=SimpleNamespace(
             publish=lambda value:events.append(('speed',value.data))),
         latest_pose_stamp_ns=value['source_stamp_ns'],rear={})
@@ -96,6 +97,7 @@ def test_low_speed_continuation_never_counts_as_native_hold_recovery(monkeypatch
         sensor_guard=SimpleNamespace(matched=(dict(
             source_stamp_ns=value['source_stamp_ns']),[],0,0)),
         sensor_reason=lambda ns:'',_sensor_pause=None,drain_d_inputs=lambda:None,
+        _advance_rear_decode=lambda required:None,
         target_speed_pub=SimpleNamespace(
             publish=lambda value:events.append(('speed',value.data))),
         latest_pose_stamp_ns=value['source_stamp_ns'],rear={})
@@ -334,6 +336,106 @@ def test_post_hold_live_traffic_rejection_stops_without_terminal_block():
     assert p._time_uncertainty_reacquisition_active
     assert not p.dynamic_debug['tracking_reacquisition'][
         'live_prediction_ready']
+
+
+def test_missed_track_stale_closes_motion_without_terminal_block():
+    p=object.__new__(DynamicPlanner)
+    p.state='AVOID_ENTRY';p.dynamic_debug={}
+    p._result=lambda points,speed_cap:{'points':points,'speed_cap':speed_cap,
+        'blocked':False,'state':p.state}
+    path=((0.,0.),(1.,.2))
+    result=p._live_traffic_stale_hold_result(path,dict(
+        ready=False,reason='D_TRAFFIC_TRACK_STALE',track=3))
+    assert result['speed_cap']==0. and result['points']==path
+    assert not result['blocked'] and p.state=='AVOID_ENTRY'
+    assert result['reason']=='D_LIVE_TRAFFIC_TRACK_STALE_HOLD'
+    assert result['live_traffic_stale_hold']
+    proof=p.dynamic_debug['traffic_stale_hold']
+    assert proof['source_freshness_limit_unchanged_s']==.6
+    assert proof['full_live_validation_required_for_release']
+
+
+def test_phase_f_lead_conflict_reproves_only_bounded_measured_speed(
+        monkeypatch):
+    p=object.__new__(DynamicPlanner)
+    p.state='AVOID_ENTRY';p.dynamic={'lead_id':2};p.dynamic_debug={}
+    p.mixed_traffic_normal_enabled=True;p.body=object();calls=[]
+    def ready(path,pose,speed,tracks,body,**options):
+        calls.append((speed,options))
+        return {'ready':True,'reason':'D_TIMED_WINDOW_CLEAR'}
+    monkeypatch.setattr('edgenode_dynamic_overtake.planner.assess',ready)
+    risk={'ready':False,'reason':'D_PREDICTED_TRAFFIC_CONFLICT',
+        'track':2,'time_s':1.9,'gap_m':0.}
+
+    adapted,cap,hold=p._phase_f_adaptive_live_prediction(
+        ((0.,0.),(30.,0.)),(0.,0.,0.),30.,[{'id':2}],
+        {'now_ns':10,'source_ns':9,'minimum_speed_kmh':12.,
+         'horizon_s':2.,'margin_m':.4},risk,12.)
+
+    assert adapted['ready'] and cap==13.5 and not hold
+    assert calls[0][0]==13.5
+    assert calls[0][1]['minimum_speed_kmh']==12.
+    proof=p.dynamic_debug['phase_f_live_lead_speed_adaptation']
+    assert proof['same_source_and_horizon']
+    assert proof['collision_margin_unchanged']
+
+
+def test_phase_f_unresolved_lead_conflict_holds_without_terminal_block(
+        monkeypatch):
+    p=object.__new__(DynamicPlanner)
+    p.state='AVOID_ENTRY';p.dynamic={'lead_id':2};p.dynamic_debug={}
+    p.mixed_traffic_normal_enabled=True;p.body=object()
+    p._result=lambda points,speed_cap:{'points':points,
+        'speed_cap':speed_cap,'blocked':False,'state':p.state}
+    monkeypatch.setattr('edgenode_dynamic_overtake.planner.assess',
+        lambda *args,**kwargs:{'ready':False,
+            'reason':'D_PREDICTED_TRAFFIC_CONFLICT','track':2,
+            'time_s':1.8,'gap_m':0.})
+    risk={'ready':False,'reason':'D_PREDICTED_TRAFFIC_CONFLICT',
+        'track':2,'time_s':1.9,'gap_m':0.}
+    _,cap,hold=p._phase_f_adaptive_live_prediction(
+        ((0.,0.),(30.,0.)),(0.,0.,0.),30.,[{'id':2}],
+        {'now_ns':10,'source_ns':9,'minimum_speed_kmh':20.,
+         'horizon_s':2.,'margin_m':.4},risk,20.)
+    assert cap is None and hold
+    result=p._live_traffic_conflict_hold_result(((0.,0.),(30.,0.)),risk)
+    assert result['speed_cap']==0. and not result['blocked']
+    assert result['live_traffic_conflict_hold']
+    assert p.state=='AVOID_ENTRY'
+    proof=p.dynamic_debug['traffic_conflict_hold']
+    assert proof['source_freshness_limit_unchanged_s']==.6
+    assert proof['full_live_validation_required_for_release']
+
+
+def test_phase_f_admission_selects_highest_proven_conflict_entry_cap(
+        monkeypatch):
+    p=object.__new__(DynamicPlanner)
+    p.dynamic_debug={};p.mixed_traffic_normal_enabled=True;p.body=object()
+    p._entry_speed=lambda:30.;p._phase_f_longitudinal_recovery=None
+    captured=[]
+    p._set_phase_f_longitudinal_recovery=lambda *args,**kwargs: \
+        captured.append((args,kwargs))
+    def assess_candidate(path,pose,speed,tracks,body,**options):
+        return {'ready':speed<=25.,'reason':(
+            'D_TIMED_WINDOW_CLEAR' if speed<=25. else
+            'D_PREDICTED_TRAFFIC_CONFLICT')}
+    monkeypatch.setattr(
+        'edgenode_dynamic_overtake.planner.assess',assess_candidate)
+    proposal={};dynamic={'points':((0.,0.),(80.,0.))}
+    lead={'track':{'id':2}}
+    selected=p._phase_f_adaptive_entry_command(
+        proposal,dynamic,(0.,0.,0.),[{'id':2}],
+        {'now_ns':10,'source_ns':9,'minimum_speed_kmh':30.,
+         'horizon_s':2.3,'margin_m':.4},
+        {'ready':False,'reason':'D_PREDICTED_TRAFFIC_CONFLICT',
+         'track':2},30.,lead,{'tracker_session_id':'s'})
+    assert selected==25.
+    assert proposal['adaptive_entry_command_speed_kmh']==25.
+    assert dynamic['adaptive_entry_command_speed_kmh']==25.
+    proof=p.dynamic_debug['phase_f_adaptive_entry_command']
+    assert proof['selected_speed_kmh']==25.
+    assert not proof['lateral_permission'] and not proof['entry_permission']
+    assert captured[0][0][2]==25.
 
 
 def test_non_recovery_tracking_error_keeps_original_terminal_result():

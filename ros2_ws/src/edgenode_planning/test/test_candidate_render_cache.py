@@ -41,6 +41,16 @@ def test_not_ready_debug_keeps_runtime_fingerprint(node):
 
     control=json.loads(node.avoidance_control_state_pub.publish.call_args.args[0].data)
     assert control==dict(selected_strategy=None,state='BLOCKED',blocked=True,
-        kinematic_time_hold=False)
+        kinematic_time_hold=False,committed_path_braking_hold=False)
     debug=json.loads(node.avoidance_debug_pub.publish.call_args.args[0].data)
     assert debug['implementation_sha256']==node.avoidance_planner._implementation_sha256
+
+
+def test_active_zero_speed_fixed_path_explicitly_retains_braking_steering(node):
+    node.publish_avoidance(dict(state='AVOID_ENTRY',points=[(0.,0.,0.),
+        (1.,0.,0.)],blocked=False,active=True,reason='',speed_cap_kmh=0.,
+        selected_strategy='DYNAMIC_OVERTAKE'))
+    control=json.loads(
+        node.avoidance_control_state_pub.publish.call_args.args[0].data)
+    assert control['committed_path_braking_hold'] is True
+    assert control['blocked'] is False

@@ -368,16 +368,27 @@ def _same_split_alias(record,track,owners):
     moving owner.  Current raw geometry is still checked independently.
     """
     if (not isinstance(record,dict) or
-            record.get('kind')!='same_body_split' or
-            track.get('motion')!='UNKNOWN' or track.get('usable') or
-            track.get('velocity_valid') is not False or track.get('missed') or
+            record.get('kind')!='same_body_split' or track.get('missed') or
             not isinstance(track.get('frames'),int) or
             not 1<=track['frames']<=20):
         return False
     owner=owners.get(record.get('owner_id'))
-    return bool(owner is not None and _moving_owner(owner) and
-        _coincident_body(track,record.get('last_track',{}),
-                         1_200_000_000,symmetric=True))
+    if owner is None or not _moving_owner(owner):return False
+    same_face=_coincident_body(track,record.get('last_track',{}),
+        1_200_000_000,symmetric=True)
+    if (track.get('motion')=='UNKNOWN' and not track.get('usable') and
+            track.get('velocity_valid') is False):
+        return same_face
+    # A face which was first proved to overlap the mature owner may acquire a
+    # short MOVING fit just before leaving the LiDAR view.  Keep that exact
+    # identity edge while its measured body and direction remain coincident;
+    # otherwise the older owner and newer face become two stale vehicles and
+    # alternate STOP permission at the ROI boundary.  This does not remove
+    # either source footprint or turn a miss into a current observation.
+    return bool(same_face and track.get('motion')=='MOVING' and
+        track.get('usable') and track.get('velocity_valid') is True and
+        track.get('road_motion_conditioned') is True and
+        _coincident_motion(track,owner,1_200_000_000))
 
 
 def _same_vehicle_handoff(mature, previous):

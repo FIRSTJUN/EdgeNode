@@ -186,6 +186,25 @@ def test_nearby_lidar_epoch_waits_for_original_upper_bracket(pending_ego_join,of
     assert observation['speed_mps'] == pytest.approx(2.)
 
 
+def test_adaptive_past_endpoint_waits_even_when_nominal_endpoint_is_unpaired(
+        pending_ego_join):
+    node,source,timer_calls,processed,_=pending_ego_join
+    node.raw_ego_positions=EgoHistory()
+    for stamp in (1_600_000_000,1_900_000_000,2_000_000_000):
+        node.original_ego_state(message(stamp))
+    assert node.raw_ego_positions.sample(source-300_000_000) is None
+
+    node.process()
+
+    assert timer_calls==['reset'] and processed==[]
+    node.receive_original_ego(message(2_050_000_000))
+    assert timer_calls[-1]=='cancel'
+    [(used_source,observation)]=processed
+    assert used_source==source
+    assert observation['basis']==BASIS
+    assert observation['source_bracket_ns']==[1_600_000_000,source]
+
+
 def test_nearby_lidar_epoch_waits_for_localization_upper_bracket_too(
         pending_ego_join):
     node, source, timer_calls, processed, _ = pending_ego_join

@@ -15,6 +15,19 @@ def test_absent_rear_returns_are_unproven_and_old_frames_never_clear_space():
     assert not RaySupport([[-2,0,-.5],[-3,0,-.6]],1_000_000_000).support((-5,0),now_ns=1_000_000_000)['proven']
     assert RaySupport([[-10,0,-1],[-20,0,-2.4]],1_000_000_000).support((-5,0),now_ns=1_000_000_000)['proven']
 
+def test_batched_ray_support_is_exactly_the_scalar_contract():
+    ray=RaySupport([
+        [10.,0.,-1.],[20.,0.,-2.4],
+        [-10.,.002,-1.],[-20.,.004,-2.4],
+        [8.,4.,-1.],[16.,8.,-2.4]],1_000_000_000)
+    targets=[(5.,0.),(-5.,.001),(4.,2.),(5.,3.),(0.,0.)]
+    scalar=[ray.support(target,now_ns=1_000_000_000)
+            for target in targets]
+    assert ray.support_many(targets,now_ns=1_000_000_000)==scalar
+    stale=[ray.support(target,now_ns=1_700_000_001)
+           for target in targets]
+    assert ray.support_many(targets,now_ns=1_700_000_001)==stale
+
 def lead():return dict(id=1,center_xy=(35.,0.),velocity_xy_mps=(10/3.6,0.),vehicle_length_model_m=4.93,vehicle_width_model_m=2.12,heading_rad=0.,covariance=np.diag((.01,.01,.005,.005)).tolist(),observed_ns=1_000_000_000)
 
 def test_only_fresh_exact_owned_moving_pieces_use_timed_future_occupancy():
@@ -117,6 +130,31 @@ def test_timed_prediction_rejects_actual_body_conflict_and_stale_tracks():
     assert not result['ready'] and 'CONFLICT' in result['reason']
     t=lead();assert assess(points,(0.,0.,0.),20.,[t],body,now_ns=1_000_000_000,source_ns=1_000_000_000)['ready']
     assert not assess(points,(0.,0.,0.),20.,[t],body,now_ns=1_700_000_000,source_ns=1_000_000_000)['ready']
+
+def test_stale_track_needs_a_hard_speed_reachability_proof_to_be_irrelevant():
+    points=[(float(i),0.,0.) for i in range(121)];body=sonata_geometry()
+    far=dict(lead(),center_xy=(100.,0.),state_source_ns=1_650_000_000,
+        missed=True,motion='MOVING',road_motion_conditioned=True,
+        velocity_valid=True)
+    options=dict(now_ns=1_700_000_000,source_ns=1_650_000_000,
+        maximum_stale_track_speed_kmh=60.)
+    result=assess(points,(0.,0.,0.),20.,[far],body,**options)
+    assert result['ready']
+    proof=result['stale_track_reachability_proofs'][0]
+    assert proof['reason']=='D_STALE_TRACK_OUTSIDE_PHYSICAL_REACH'
+    assert not proof['stale_prediction_used_as_free_space']
+    near=dict(far,center_xy=(40.,0.))
+    blocked=assess(points,(0.,0.,0.),20.,[near],body,**options)
+    assert not blocked['ready']
+    assert blocked['reason']=='D_TRAFFIC_TRACK_STALE'
+    assert blocked['stale_track_reachability']['reason']==\
+        'D_STALE_TRACK_CAN_REACH_TIMED_SWEEP'
+    too_fast=dict(far,velocity_xy_mps=(20.,0.))
+    assert not assess(points,(0.,0.,0.),20.,[too_fast],body,**options)['ready']
+    # The packet source itself never receives this exception.
+    assert assess(points,(0.,0.,0.),20.,[far],body,now_ns=1_700_000_000,
+        source_ns=900_000_000,maximum_stale_track_speed_kmh=60.)['reason']==\
+        'D_TRAFFIC_SOURCE_STALE'
 
 def test_road_motion_keeps_acceleration_response_but_reduces_lateral_noise_and_accepts_a_real_turn():
     from edgenode_dynamic_overtake.road_kinematics import RoadObstacleTracking
@@ -346,12 +384,15 @@ def test_rear_cloud_waits_for_later_source_pose_and_attitude_without_inventing_a
     from edgenode_dynamic_overtake.rear_sensing import RearSensingNode,decode_scene
     worker=RearSensingNode.__new__(RearSensingNode);ns=2_000_000_000
     worker.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=ns+100_000_000))
-    worker.ego=EgoHistory();worker.pending={};worker.frames={};worker.attitudes=deque();worker.errors=0
+    worker.ego=EgoHistory();worker.pending={};worker.prepared={};worker.frames={};worker.attitudes=deque();worker.errors=0
     h=Header();h.stamp.sec=2;h.frame_id='d_roof_lidar';cloud=create_cloud_xyz32(h,[[-10.,3.,-2.],[-20.,6.,-4.]])
     worker.cloud('roof',cloud);worker.process();assert ('roof',ns) in worker.pending and not worker.frames
+    worker.attitudes.append((ns,0.,0.));worker.process()
+    assert ('roof',ns) in worker.pending and ('roof',ns) in worker.prepared and not worker.frames
     worker.ego.add(ns-20_000_000,(10.,20.,0.),5.);worker.ego.add(ns+20_000_000,(10.2,20.,0.),5.)
-    worker.attitudes.append((ns,0.,0.));worker.process();assert not worker.pending and worker.errors==0
+    worker.process();assert not worker.pending and not worker.prepared and worker.errors==0
     row=worker.frames['roof'];assert row['source_ns']==ns and row['ego_source_pose']==pytest.approx((10.1,20.,0.))
+    assert row['azimuth_sorted'] is True
     restored=decode_scene(dict(sensors=[row],auxiliary_ready=True));ray=restored['rear_sensors'][0]['ray']
     assert ray.source_ns==ns and np.array_equal(ray.xyz,np.array([[-10.,3.,-2.],[-20.,6.,-4.]])[np.argsort(np.arctan2([3.,6.],[-10.,-20.]))])
 
@@ -397,9 +438,12 @@ def test_on_demand_main_cdr_is_deserialized_only_after_a_fresh_request():
     worker.attitudes.append((ns,0.,0.))
     worker.request(String(data=json.dumps(dict(
         published_ns=ns+100_000_000,required=True))))
+    events=[];worker.pub=object()
+    worker.publish=lambda **kwargs:events.append(kwargs)
     worker.process()
     assert worker.main_raw_latest is None and not worker.pending
     assert worker.frames['main']['source_ns']==ns and worker.errors==0
+    assert events==[dict(archive=False,drain=True)]
 
 def test_speed_envelope_also_rejects_a_rear_vehicle_which_only_conflicts_at_lower_ego_speed():
     body=sonata_geometry();points=[(float(i),0.,0.) for i in range(81)];track=lead()
@@ -464,6 +508,17 @@ def test_exact_unknown_shape_outside_route_does_not_apply_legacy_five_kmh_cap():
     owner=dict(owner,center_xy=(20.2,.95),source_footprints_raw=[near])
     assert planner._forward_uncertainty(
         dict(value,tracks=[owner]),None,pose,route)
+    # A current raw-only track uses the same exact corridor proof.  It may
+    # preserve NORMAL speed off-route, but a same-lane shape must keep the
+    # conservative reacquisition cap until motion classification matures.
+    raw_only=dict(owner,motion='UNKNOWN',usable=False,velocity_valid=False,
+        center_xy=(20.2,2.25),source_footprints_raw=[outside])
+    assert not planner._forward_uncertainty(
+        dict(value,tracks=[raw_only]),None,pose,route)
+    raw_only=dict(raw_only,center_xy=(20.2,.95),
+        source_footprints_raw=[near])
+    assert planner._forward_uncertainty(
+        dict(value,tracks=[raw_only]),None,pose,route)
     # A MOVING actor never consumes the UNKNOWN-only relaxation.
     owner=dict(owner,motion='MOVING',center_xy=(20.2,2.25),
         source_footprints_raw=[outside])
@@ -509,7 +564,7 @@ def test_late_lane_position_is_safe_infeasibility_and_native_tail_covers_timed_h
     assert m['points'][-1][0]==pytest.approx(m['return_end_s']+m['native_handoff_tail_m'])
 
 
-def test_queued_rear_admission_precedes_planning_and_late_old_callback_cannot_roll_source_back(monkeypatch):
+def test_independent_rear_ingress_uses_process_worker_without_mutating_planning_state(monkeypatch):
     import json,threading
     from concurrent.futures import Future
     from std_msgs.msg import String
@@ -517,8 +572,13 @@ def test_queued_rear_admission_precedes_planning_and_late_old_callback_cannot_ro
     node=module.DynamicPlanningNode.__new__(module.DynamicPlanningNode)
     node._d_input_lock=threading.RLock();node._d_drained=0;node.traffic={'source_stamp_ns':1_900_000_000,'tracker_session_id':'test'};node.rear={};node.rear_history=module.RearHistory();node.rear_errors=0
     node._d_rear_wire=None;node._d_rear_wire_published_ns=0
-    node._d_rear_decode_future=None;node._d_rear_decode_source_ns=None
-    node._d_rear_decode_completed=0
+    node._d_rear_wire_fault=False;node._d_rear_wire_lock=threading.Lock()
+    node._d_rear_decode_future=None;node._d_rear_decode_key=None
+    node._d_rear_decode_completed=0;node._d_rear_decode_required=False
+    node._d_rear_decode_lock=threading.RLock()
+    node._d_rear_decode_condition=threading.Condition(
+        node._d_rear_decode_lock)
+    node._d_rear_decoded_inbox=None;node._d_rear_ingress_decoding=False
     now=2_000_000_000
     node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now))
     monkeypatch.setattr(module,'implementation_sha256',lambda:'test')
@@ -528,28 +588,92 @@ def test_queued_rear_admission_precedes_planning_and_late_old_callback_cannot_ro
         def __init__(self):self.values=[]
         def submit(self,fn,value):
             self.values.append(value);future=Future();future.set_result(fn(value));return future
-    executor=Executor();node.avoidance_planner=SimpleNamespace(_proposal_executor=executor)
+    executor=Executor();node._d_rear_decode_executor=executor
+    class ProposalExecutor:
+        def submit(self,*args):pytest.fail(
+            'rear ingress must not compete with immutable proposal work')
+    node.avoidance_planner=SimpleNamespace(_proposal_executor=ProposalExecutor())
     requests=[];node._d_rear_request_pub=SimpleNamespace(
         publish=lambda msg:requests.append(json.loads(msg.data)))
-    class Handle:
-        def __init__(self,msg):self.msg=msg
-        def __enter__(self):return self
-        def __exit__(self,*args):pass
-        def take_message(self,*args):message=self.msg;self.msg=None;return (message,None) if message is not None else None
     old=scene(now-300_000_000,now-700_000_000);new=scene(now-10_000_000,now-100_000_000)
     node.rear_scene(old);assert not node.coverage()['auxiliary_ready']
-    node.d_rear_sub=SimpleNamespace(handle=Handle(new),msg_type=String,raw=False)
-    node.drain_d_inputs();node._advance_rear_decode(False)
+    node.rear_scene(new);node._advance_rear_decode(False)
     assert not node.coverage()['auxiliary_ready'] and not executor.values
-    node._advance_rear_decode(True);node._advance_rear_decode(True)
-    assert node.coverage()['auxiliary_ready'] and node._d_drained==1
+    node._d_rear_decode_required=True
+    assert node._queue_rear_decode_from_ingress(json.loads(new.data))
+    assert node.rear=={} # Decoded mailbox is still private to Planning owner.
+    assert node._d_rear_decoded_inbox is not None
+    node._advance_rear_decode(True)
+    assert node.coverage()['auxiliary_ready'] and node._d_drained==0
+    assert executor.values==[json.loads(new.data)]
+    # A transport heartbeat over the same immutable source is not another
+    # physical frame and must not consume the isolated decode worker.
+    heartbeat=scene(now,now-100_000_000)
+    node.rear_scene(heartbeat);node._advance_rear_decode(True)
     assert executor.values==[json.loads(new.data)]
     node.rear_scene(old);assert node.rear['auxiliary_source_ns']==now-100_000_000
-    node.rear_scene(scene(now,now-700_000_000))
+    node.rear_scene(scene(now+1,now-700_000_000))
     node._advance_rear_decode(True);node._advance_rear_decode(True)
     assert not node.coverage()['auxiliary_ready']
     assert requests[0]['required'] is False and any(
         request['required'] is True for request in requests[1:])
+
+
+def test_rear_ingress_continues_with_latest_wire_before_owner_collection(monkeypatch):
+    import json,threading
+    from concurrent.futures import Future
+    from std_msgs.msg import String
+    import edgenode_dynamic_overtake.node as module
+    node=module.DynamicPlanningNode.__new__(module.DynamicPlanningNode)
+    node.traffic={'source_stamp_ns':1_900_000_000,
+        'tracker_session_id':'test'}
+    node.rear={};node.rear_history=module.RearHistory();node.rear_errors=0
+    node._d_rear_wire=None;node._d_rear_wire_published_ns=0
+    node._d_rear_wire_fault=False;node._d_rear_wire_lock=threading.Lock()
+    node._d_rear_decode_future=None;node._d_rear_decode_key=None
+    node._d_rear_decode_completed=0;node._d_rear_decode_required=True
+    node._d_rear_decode_lock=threading.RLock()
+    node._d_rear_decode_condition=threading.Condition(
+        node._d_rear_decode_lock)
+    node._d_rear_decoded_inbox=None;node._d_rear_ingress_decoding=False
+    node._d_rear_commit_wait_after_source_ns=None
+    node._d_source_wakeup=None
+    node.get_clock=lambda:SimpleNamespace(
+        now=lambda:SimpleNamespace(nanoseconds=2_000_000_000))
+    monkeypatch.setattr(module,'implementation_sha256',lambda:'test')
+    def decoded(value):
+        return dict(evidence_published_ns=value['published_ns'],
+            auxiliary_source_ns=value['auxiliary_source_ns'],
+            auxiliary_ready=True,auxiliary_groups=[],rear_sensors=[dict(
+                name='d_roof_hdl64',ray=RaySupport([[-10.,0.,-2.]],
+                    value['auxiliary_source_ns']))])
+    class Executor:
+        def __init__(self):self.jobs=[]
+        def submit(self,fn,value):
+            future=Future();self.jobs.append((future,value));return future
+    executor=Executor();node._d_rear_decode_executor=executor
+    node.avoidance_planner=SimpleNamespace(_proposal_executor=None)
+    node._d_rear_request_pub=SimpleNamespace(publish=lambda msg:None)
+    def scene(pub,source):
+        return String(data=json.dumps(dict(implementation_sha256='test',
+            published_ns=pub,auxiliary_source_ns=source,
+            auxiliary_ready=True)))
+    first=scene(1_950_000_000,1_940_000_000)
+    latest=scene(1_990_000_000,1_980_000_000)
+    node.rear_scene(first)
+    assert len(executor.jobs)==1
+    node.rear_scene(latest)
+    assert len(executor.jobs)==1
+    first_future,first_value=executor.jobs[0]
+    first_future.set_result(decoded(first_value))
+    assert len(executor.jobs)==2
+    assert node.rear=={}
+    latest_future,latest_value=executor.jobs[1]
+    assert latest_value==json.loads(latest.data)
+    latest_future.set_result(decoded(latest_value))
+    assert node._d_rear_decoded_inbox['auxiliary_source_ns']==1_980_000_000
+    node._advance_rear_decode(True)
+    assert node.rear['auxiliary_source_ns']==1_980_000_000
 
 
 def test_lane_clearance_uses_more_space_without_shrinking_vehicle_or_uncertainty():
@@ -860,14 +984,58 @@ def test_d_control_cap_is_scoped_to_dynamic_control_cycle_and_preserves_normal_s
             lambda self:hold_targets.append(self.target_speed_kmh))
         node.current_speed_kmh=1.4;node.target_speed_kmh=0.
         node.d_debug(String(data=json.dumps(dict(selected_strategy='DYNAMIC_OVERTAKE',
-            state='RETURN',blocked=False,kinematic_time_hold=True))))
+            state='RETURN',blocked=False,kinematic_time_hold=True,
+            committed_path_braking_hold=True))))
         node.control_loop()
         assert hold_targets==[.051] and node.target_speed_kmh==0.
+        node.d_debug(String(data=json.dumps(dict(
+            selected_strategy='DYNAMIC_OVERTAKE',state='AVOID_ENTRY',
+            blocked=False,kinematic_time_hold=False,
+            committed_path_braking_hold=True))))
+        node.control_loop()
+        assert hold_targets[-1]==.051 and node.target_speed_kmh==0.
         node.current_speed_kmh=.1;node.control_loop()
         assert hold_targets[-1]==0. and node.target_speed_kmh==0.
         node.d_debug(String(data='invalid'));assert node._d_active
         node.d_debug(String(data='{"selected_strategy":"NORMAL"}'));assert not node._d_active
         assert not node._d_time_hold_path_steering
+        assert not node._d_committed_path_braking_hold
+    finally:node.destroy_node();rclpy.shutdown()
+
+
+def test_phase_f_preparation_brake_settles_without_weakening_safety_braking():
+    from edgenode_dynamic_overtake.guarded_control import (\
+        phase_f_preparation_brake_limit)
+    assert phase_f_preparation_brake_limit(30.,30.9,.8)==.08
+    assert phase_f_preparation_brake_limit(30.,33.7,.8)==.08
+    assert .08<phase_f_preparation_brake_limit(30.,35.,.8)<.8
+    assert phase_f_preparation_brake_limit(30.,36.,.8)==.8
+    assert phase_f_preparation_brake_limit(30.,29.,.8)==.8
+
+
+def test_phase_f_preparation_brake_scope_requires_exact_nonblocked_normal_target(monkeypatch):
+    import json,rclpy
+    from std_msgs.msg import String
+    from edgenode_control.control_node import ControlNode
+    from edgenode_dynamic_overtake.guarded_control import GuardedControl
+    rclpy.init();node=GuardedControl();seen=[]
+    try:
+        def observe(self):
+            seen.append(self.get_parameter('max_brake_cmd').value)
+        monkeypatch.setattr(ControlNode,'control_loop',observe)
+        node.current_speed_kmh=33.7;node.target_speed_kmh=30.
+        node.d_debug(String(data=json.dumps(dict(selected_strategy='NORMAL',
+            state='NORMAL',blocked=False,
+            phase_f_longitudinal_preparation=True,
+            phase_f_preparation_target_kmh=30.))))
+        node.control_loop();assert seen[-1]==.08
+        node.target_speed_kmh=20.;node.control_loop();assert seen[-1]==.8
+        node.target_speed_kmh=30.
+        node.d_debug(String(data=json.dumps(dict(selected_strategy='NORMAL',
+            state='NORMAL',blocked=True,
+            phase_f_longitudinal_preparation=True,
+            phase_f_preparation_target_kmh=30.))))
+        node.control_loop();assert seen[-1]==.8
     finally:node.destroy_node();rclpy.shutdown()
 
 
@@ -1232,10 +1400,32 @@ def test_rear_history_selects_one_real_source_per_sensor_and_never_renews_age_or
     history.update([old,main],now-300_000_000,'one');history.update([new],now,'one')
     chosen=history.select(now-340_000_000,now,'one')
     assert {row['name'] for row in chosen}=={'roof','main'} and old in chosen and new not in chosen
+    # Inside the unchanged 200 ms correlation window, preserve the existing
+    # .4 s active reserve first and then choose the source closest to tracking.
+    # The tracking source itself is not copied or renewed.
+    bounded_old=frame('bounded',now-250_000_000)
+    bounded_new=frame('bounded',now-50_000_000)
+    history.update([bounded_old,bounded_new],now,'one')
+    bounded=history.select(now-150_000_000,now,'one',
+        minimum_remaining_s=.4,maximum_age_s=.6)
+    assert bounded_new in bounded and bounded_old not in bounded
+    aligned=frame('aligned',now-180_000_000)
+    merely_newer=frame('aligned',now-50_000_000)
+    history.update([aligned,merely_newer],now,'one')
+    bounded=history.select(now-170_000_000,now,'one',
+        minimum_remaining_s=.4,maximum_age_s=.6)
+    assert aligned in bounded and merely_newer not in bounded
+    # A final physical sweep can request its measured compute headroom in
+    # addition to the unchanged .4 s commit reserve. The same exact tracking
+    # correlation and .6 s freshness bounds then select the newer real epoch.
+    proof_ready=history.select(now-170_000_000,now,'one',
+        minimum_remaining_s=.46,maximum_age_s=.6)
+    assert merely_newer in proof_ready and aligned not in proof_ready
     assert history.select(now-340_000_000,now,'two')==[]
     # Repeated delivery of the same old source cannot extend its .6s life.
     history.update([old],now+300_000_000,'one')
-    assert not history.select(old['ray'].source_ns,now+300_000_000,'one')
+    assert all(row['name']!='roof' for row in history.select(
+        old['ray'].source_ns,now+300_000_000,'one'))
     history.update([new],now,'two')
     assert history.select(old['ray'].source_ns,now,'two')==[]
 
@@ -1344,7 +1534,8 @@ def test_nominal_return_reserve_is_bounded_by_real_source_age_and_covariance_wit
     assert plan['return_end_s']+plan['native_handoff_tail_m']<=160.
 
 
-@pytest.mark.parametrize('failure',['normal','body','path','rollout','normal_exception',None])
+@pytest.mark.parametrize('failure',['normal','body','path','rollout',
+    'rear_budget','normal_exception',None])
 def test_serial_admission_requires_every_unchanged_safety_gate_in_one_geometry_thread(monkeypatch,failure):
     import threading,time
     from copy import deepcopy
@@ -1357,6 +1548,12 @@ def test_serial_admission_requires_every_unchanged_safety_gate_in_one_geometry_t
     pair=LanePair([(0.,0.,0.),(140.,0.,0.)],[(0.,3.5,0.),(140.,3.5,0.)],[('native','adjacent')],'left',[140.])
     points=[(0.,0.,0.),(140.,0.,0.)];node.body=body;node.config=config
     node._proposal_generation=1;node.network=SimpleNamespace(road_corridor=None);node.dynamic_debug={};node.dynamic=None;node.state='NORMAL';node.entry_commits=0
+    rear_commits=[];refreshes=[];node._rear_commit_proof=None
+    node.rear_commit_admitter=lambda:rear_commits.append(
+        node._rear_commit_proof) is None and failure!='rear_budget'
+    node.rear_evidence_refresher=lambda:(
+        refreshes.append('before_final_physical_proof') or
+        dict(adopted_newer_epoch=True))
     node._map_sweep_cache={};node._fixed_sweep_cache={};owner=threading.get_ident()
     node._map_identity=lambda:'map';node._geometry_context=lambda:'geometry';node._rear_proof=lambda *args:dict(proven=True)
     def normal(*args,**kwargs):
@@ -1386,27 +1583,39 @@ def test_serial_admission_requires_every_unchanged_safety_gate_in_one_geometry_t
     assert finished.is_set() and value==saved
     assert (node.dynamic is not None) is (failure is None)
     assert node.entry_commits==(1 if failure is None else 0)
+    assert refreshes==(['before_final_physical_proof']
+        if failure in ('rear_budget',None) else [])
+    if failure=='rear_budget':
+        assert len(rear_commits)==1 and rear_commits[0]['proven']
+        assert node.dynamic_debug['proposal_rejected']==\
+            'D_FINAL_REAR_SOURCE_BUDGET_UNPROVEN'
+    elif failure is None:
+        assert len(rear_commits)==1 and rear_commits[0]['proven']
 
 
-@pytest.mark.parametrize('age,reason,expected',[(.5,'','DEFER'),(.39,'','DEFER'),(.2,'','NORMAL'),(.61,'SENSOR_SOURCE_STALE','NORMAL'),(.5,'SENSOR_FAULT','NORMAL')])
+@pytest.mark.parametrize('age,reason,expected',[(.5,'','DEFER'),(.39,'','DEFER'),(.2,'','PREPARATION'),(.61,'SENSOR_SOURCE_STALE','PREPARATION'),(.5,'SENSOR_FAULT','PREPARATION')])
 def test_follow_fallback_also_needs_compute_slack_and_never_defers_real_fault(monkeypatch,age,reason,expected):
     import edgenode_dynamic_overtake.node as module
     from edgenode_dynamic_overtake.deadline import ValidationBudget
     now=10_000_000_000;source=now-round(age*1e9);status=dict(source_stamp_ns=source,frame_received_ns=source,published_ns=now-10_000_000)
     guard=SimpleNamespace(max_age_ns=600_000_000,timeout_ns=600_000_000,matched=(status,[],now-100_000_000,now-100_000_000),status=status,steady_time_ns=lambda:now)
     planner=SimpleNamespace(dynamic=None,state='NORMAL',lateral_admission_allowed=True)
-    node=SimpleNamespace(rear={},sensor_guard=guard,latest_pose_stamp_ns=now-20_000_000,traffic=dict(ready=True,source_stamp_ns=source,tracks=[dict(motion='MOVING')]),_sensor_pause=None,sensor_reason=lambda ns:reason,coverage=lambda:dict(auxiliary_ready=True,auxiliary_source_ns=source,evidence_published_ns=now-10_000_000,rear_sensors=[]),avoidance_planner=planner,get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now)),get_parameter=lambda name:SimpleNamespace(value=True),drain_d_inputs=lambda:None,_d_deadline_deferrals=0,_d_deadline_state={},_d_plan_costs={'normal':ValidationBudget(.27,.25),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)})
+    node=SimpleNamespace(rear={},sensor_guard=guard,latest_pose_stamp_ns=now-20_000_000,traffic=dict(ready=True,source_stamp_ns=source,tracks=[dict(motion='MOVING')]),_sensor_pause=None,sensor_reason=lambda ns:reason,coverage=lambda:dict(auxiliary_ready=True,auxiliary_source_ns=source,evidence_published_ns=now-10_000_000,rear_sensors=[]),avoidance_planner=planner,get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now)),get_parameter=lambda name:SimpleNamespace(value=True),drain_d_inputs=lambda:None,_advance_rear_decode=lambda required:None,_d_deadline_deferrals=0,_d_deadline_state={},_d_plan_costs={'normal':ValidationBudget(.27,.25),'preparation':ValidationBudget(.27,.25),'admission':ValidationBudget(.18,.14),'active':ValidationBudget(.20,.22),'follow':ValidationBudget(.14,.12)})
     calls=[]
     monkeypatch.setattr(module.PlanningNode,'drain_atomic_vehicle_state',lambda self:None)
     monkeypatch.setattr(module.PlanningNode,'drain_atomic_sensor',lambda self:None)
-    monkeypatch.setattr(module.PlanningNode,'plan',lambda self:calls.append('NORMAL' if planner.lateral_admission_allowed else 'FOLLOW'))
+    monkeypatch.setattr(module.PlanningNode,'plan',lambda self:calls.append(
+        'PREPARATION' if getattr(planner,'preparation_only',False) else
+        ('NORMAL' if planner.lateral_admission_allowed else 'FOLLOW')))
     module.DynamicPlanningNode.plan_with_deadline(node)
     assert calls==([] if expected=='DEFER' else [expected])
     assert status['source_stamp_ns']==source and planner.lateral_admission_allowed
     if expected=='DEFER':
         assert node._d_deadline_state['follow_deferred']
         assert not node._d_plan_costs['follow'].costs
-    elif expected=='FOLLOW':assert node._d_plan_costs['follow'].costs
+    elif expected=='PREPARATION':
+        assert node._d_plan_costs['preparation'].costs
+        assert not node._d_plan_costs['follow'].costs
 
 
 def test_extra_hold_opportunity_preserves_finite_native_tail_and_live_gap_requirement():
@@ -1537,3 +1746,18 @@ def test_after_cancel_normal_follow_gets_a_fresh_transaction_before_optional_adm
     monkeypatch.setattr(module,'should_defer_raw',lambda self,ns,budget:(True,.05))
     module.DynamicPlanningNode.plan_with_deadline(node)
     assert calls==['FOLLOW','OPTIONAL'] and node._d_follow_before_optional # no freshness slack grants no command
+
+
+def test_rear_proof_budget_learns_only_uncached_successful_physical_sweeps():
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    planner=DynamicPlanner.__new__(DynamicPlanner);observed=[]
+    results=iter((dict(proven=True),
+        dict(proven=True,transaction_rear_certificate_reused=True),
+        dict(proven=False)))
+    planner._rear_proof=lambda *args,**kwargs:next(results)
+    planner.rear_evidence_cost_observer=observed.append
+
+    assert planner._observed_rear_proof('fresh')['proven']
+    assert planner._observed_rear_proof('cached')['proven']
+    assert not planner._observed_rear_proof('failed')['proven']
+    assert len(observed)==1 and observed[0]>=0.

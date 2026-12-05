@@ -123,12 +123,27 @@ def test_slow_first_rpc_still_gets_one_bounded_followup_snapshot():
         lambda *_:next(sources),Clock([
             950_000_000,1_050_000_000,1_150_000_000,1_250_000_000]),{},
         wait_for_retry=waits.append,
-        monotonic=Clock([0.,.2,.21]))
+        monotonic=Clock([0.,.2]))
     assert interval==[1_150_000_000,1_250_000_000]
     assert proof['selected_attempt']==2
     assert len(proof['attempts'])==2
-    assert proof['actual_retry_elapsed_s']==pytest.approx(.21)
-    assert waits==[]
+    assert proof['actual_retry_elapsed_s']==pytest.approx(.2)
+    assert waits==[.02]
+    assert proof['configured_retry_wait_total_s']==.02
+
+
+def test_slow_first_rpc_accepts_same_source_only_when_followup_proves_it_fresh():
+    source=1_450_000_000
+    waits=[]
+    _,interval,proof=time_matched_inventory(
+        lambda *_:inventory(source),Clock([
+            900_000_000,1_500_000_000,1_460_000_000,1_480_000_000]),{},
+        wait_for_retry=waits.append,monotonic=Clock([0.,.2]))
+    assert interval==[1_460_000_000,1_480_000_000]
+    assert proof['selected_attempt']==2
+    assert proof['selected_midpoint_error_s']==.02
+    assert proof['unique_source_candidates']==1
+    assert proof['hard_limit_s']==.15 and waits==[.02]
 
 
 def test_exact_hard_limit_is_rejected_and_proof_is_structured():

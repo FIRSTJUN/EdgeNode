@@ -19,6 +19,11 @@
     lookahead_preview_time_sec: 0.8
     max_accel_cmd: 0.6
     max_brake_cmd: 0.8
+    low_speed_control_threshold_kmh: 10.0
+    low_speed_current_margin_kmh: 2.0
+    low_speed_max_accel_cmd: 0.3
+    low_speed_max_brake_cmd: 0.2
+    low_speed_derivative_scale: 0.0
     max_front_steer_normalized: 0.7
     max_wheel_angle_rad: 0.610865
     normal_lookahead_heading_budget_rad: 0.25

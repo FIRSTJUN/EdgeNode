@@ -6,7 +6,8 @@ from edgenode_dynamic_overtake.source_retry import run_with_source_retry
 
 def test_obstacle_worker_affinity_is_disjoint_and_keeps_owner_capacity():
     from edgenode_dynamic_overtake.node import (
-        partition_obstacle_worker_affinity,split_obstacle_worker_affinity)
+        partition_obstacle_worker_affinity,split_obstacle_worker_affinity,
+        split_maneuver_worker_affinity,split_rear_decode_affinity)
     owner,workers=partition_obstacle_worker_affinity((7,4,6,5))
     assert owner==(4,5) and workers==(6,7)
     assert set(owner).isdisjoint(workers)
@@ -14,7 +15,62 @@ def test_obstacle_worker_affinity_is_disjoint_and_keeps_owner_capacity():
     assert maneuver==(6,) and proposal==(7,)
     assert set(maneuver).isdisjoint(proposal)
     assert partition_obstacle_worker_affinity((4,5,6))==((4,5),(6,))
+    assert split_rear_decode_affinity((4,5),(6,))==((4,),(5,))
+    assert split_rear_decode_affinity((4,),(6,))==((4,),(6,))
+    owner,workers=partition_obstacle_worker_affinity((2,3,4,5,6,7))
+    assert owner==(2,3,4) and workers==(5,6,7)
+    maneuver,proposal=split_obstacle_worker_affinity(workers)
+    assert maneuver==(5,6) and proposal==(7,)
+    geometry,live=split_maneuver_worker_affinity(maneuver)
+    assert geometry==(5,) and live==(6,)
+    assert set(geometry).isdisjoint(live)
     with pytest.raises(ValueError):partition_obstacle_worker_affinity((4,))
+
+
+def test_source_ready_wait_includes_rear_commit_without_granting_permission():
+    from edgenode_dynamic_overtake.node import \
+        waiting_for_source_ready_validation
+    owner=SimpleNamespace(_d_waiting_for_validation_source=False,
+        _d_rear_commit_wait_after_source_ns=None)
+    assert not waiting_for_source_ready_validation(owner)
+    owner._d_rear_commit_wait_after_source_ns=123
+    assert waiting_for_source_ready_validation(owner)
+    owner._d_rear_commit_wait_after_source_ns=None
+    owner._d_waiting_for_validation_source=True
+    assert waiting_for_source_ready_validation(owner)
+
+
+def test_source_ready_wait_includes_tracking_full_plan_validation():
+    from edgenode_dynamic_overtake.node import \
+        waiting_for_source_ready_validation
+    hold=SimpleNamespace(validation_required=False)
+    owner=SimpleNamespace(_d_waiting_for_validation_source=False,
+        _d_rear_commit_wait_after_source_ns=None,_d_tracking_hold=hold)
+    assert not waiting_for_source_ready_validation(owner)
+    hold.validation_required=True
+    assert waiting_for_source_ready_validation(owner)
+
+
+def test_rear_commit_retry_requires_new_rear_and_original_generations():
+    from edgenode_dynamic_overtake.node import rear_commit_sources_ready
+    assert not rear_commit_sources_ready(100,101,200,200)
+    assert not rear_commit_sources_ready(100,100,200,201)
+    assert rear_commit_sources_ready(100,101,200,201)
+
+
+def test_rear_decode_stays_current_for_dynamic_evidence_without_a_proposal():
+    from edgenode_dynamic_overtake.node import \
+        rear_decode_required_for_obstacle_work
+    planner=SimpleNamespace(dynamic=None,_proposal_future=None,
+        _proposal_refresh_future=None)
+    assert not rear_decode_required_for_obstacle_work(
+        planner,dict(tracks=[]))
+    assert rear_decode_required_for_obstacle_work(
+        planner,dict(tracks=[dict(motion='MOVING')]))
+    assert rear_decode_required_for_obstacle_work(
+        planner,dict(tracks=[dict(motion='UNKNOWN')]))
+    assert not rear_decode_required_for_obstacle_work(
+        planner,dict(tracks=[dict(motion='STATIC')]))
 
 
 def test_owner_affinity_covers_existing_ros_and_dds_threads(monkeypatch):
@@ -75,8 +131,9 @@ def test_real_owner_budget_deferral_then_new_original_admission_keeps_both_sourc
         coverage=lambda:dict(auxiliary_ready=True,auxiliary_source_ns=n.traffic['source_stamp_ns'],
             evidence_published_ns=now-10_000_000,rear_sensors=[]),get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now)),
         get_parameter=lambda name:SimpleNamespace(value=True),drain_d_inputs=lambda:None,
+        _advance_rear_decode=lambda required:None,
         _d_deadline_deferrals=0,_d_deadline_state={},_d_plan_costs={key:ValidationBudget(initial,minimum)
-            for key,initial,minimum in [('normal',.18,.16),('active',.20,.22),('follow',.14,.12)]},
+            for key,initial,minimum in [('normal',.18,.16),('preparation',.18,.16),('admission',.18,.14),('active',.20,.22),('follow',.14,.12)]},
         _phase_b_plan_timer=Timer(),_phase_b_period_s=.1,_d_source_retry_period_s=.02)
     n.plan_with_deadline=lambda:module.DynamicPlanningNode.plan_with_deadline(n)
     calls=[]
@@ -119,7 +176,8 @@ def test_static_normal_uses_measured_full_budget_without_follow_substitution(
             evidence_published_ns=now-10_000_000,rear_sensors=[]),
         get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=now)),
         get_parameter=lambda name:SimpleNamespace(value=True),
-        drain_d_inputs=lambda:None,_d_deadline_deferrals=0,
+            drain_d_inputs=lambda:None,_advance_rear_decode=lambda required:None,
+            _d_deadline_deferrals=0,
         _d_deadline_state={},_d_plan_costs={
             key:ValidationBudget(initial,minimum)
             for key,initial,minimum in [('normal',.38,.38),

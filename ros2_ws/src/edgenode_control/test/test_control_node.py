@@ -580,6 +580,47 @@ class ControlNodeTest(unittest.TestCase):
         self.assertEqual(command.accel, 0.0)
         self.assertAlmostEqual(command.brake, min(-expected_pedal, 0.8))
 
+    def test_opt_in_low_speed_control_bounds_pedals_and_removes_derivative_kick(self):
+        self.parameters.update(low_speed_control_threshold_kmh=10.,
+            low_speed_current_margin_kmh=2.,low_speed_max_accel_cmd=.3,
+            low_speed_max_brake_cmd=.2,low_speed_derivative_scale=0.)
+        self.node.target_speed_cb(Float32(data=5.))
+        first=EgoVehicleStatus();first.header.stamp.sec=10
+        first.velocity.x=4./3.6;self.node.status_cb(first)
+        self.now+=100_000_000;self.feed_inputs()
+        self.node.target_speed_cb(Float32(data=5.))
+        fast=EgoVehicleStatus();fast.header.stamp.sec=10
+        fast.header.stamp.nanosec=100_000_000
+        fast.velocity.x=8./3.6;self.node.status_cb(fast)
+        command=self.command()
+        self.assertEqual(command.accel,0.)
+        self.assertGreater(command.brake,0.)
+        self.assertLessEqual(command.brake,.2)
+
+        self.now+=100_000_000;self.feed_inputs()
+        self.node.target_speed_cb(Float32(data=5.))
+        stopped=EgoVehicleStatus();stopped.header.stamp.sec=10
+        stopped.header.stamp.nanosec=200_000_000
+        self.node.status_cb(stopped)
+        command=self.command()
+        self.assertGreater(command.accel,0.)
+        self.assertLessEqual(command.accel,.3)
+        self.assertEqual(command.brake,0.)
+
+    def test_low_speed_option_never_weakens_explicit_stop_or_high_speed_braking(self):
+        self.parameters.update(low_speed_control_threshold_kmh=10.,
+            low_speed_current_margin_kmh=2.,low_speed_max_accel_cmd=.3,
+            low_speed_max_brake_cmd=.2,low_speed_derivative_scale=0.)
+        status=EgoVehicleStatus();status.velocity.x=30./3.6
+        self.node.status_cb(status)
+        self.node.target_speed_cb(Float32(data=5.))
+        moving=self.command()
+        self.assertGreater(moving.brake,.2)
+        self.now+=100_000_000;self.feed_inputs();self.node.status_cb(status)
+        stopped=self.command()
+        self.assertEqual(stopped.accel,0.)
+        self.assertEqual(stopped.brake,.65)
+
 
 if __name__ == '__main__':
     unittest.main()

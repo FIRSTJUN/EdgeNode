@@ -25,14 +25,16 @@ def test_actual_short_rejection_and_fixed_long_causal_precision_oracle():
     data,old,new=original_failure();source=data['source_ns'];before=list(new.rows)
     assert old.estimate(source)is None and data['actual_short_estimate']is None
     value=new.estimate(source);assert value is not None
-    assert value['rate_std']==pytest.approx(.06942732552837505)
+    assert value['rate_std']==pytest.approx(.06144536145072433)
     assert value['uncertainty_model']==LONG_WINDOW
-    for key in ('rate','rate_std','position_arc_m','reported_speed_source_integral_m',
-                'first_source_bracket_ns','last_source_bracket_ns','source_segments'):
-        assert value[key]==data['fixed_long_measurement'][key]
+    original_long=value['original_long_window_forecast_floor']
+    assert original_long==data['fixed_long_measurement']
     short=value['short_window_forecast_floor']
     assert short==data['original_short_measurement']
     assert short['rate_std']>.15
+    assert value['rate_std']<=.15
+    assert value['future_rate_std']>=original_long['future_rate_std']*(
+        value['rate']/original_long['rate'])**2
     assert value['future_rate_std']>=short['future_rate_std']*(value['rate']/short['rate'])**2
     assert list(new.rows)==before==list(old.rows)
     assert max(ns for ns,_,_ in new.rows)==data['latest_available_source_ns']
@@ -40,15 +42,16 @@ def test_actual_short_rejection_and_fixed_long_causal_precision_oracle():
 
 def test_longest_fixed_window_cannot_search_for_a_favorable_shorter_one():
     h=KinematicTimeHistory(uncertainty_model=LONG_WINDOW);origin=1_000_000_000;position=0.
-    for i in range(19):
+    for i in range(25):
         if i:position+=5*.1*(.1 if i<=3 else 1.)
         h.add(origin+i*100_000_000,(position,0.),5.)
-    assert h.measure(origin+300_000_000,origin+1_800_000_000)['rate_std']<.15
-    assert h.measure(origin,origin+1_800_000_000)['rate_std']>.15
-    assert h.estimate(origin+1_800_000_000)is None
+    source=origin+2_400_000_000
+    assert h.measure(origin+300_000_000,source)['rate_std']<.15
+    assert h.measure(origin,source)['rate_std']>.15
+    assert h.estimate(source)is None
 
 
-def test_actual_20261124_long_precision_failure_retains_original_refusal():
+def test_actual_20261124_long_precision_failure_uses_strict_longer_precision():
     data=json.loads((Path(__file__).parent/'data/d100-actual-long-time-rejection-20261124.json').read_text())
     h=KinematicTimeHistory(uncertainty_model=LONG_WINDOW)
     for ns,position,speed in data['history']:
@@ -60,12 +63,19 @@ def test_actual_20261124_long_precision_failure_retains_original_refusal():
     assert measured==data['fixed_long_measurement']
     assert measured['rate_std']==pytest.approx(.2020086031669131)
     assert measured['rate_std']>.15
-    assert h.estimate(source) is data['recorded_kinematic_time'] is None
+    value=h.estimate(source)
+    assert data['recorded_kinematic_time'] is None and value is not None
+    assert value['rate_std']==pytest.approx(.1148586405988343)
+    assert value['rate_std']<=.15
+    assert value['original_long_window_forecast_floor']==measured
     assert reported_time_view(fixture(measured['rate'],measured['rate_std'])) is None
+    wire=fixture(value['rate'],value['rate_std'])
+    wire['source_stamp_ns']=source;wire['kinematic_time']=value
+    assert reported_time_view(wire) is not None
     assert list(h.rows)==before
 
 
-def test_actual_r2_hold_long_precision_failure_retains_point_one_five_refusal():
+def test_actual_r2_hold_preserves_old_failure_as_forecast_floor():
     data=json.loads((Path(__file__).parent/'data/d100-r2-kinematic-time-rejection-20261124.json').read_text())
     h=KinematicTimeHistory(uncertainty_model=LONG_WINDOW)
     for ns,position,speed in data['history']:
@@ -81,8 +91,15 @@ def test_actual_r2_hold_long_precision_failure_retains_point_one_five_refusal():
         measured['half_window_rate_contrast']+
         measured['quantization_rate_bound'])
     assert measured['rate_std']>.15
-    assert h.estimate(source) is data['recorded_kinematic_time'] is None
+    value=h.estimate(source)
+    assert data['recorded_kinematic_time'] is None and value is not None
+    assert value['rate_std']==pytest.approx(.13082746231900455)
+    assert value['rate_std']<=.15
+    assert value['original_long_window_forecast_floor']==measured
     assert reported_time_view(fixture(measured['rate'],measured['rate_std'])) is None
+    wire=fixture(value['rate'],value['rate_std'])
+    wire['source_stamp_ns']=source;wire['kinematic_time']=value
+    assert reported_time_view(wire) is not None
     assert list(h.rows)==before
 
 
@@ -232,24 +249,32 @@ def test_envelope_contains_both_original_two_sigma_ellipsoids(dimensions):
     assert np.isfinite(contain_shifted(np.eye(dimensions)*1e-30,singular,delta)).all()
 
 
-def new_and_short_view():
+def new_and_floor_views():
     data,_,h=original_failure();evidence=h.estimate(data['source_ns'])
     value=fixture(evidence['rate'],evidence['rate_std'])
     value['source_stamp_ns']=data['source_ns'];value['kinematic_time']=evidence
     before=deepcopy(value);converted=reported_time_view(value)
     assert converted is not None and value==before
-    new=converted['tracks'][0];short=deepcopy(new)
-    short['d_source_motion'].update(evidence['short_window_forecast_floor'])
-    short['d_source_motion'].pop('short_window_forecast_floor')
-    return value,new,short
+    new=converted['tracks'][0];floors={}
+    for name in ('original_long_window_forecast_floor',
+                 'short_window_forecast_floor'):
+        floor=deepcopy(new)
+        floor['d_source_motion'].update(evidence[name])
+        floor['d_source_motion'].pop('original_long_window_forecast_floor',None)
+        floor['d_source_motion'].pop('short_window_forecast_floor',None)
+        floors[name]=floor
+    return value,new,floors
 
 
 @pytest.mark.parametrize('age',[0.,.1,.3,.6])
 @pytest.mark.parametrize('seconds',[0.,.1,.5,1.,2.3])
-def test_actual_prediction_contains_full_short_window_forecast_and_mean_shift(age,seconds):
-    _,new,short=new_and_short_view()
+@pytest.mark.parametrize('floor_name',[
+    'original_long_window_forecast_floor','short_window_forecast_floor'])
+def test_actual_prediction_contains_every_previous_forecast_and_mean_shift(
+        age,seconds,floor_name):
+    _,new,floors=new_and_floor_views();floor=floors[floor_name]
     mean,covariance=projected_moments(new,seconds,age,1.5,.15)
-    old_mean,old_covariance=projected_moments(short,seconds,age,1.5,.15)
+    old_mean,old_covariance=projected_moments(floor,seconds,age,1.5,.15)
     assert np.linalg.eigvalsh(covariance-old_covariance).min()>-1e-9
     if seconds==0:
         np.testing.assert_array_equal(mean,old_mean)
@@ -263,10 +288,22 @@ def test_actual_prediction_contains_full_short_window_forecast_and_mean_shift(ag
 
 @pytest.mark.parametrize('mutation',['missing','source','std','future','span'])
 def test_missing_or_weakened_short_forecast_evidence_cannot_grant_permission(mutation):
-    value,_,_=new_and_short_view();short=value['kinematic_time']['short_window_forecast_floor']
+    value,_,_=new_and_floor_views();short=value['kinematic_time']['short_window_forecast_floor']
     if mutation=='missing':value['kinematic_time'].pop('short_window_forecast_floor')
     elif mutation=='source':short['last_source_ns']-=1
     elif mutation=='std':value['kinematic_time']['rate_std']=.1500000001
     elif mutation=='future':short['future_rate_std']=0.
     else:short['first_source_ns']=short['last_source_ns']-2_000_000_000
+    assert reported_time_view(value)is None
+
+
+@pytest.mark.parametrize('mutation',['missing','source','future','span'])
+def test_missing_or_weakened_former_long_forecast_cannot_grant_permission(mutation):
+    value,_,_=new_and_floor_views()
+    evidence=value['kinematic_time']
+    original=evidence['original_long_window_forecast_floor']
+    if mutation=='missing':evidence.pop('original_long_window_forecast_floor')
+    elif mutation=='source':original['last_source_ns']-=1
+    elif mutation=='future':original['future_rate_std']=0.
+    else:original['first_source_ns']=original['last_source_ns']-1_000_000_000
     assert reported_time_view(value)is None

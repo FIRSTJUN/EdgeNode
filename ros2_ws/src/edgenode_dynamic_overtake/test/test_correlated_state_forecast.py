@@ -70,7 +70,9 @@ def test_entire_known_joint_and_short_joint_two_sigma_ellipsoids_are_contained(a
     vals,axes=np.linalg.eigh(E);root=(axes*np.sqrt(np.maximum(vals,0.)))@axes.T
     L=np.linalg.cholesky(P);rng=np.random.default_rng(2026112328)
     yaw=a['heading_rad'];forward=np.array([math.cos(yaw),math.sin(yaw)]);left=np.array([-forward[1],forward[0]])
-    models=[o,o['short_window_forecast_floor']]
+    models=[o]+[o[name] for name in (
+        'original_long_window_forecast_floor','short_window_forecast_floor')
+        if name in o]
     q=max([.5*(age+t)**2]+[age**2/2+age*t/max(.2,m['rate']-2*m['future_rate_std'])+t*t/2 for m in models])
     center=np.asarray(a['center_xy'])+age*np.asarray(o['velocity_xy_mps'])+t*np.asarray(a['velocity_xy_mps'])
     shape=Polygon(projected_piece(a,t,age,1.5)).buffer(1e-8)
@@ -79,12 +81,16 @@ def test_entire_known_joint_and_short_joint_two_sigma_ellipsoids_are_contained(a
         source=L@z[:4];current=T@source+root@z[4:8]
         delta=current[:2]+age*source[2:]+t*current[2:]+q*(1.5*z[8]*forward+.15*z[9]*left)
         assert shape.covers(Point(center+delta))
-        short=o['short_window_forecast_floor'];r=short['rate'];velocity=np.asarray(o['velocity_xy_mps'])
-        # Explicit original short mean and shared source-state correlation.
-        delta=source[:2]+(age+t/r)*source[2:]+t*(velocity/r-np.asarray(a['velocity_xy_mps']))
-        delta+=t*short['future_rate_std']*velocity/r**2*z[4]
-        delta+=q*(1.5*z[8]*forward+.15*z[9]*left)
-        assert shape.covers(Point(center+delta))
+        for floor in (o[name] for name in (
+                'original_long_window_forecast_floor',
+                'short_window_forecast_floor') if name in o):
+            r=floor['rate'];velocity=np.asarray(o['velocity_xy_mps'])
+            # Explicit former-model mean and shared source-state correlation.
+            delta=source[:2]+(age+t/r)*source[2:]+t*(
+                velocity/r-np.asarray(a['velocity_xy_mps']))
+            delta+=t*floor['future_rate_std']*velocity/r**2*z[4]
+            delta+=q*(1.5*z[8]*forward+.15*z[9]*left)
+            assert shape.covers(Point(center+delta))
 
 
 @pytest.mark.parametrize('rate',[.25,.5,.8,1.,1.5,2.])
@@ -92,7 +98,7 @@ def test_legacy_full_body_floor_for_consistent_source_current_covariance(rate):
     from edgenode_dynamic_overtake.kinematic_time import SHARED_ENDPOINTS
     from edgenode_dynamic_overtake.traffic import _source_clock_projected_piece
     from shapely.affinity import translate
-    a=track();o=a['d_source_motion'];o.update(rate=rate,rate_std=.02,future_rate_std=.1,legacy_increment_scatter_std=.1,uncertainty_model=SHARED_ENDPOINTS);o.pop('short_window_forecast_floor',None)
+    a=track();o=a['d_source_motion'];o.update(rate=rate,rate_std=.02,future_rate_std=.1,legacy_increment_scatter_std=.1,uncertainty_model=SHARED_ENDPOINTS);o.pop('original_long_window_forecast_floor',None);o.pop('short_window_forecast_floor',None)
     T=np.diag([1.,1.,1/rate,1/rate]);P=np.asarray(o['covariance']);v=np.asarray(o['velocity_xy_mps']);s=np.r_[0.,0.,-v/rate**2]
     a['covariance']=(T@P@T.T+.1**2*np.outer(s,s)).tolist();a['velocity_xy_mps']=(v/rate).tolist()
     old=deepcopy(a);old.pop('d_source_motion');old.pop(TRACK_KEY);old['covariance']=P.tolist();old['velocity_xy_mps']=v.tolist()

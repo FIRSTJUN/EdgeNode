@@ -24,6 +24,22 @@ def test_only_new_original_while_waiting_posts_a_callback_without_running_plan()
                                   source_or_safety_deadlines_changed=False)
 
 
+def test_rear_epoch_wakeup_has_an_independent_monotonic_watermark():
+    events=[];callbacks=[]
+    def create(callback):
+        callbacks.append(callback)
+        return SimpleNamespace(trigger=lambda:events.append('posted'))
+    wakeup=SourceReadyWakeup(SimpleNamespace(create_guard_condition=create),
+        lambda:events.append('validated'),lambda:True)
+    assert wakeup.notify(100,channel='original')
+    assert wakeup.notify(40,channel='rear')
+    assert not wakeup.notify(39,channel='rear')
+    assert wakeup.notify(101,channel='original')
+    assert wakeup.snapshot()==dict(requests=3,executions=0,
+        last_original_source_ns=101,source_or_safety_deadlines_changed=False,
+        last_validation_sources_ns={'rear':40})
+
+
 def test_recorded_fresh_frame_has_budget_before_periodic_retry_misses_it():
     from edgenode_dynamic_overtake.deadline import active_source_budget
     source=1795372974161000000

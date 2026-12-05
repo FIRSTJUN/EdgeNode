@@ -14,6 +14,10 @@ def active_source_budget(phase,estimate,minimum_slack_s=0.):
             not math.isfinite(minimum_slack_s) or
             not (minimum_slack_s==0. or .2<=minimum_slack_s<=.45)):
         raise ValueError('D_ACTIVE_SOURCE_SLACK_INVALID')
+    # The configured floor belongs to an already active maneuver. Requiring
+    # it before admission can permanently starve ENTRY when rear evidence is
+    # delivered with less remaining lifetime. Admission instead reserves its
+    # measured cost and repeats the live rear proof at the commit boundary.
     return max(estimate,minimum_slack_s)if phase=='active'else estimate
 
 class ValidationBudget:
@@ -56,6 +60,19 @@ def remaining_seconds(node,now_ns):
     for row in coverage.get('rear_sensors',[]):remaining=min(remaining,(row['ray'].source_ns+guard.max_age_ns-now_ns)/1e9)
     return remaining
 
+def admission_remaining_seconds(node,now_ns):
+    """Reserve owner work while rear proof is reacquired at commit.
+
+    Raw collision geometry, pose and tracking must cover the measured owner
+    work. Rear rays are excluded only from this scheduling reserve because
+    admission repeats their unchanged 0.6 s physical proof immediately before
+    ENTRY. No source clock is renewed here.
+    """
+    remaining=raw_remaining_seconds(node,now_ns)
+    value=node.traffic;source=value.get('source_stamp_ns')
+    if not value.get('ready') or type(source)is not int:return None
+    return min(remaining,(source+500_000_000-now_ns)/1e9)
+
 def should_defer(node,now_ns,budget_s):
     # A fault/expired input must reach the unchanged stop logic immediately.
     if node.sensor_reason(now_ns) or node._sensor_pause is not None:return False,None
@@ -72,6 +89,24 @@ def should_defer_raw(node,now_ns,budget_s):
     if node.sensor_reason(now_ns) or node._sensor_pause is not None:return False,None
     remaining=raw_remaining_seconds(node,now_ns)
     return 0.<remaining<budget_s,remaining
+
+def should_defer_admission(node,now_ns,budget_s):
+    if node.sensor_reason(now_ns) or node._sensor_pause is not None:return False,None
+    remaining=admission_remaining_seconds(node,now_ns)
+    return remaining is not None and 0.<remaining<budget_s,remaining
+
+
+def deadline_basis_for_phase(phase,raw_normal_deadline):
+    """Select only the clocks consumed by the transaction being run.
+
+    A forced current-lane FOLLOW after optional admission cancellation is a
+    raw NORMAL transaction even though a completed lateral proposal keeps the
+    scheduler's phase label at ``admission``.  It must not be withheld by the
+    older tracking/rear clock that caused the optional cancellation.
+    """
+    if raw_normal_deadline:return 'raw'
+    if phase=='admission':return 'admission'
+    return 'all'
 
 
 class PlanningTransactionDeferred(BaseException):
