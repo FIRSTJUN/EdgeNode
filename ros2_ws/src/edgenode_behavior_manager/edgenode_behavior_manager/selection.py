@@ -22,7 +22,7 @@ class StaticCandidate:
             and self.valid
             and self.path_point_count >= 2
             and math.isfinite(self.target_speed_kmh)
-            and self.target_speed_kmh >= 0.0
+            and self.target_speed_kmh > 0.0
         )
 
 

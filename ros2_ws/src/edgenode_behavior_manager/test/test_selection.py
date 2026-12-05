@@ -27,6 +27,7 @@ def test_invalid_candidate_cannot_take_control():
     assert selector.accept_static(candidate(valid=False)) == NORMAL
     assert selector.accept_static(candidate(path_point_count=1)) == NORMAL
     assert selector.accept_static(candidate(target_speed_kmh=math.nan)) == NORMAL
+    assert selector.accept_static(candidate(target_speed_kmh=0.0)) == NORMAL
 
 
 def test_fresh_valid_candidate_is_exclusive_then_falls_back_to_normal():
