@@ -1,0 +1,10 @@
+std_msgs/Header header
+string module_id
+uint64 generation
+bool active
+bool valid
+nav_msgs/Path path
+float32 target_speed_kmh
+float32 target_error
+string control_state
+string reason
