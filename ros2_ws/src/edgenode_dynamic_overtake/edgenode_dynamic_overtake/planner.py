@@ -3090,22 +3090,10 @@ class DynamicPlanner(Static20Planner):
         from .native_section import (first_native_section,
             with_paired_native_handoff)
         extension=getattr(self,'native_global_handoff_m',0.)
-        if extension>0.:
-            if getattr(self,'mixed_traffic_normal_enabled',False):
-                return with_paired_native_handoff(pair,self.network,
-                    min(extension,PHASE_F_PAIRED_NATIVE_HANDOFF_M))
-            if getattr(self,'independent_warmup_geometry',False):
-                # The exact reciprocal successor proof is not specific to
-                # high-speed F.  D can use the same bounded native vertices
-                # to retain a larger, repeatable clearance offset instead of
-                # falling back to a marginal first-section candidate.  A map
-                # that cannot prove both successor lanes keeps the original
-                # first-section behavior; no inferred continuation is used.
-                try:
-                    return with_paired_native_handoff(pair,self.network,
-                        min(extension,PHASE_F_PAIRED_NATIVE_HANDOFF_M))
-                except ValueError:
-                    pass
+        if (extension>0. and getattr(
+                self,'mixed_traffic_normal_enabled',False)):
+            return with_paired_native_handoff(pair,self.network,
+                min(extension,PHASE_F_PAIRED_NATIVE_HANDOFF_M))
         return first_native_section(pair,self.network)
     def _build_entry(self,reference,groups,pose,lead,value,kwargs,geometry_only=False):
         self._refresh_normal_bank(kwargs);snapshot=self._lane_snapshot;checks=[]
@@ -3201,12 +3189,26 @@ class DynamicPlanner(Static20Planner):
             # search order only: every candidate still has to pass map/body/
             # PP preparation, and the owner repeats the full current-source
             # selection, rear and timed-traffic proofs before ENTRY.
+            phase_f=getattr(self,'mixed_traffic_normal_enabled',False)
+            def preparation_rank(row):
+                if not phase_f:
+                    # D's worker grants no traffic permission. Prepare the
+                    # smallest already-proven repeatable width first; owner
+                    # admission will apply the current selection reserve and
+                    # request a larger configured offset only if needed.
+                    # This avoids spending the finite approach checking wider
+                    # candidates that the immutable map rejects at its outer
+                    # boundary.
+                    if row[7]:return (0,row[1],not row[6],-row[3],row[4])
+                    if row[5]:return (1,-row[3],-row[1],row[4])
+                    return (2,-row[3],-row[1],row[4])
+                if row[6]:return (0,row[1],-row[3],row[4])
+                if row[7]:return (1,row[1],-row[3],row[4])
+                if row[5]:return (2,-row[3],-row[1],row[4])
+                return (3,-row[3],-row[1],row[4])
             jobs=[(option,offset,hint)
-                for option,offset,hint,_,_,_,_,_ in sorted(ranked,
-                    key=lambda row:((0,row[1],-row[3],row[4]) if row[6]
-                        else ((1,row[1],-row[3],row[4]) if row[7]
-                        else ((2,-row[3],-row[1],row[4]) if row[5]
-                        else (3,-row[3],-row[1],row[4])))))]
+                for option,offset,hint,_,_,_,_,_ in sorted(
+                    ranked,key=preparation_rank)]
         for option,offset,priority_hint in jobs:
             if option.hops!=1 or option.pair is None or option.exit_reason:continue
             check=dict(lane=option.lane_id,clearance_offset_m=offset);checks.append(check)
@@ -3307,9 +3309,8 @@ class DynamicPlanner(Static20Planner):
                 if m['entry_end_s']<end<m['return_end_s']]
             paired_evidence=getattr(pair,
                 'native_paired_handoff_evidence',None)
-            if crossed and not ((getattr(
-                    self,'mixed_traffic_normal_enabled',False) or getattr(
-                    self,'independent_warmup_geometry',False)) and
+            if crossed and not (getattr(
+                    self,'mixed_traffic_normal_enabled',False) and
                     isinstance(paired_evidence,dict) and
                     paired_evidence.get('basis')==
                     'EXACT_RECIPROCAL_ORDINARY_PAIRED_SUCCESSOR_PREFIX' and
@@ -3710,9 +3711,8 @@ class DynamicPlanner(Static20Planner):
             self.dynamic_debug['proposal_rejected']='D_PREPARED_GENERATION_CHANGED';return False
         pair=proposal.get('pair');current_link=kwargs.get('current_link_id')
         if proposal['current_link']!=current_link:
-            paired_continuation_enabled=(getattr(
-                self,'mixed_traffic_normal_enabled',False) or getattr(
-                self,'independent_warmup_geometry',False))
+            paired_continuation_enabled=getattr(
+                self,'mixed_traffic_normal_enabled',False)
             continued=phase_f_prepared_link_continuation(pair,
                 proposal['current_link'],current_link,
                 paired_continuation_enabled)
@@ -4426,8 +4426,7 @@ class DynamicPlanner(Static20Planner):
         return (self.network,getattr(self.network,'boundaries',None),getattr(self.network,'road_corridor',None),self.config,self.body)
     def _retain_phase_f_pair_for_owner_rebuild(self,proposal,debug_key,
             preserve_warmed_owner=False):
-        if not (getattr(self,'mixed_traffic_normal_enabled',False) or
-                getattr(self,'independent_warmup_geometry',False)):
+        if not getattr(self,'mixed_traffic_normal_enabled',False):
             return False
         # The map-proved lane pair remains valid in D/F when only its
         # pose-relative executable prefix is consumed.  Keep no old motion
@@ -4459,8 +4458,7 @@ class DynamicPlanner(Static20Planner):
     def _warm_phase_f_rear_retry_owner_rebuild(self,proposal,pose,lead,
             value,kwargs,debug_key):
         """Prepare no permission while the next rear epoch is in flight."""
-        if (not (getattr(self,'mixed_traffic_normal_enabled',False) or
-                getattr(self,'independent_warmup_geometry',False)) or
+        if (not getattr(self,'mixed_traffic_normal_enabled',False) or
                 proposal.get('owner_regenerated_path') is not True):
             return False
         future=self._schedule_phase_f_owner_plan(

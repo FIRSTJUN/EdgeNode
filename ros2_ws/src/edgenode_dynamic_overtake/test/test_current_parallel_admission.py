@@ -35,25 +35,17 @@ def test_phase_f_prepared_link_continuation_is_forward_and_pair_bounded():
     assert not phase_f_prepared_link_continuation(pair,'a','b',False)
 
 
-def test_independent_d_adopts_exact_forward_paired_link_before_rebuild():
+def test_independent_d_rejects_prepared_forward_link_change():
     p,proposal,path,track,value,kwargs=owner()
     proposal['pair'].ids=[('old','left-old'),('new','left-new')]
     proposal['current_link']='old';kwargs['current_link_id']='new'
     p.independent_warmup_geometry=True
     p.mixed_traffic_normal_enabled=False
-    regenerated=[]
-    def rebuild(*args):
-        regenerated.append(args)
-        return dict(proposal['dynamic'],approach_end_s=0.),object()
-    p._regenerate_phase_f_owner_plan=rebuild
-
     assert not p._admit_proposal(
         proposal,path,(),(5.,0.,0.),dict(track=track),value,kwargs)
-    assert len(regenerated)==1
-    assert proposal['owner_regenerated_path'] is True
-    proof=p.dynamic_debug['prepared_link_forward_continuation']
-    assert proof['prepared_link']=='old' and proof['current_link']=='new'
-    assert proof['current_pose_regeneration_required'] is True
+    assert p.dynamic_debug['proposal_rejected']==\
+        'D_PREPARED_CURRENT_LINK_CHANGED'
+    assert proposal.get('owner_regenerated_path') is not True
 
 
 def owner():
@@ -1318,7 +1310,8 @@ def test_geometry_worker_fallback_prefers_smallest_repeatable_width(monkeypatch)
     def clearance(candidate,*args,**kwargs):
         gap={.2:.72,.35:.76,.5:.80,.6:.82,.65:.84}[
             candidate.clearance_offset_m]
-        return dict(proven=True,selection_ready=False,
+        return dict(proven=True,
+            selection_ready=candidate.clearance_offset_m==.65,
             minimum_gap_m=gap,required_gap_m=.7,
             selection_required_gap_m=.85,
             preferred_repeatable_offset_m=.5,
@@ -1460,7 +1453,7 @@ def test_worker_returns_explicit_nonexecutable_owner_proof_requirement(
     assert result['executable'] is False and result['parallel_clearance_deferred_to_owner']
     assert result['prepared_source_ns']==10 and result['accepted_geometry']
     assert result['prepared_path_owner_adoptable'] is True
-    assert result['regenerate_from_current_owner'] is True
+    assert result['regenerate_from_current_owner'] is mixed_traffic
 
 
 def test_r24_original_sources_have_two_current_opportunities_and_a_later_refusal():

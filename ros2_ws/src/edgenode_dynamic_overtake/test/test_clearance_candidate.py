@@ -80,11 +80,11 @@ def test_same_source_two_axis_body_prior_sweeps_current_center_before_credit():
         source_body_priors=(proof,),source_stamp_ns=123)
     assert observed['minimum_gap_m']<ordinary['minimum_gap_m']
     assert observed['required_gap_m']==.7
-    assert observed['candidate_selection_required_gap_m']==.85
+    assert observed['candidate_selection_required_gap_m']==pytest.approx(1.05)
     assert observed['selection_ready']
-    assert observed['live_prediction_repeatability_reserve_m']==0.
+    assert observed['live_prediction_repeatability_reserve_m']==.2
     assert observed['repeated_view_evolution_reserve_m']==.35
-    assert observed['source_body_prior_repeatability_credit_m']==.35
+    assert observed['source_body_prior_repeatability_credit_m']==pytest.approx(.15)
     assert observed['source_body_prior_repeatability_ready']
     assert observed['source_body_prior_filter_center_swept']
 

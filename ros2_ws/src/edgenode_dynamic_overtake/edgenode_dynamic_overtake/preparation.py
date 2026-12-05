@@ -245,7 +245,7 @@ def prepare(probe,static_records,reference,groups,pose,lead,value,kwargs,generat
         # RETURN again. This grants no permission: all current rear, body,
         # map, controller and timed-traffic gates still run below the owner.
         regenerate_from_current_owner=bool(accepted and getattr(
-            probe,'independent_warmup_geometry',False)),
+            probe,'mixed_traffic_normal_enabled',False)),
         prepared_path_owner_adoptable=bool(accepted),
         parallel_clearance_deferred_to_owner=bool(accepted and getattr(probe,'independent_warmup_geometry',False)),
         generation=generation,current_link=kwargs.get('current_link_id'),

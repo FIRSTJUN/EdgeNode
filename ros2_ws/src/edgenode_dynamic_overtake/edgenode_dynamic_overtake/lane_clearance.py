@@ -103,7 +103,12 @@ def parallel_clearance(pair,track,body,source_age_s=.6,*,
     # to the next map/body-safe offset without weakening any gate.
     # Native adjacent-lane candidates keep the original 0.85 m contract.
     full_body_view_ready=bool(observed_centers)
-    repeatability_reserve=(0. if full_body_view_ready else .35
+    # A two-axis same-source fit removes the hidden-centre ambiguity, but not
+    # all draw-along evolution.  r279 measured 0.6316 m from current selection
+    # to the closest live view, 0.1816 m more than the original 0.85 -> 0.40 m
+    # allowance. Keep a rounded 0.20 m residual reserve; the body prior earns
+    # only 0.15 m of the configured 0.35 m reserve.
+    repeatability_reserve=(.2 if full_body_view_ready else .35
                            if internal_offset is not None else 0.)
     offset_reserve=(max(0.,preferred_offset-offset)
                     if internal_offset is not None else 0.)
