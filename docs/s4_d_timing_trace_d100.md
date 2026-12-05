@@ -556,3 +556,15 @@ r215는 출발 직후 ROS가 accel 0.6을 약 1.2초간 29.97Hz로 발행했는�
 실패 r235에서 첫 짧은 MOVING frame이 road-conditioned가 되기 전에 같은 차체 split identity edge가 사라지는 원인을 확인했다. identity 보존만 첫 짧은 frame까지 유지하고 실제 handoff 허가는 여전히 현재 road-conditioned source를 요구하도록 수정했다. r236~r238의 final-rear source/refresh/coverage 경합에는 현재 검증 경로를 유지하면서 허가 없는 최신-pose owner rebuild를 미리 준비하고, 경로 소비 뒤 모든 live/rear/source gate를 다시 수행하도록 수정했다. 관련 split identity/handoff 집중 10개, final-rear fast-path/warm-backup 집중 5개와 패키지 빌드가 통과했고 안전 기준은 완화하지 않았다.
 
 A301 미검증 항목은 해소됐다. 다음은 최신 통합 코드의 정적 장애물 회피 반복 실주행이며, 기본 주행 재개발이나 추가 90초 정지 검사는 수행하지 않는다.
+
+### 2026-12-05 통합 정적 장애물 회피 안정화 및 반복 실주행 완료
+
+정적 회피는 실제 실패 원인만 좁혀 세 군데를 수정했다. r241에서 추적 source가 잠시 비었을 때 이미 커밋한 정적 경로 대신 NORMAL 기준 경로가 조향에 들어가던 문제는, 같은 raw body·지도·경계·제어 검사를 다시 통과한 커밋 경로를 속도 0으로 유지하고 새 source를 기다리도록 고쳤다. r243의 미래 `PATH_SWEEP` reveal은 현재까지 검증된 안전 prefix를 보존한 채 기존 bounded entry search로 다시 연결했다. 넓은 무표시 교차로의 횡단면은 가까운 8m를 기존 0.025m 간격으로 전수 확인하고 먼 구간은 개별 `covered` 판정을 받은 9개 probe로 유지해, 궤적·차체·지도·PP 검사를 생략하지 않으면서 r245의 2,515 probe를 r248에서 568 probe로 줄였다. 장애물 여유 0.25m, tracking 0.15m, 0.35초 p99와 0.6초 runtime 계약은 변경하지 않았다.
+
+- `/tmp/s4_static_integrated_a301_long_244`: `NORMAL→DETECT→AVOID_ENTRY→AVOID_HOLD→RETURN→NORMAL`, ENTRY/RETURN 각 1, 충돌 0, 최고 14.799km/h, 진행 109.708m. 이동 중 경로오차 p99 0.0194m·최대 0.0210m, matched source age p99 0.1963초·최대 0.2787초였다.
+- `/tmp/s4_static_integrated_sequential_249`: 같은 완전 전이와 ENTRY/RETURN 각 1, 충돌 0, 최고 10.245km/h, 진행 84.534m. 이동 중 경로오차 p99 0.02220m·최대 0.02323m, matched source age p99 0.19102초·최대 0.26915초였다. 전체 최대 경로오차 0.25795m는 저속 정지 구간이며 5km/h 초과 표본에는 나타나지 않았다.
+- `/tmp/s4_static_integrated_offset_248`: 교차 링크의 좁은 배치는 좌·우 후보 123개가 실제 `LANE_BOUNDARY_COLLISION` 또는 `CURVATURE`로 모두 거절됐다. 기준을 완화하지 않고 `ENTRY_SEARCH_BUDGET_EXHAUSTED`로 실제 brake 안전 정지했으며 경로오차 최대 0.01605m, 충돌 0, 장면 복원 성공이다. 합법 경로가 없는 음성 사례로 보존한다.
+
+두 양성 실주행 모두 actual stop ACK, 최종 `enable_drive=false`, 원래 장면 복원과 route 불변을 확인했다. ROS-native `MultiEgoSetting` 재배치는 MORAI Auto/D/정지 상태와 실제 위치를 확인하며 SDK transform과 ROS 제어권 충돌을 피했다. 관련 추적 공백·미래 reveal·넓은 교차로 probe 집중 시험 6개와 도구 구문 검사가 통과했고, 같은 설치 코드로 r249를 실행했다. 사용자 Launcher와 Simulator에는 종료·재시작·신호를 보내지 않았다.
+
+정적 장애물 단계는 완료했다. 다음 단계는 기존 Phase D 완료 코드를 바탕으로 동적 차량 추종·추월 Case1·2·3을 최신 통합 스택에서 재검증하는 것이며, 이미 완료한 기본 주행 개발과 원시/DDS/90초 정지 검사는 반복하지 않는다.

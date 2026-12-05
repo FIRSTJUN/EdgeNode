@@ -225,6 +225,38 @@ def test_tracking_reset_null_epoch_holds_the_current_path_without_latching_or_ch
     assert result['points'] is fixed and result['speed_cap']==0. and planner.state=='AVOID_HOLD'
     assert planner.dynamic_debug['source_age_s'] is None
 
+def test_tracking_gap_revalidates_committed_static_path_instead_of_normal_reference():
+    from edgenode_dynamic_overtake.planner import DynamicPlanner
+    planner=DynamicPlanner.__new__(DynamicPlanner)
+    planner.coverage_provider=lambda:dict(auxiliary_groups=[])
+    planner.state='AVOID_ENTRY';planner.dynamic=None;planner.dynamic_debug={}
+    planner.traffic_provider=lambda:dict(ready=False,source_stamp_ns=None)
+    planner._prepare_mapped_normal_view=lambda reference,groups,value:value
+    planner.normal_guard=SimpleNamespace(
+        occupancy=SimpleNamespace(timing_ms={}),timing_ms={})
+    planner._last_mapped_filter_timing_ms={}
+    committed=[(0.,1.,0.),(20.,1.,0.)]
+    seen=[]
+    def static_plan(reference,groups,pose,value,route_waypoints,kwargs):
+        seen.append(kwargs)
+        return dict(state='AVOID_ENTRY',stage='AVOID_ENTRY',points=committed,
+            blocked=False,active=True,reason='',speed_cap_kmh=20.,
+            dynamic_debug={})
+    planner._run_static_plan=static_plan
+    normal=[(0.,0.,0.),(20.,0.,0.)]
+
+    result=planner.plan(normal,[],(0.,1.,0.),observation_valid=True,
+        motion_authorized=True)
+
+    assert seen==[dict(observation_valid=True,motion_authorized=True)]
+    assert result['points'] is committed and result['points'] is not normal
+    assert result['active'] is True and result['speed_cap_kmh']==0.
+    assert result['reason']=='D_COMMITTED_STATIC_TRACKING_SOURCE_HOLD'
+    proof=result['dynamic_debug']['committed_static_tracking_source_hold']
+    assert proof['complete_static_plan_revalidated'] is True
+    assert proof['normal_reference_not_substituted'] is True
+    assert proof['next_fresh_source_required'] is True
+
 def test_committed_static_unknown_clear_of_revalidated_path_does_not_abort():
     from edgenode_dynamic_overtake.planner import DynamicPlanner
     planner=DynamicPlanner.__new__(DynamicPlanner)

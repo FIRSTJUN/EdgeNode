@@ -15,7 +15,7 @@ from rclpy.qos import (qos_profile_sensor_data, QoSProfile,
 from rclpy.signals import SignalHandlerOptions
 from nav_msgs.msg import Path as NavPath,Odometry
 from geometry_msgs.msg import PoseArray
-from morai_ros2_msgs.msg import CtrlCmd
+from morai_ros2_msgs.msg import CtrlCmd,MultiEgoSetting
 from std_srvs.srv import Trigger
 from std_msgs.msg import String,Float32
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
@@ -141,9 +141,53 @@ def trial_route(planner,saved):
   return dict(route,remaining_waypoints=[a.alternate_goal_node])
  full=yaml.safe_load(saved.read_text())
  return mission_suffix(planner,full.get('start_link_id') or 'A219BS010380',full['waypoint_node_ids'],a.link)
+def relocate_ego_ros(monitor,transform):
+ """Place Ego without replacing MORAI's active ROS control session."""
+ if monitor.native_ego_setting_pub.get_subscription_count()<2:
+  raise RuntimeError('ROS MultiEgoSetting placement subscribers unavailable')
+ ego_id=monitor.ego_unique_id
+ if type(ego_id)is not int or ego_id<0:
+  raise RuntimeError('ROS MultiEgoSetting Ego ID unavailable')
+ location=transform['location'];rotation=transform['rotation']
+ angle=lambda value:float((float(value)+180.)%360.-180.)
+ message=MultiEgoSetting();message.header.stamp=monitor.get_clock().now().to_msg()
+ message.number_of_ego_vehicle=1;message.camera_index=ego_id
+ message.ego_index=[ego_id]
+ message.global_position_x=[float(location['x'])]
+ message.global_position_y=[float(location['y'])]
+ message.global_position_z=[float(location['z'])]
+ message.global_roll=[angle(rotation.get('x',0.))]
+ message.global_pitch=[angle(rotation.get('y',0.))]
+ message.global_yaw=[angle(rotation.get('z',0.))]
+ message.velocity=[0.];message.gear=[4];message.ctrl_mode=[16]
+ monitor.native_ego_setting_pub.publish(message)
+ return dict(status='ROS_MULTI_EGO_SETTING_PUBLISHED',ego_id=ego_id,
+  gear=4,ctrl_mode=16,topic='/multi_ego_setting')
+def relocate_stationary(monitor,actor_info,transform,verify_actual,attempts=3):
+ records=[];reply=None
+ for _ in range(attempts if verify_actual else 1):
+  reply=relocate_ego_ros(monitor,transform)
+  monitor.spin(.8)
+  actual=call('actor.Actor','GetActorState',actor_info)
+  desired=transform['location'];location=actual['transform']['location']
+  position_error=math.hypot(location['x']-desired['x'],location['y']-desired['y'])
+  stopped=(not verify_actual or neutral_stopped_with_brake(actual))
+  mode=(call('actor.Actor','GetVehicleControlMode',actor_info)
+      if verify_actual else None)
+  records.append(dict(reply=reply,position_error_m=position_error,
+      actual=actual,actual_stopped=stopped,mode=mode,
+      ego_control='ROS2_CTRL_CMD_AND_MULTI_EGO_SETTING_PLACEMENT'))
+  if (position_error<.4 and stopped and (not verify_actual or
+      actual.get('vehicle_state',{}).get('gear_mode')=='GEAR_MODE_D'
+      and mode.get('mode')=='VEHICLE_CONTROL_AUTO_MODE')):
+   return reply,records
+ raise RuntimeError('Ego relocation not confirmed while stationary in ROS AUTO mode')
 class Recorder(Monitor):
  def __init__(self):
   super().__init__(reliable_supervision=True);self.paths={};self.solids=[]
+  self.ego_unique_id=None
+  self.native_ego_setting_pub=self.create_publisher(
+      MultiEgoSetting,'/multi_ego_setting',1)
   self.actuator_observer=None
   if a.verify_actual_actuator:
    self.actuator_observer=rclpy.create_node('a_actuator_command_history')
@@ -166,6 +210,7 @@ class Recorder(Monitor):
  def receive(self,topic,m):
   super().receive(topic,m)
   if topic=='/ego_vehicle_status':
+   self.ego_unique_id=m.unique_id
    self.values[topic]['front_steer_deg']=m.front_steer_angle
    self.values[topic]['source_stamp_ns']=m.header.stamp.sec*1_000_000_000+m.header.stamp.nanosec
   if topic=='/planning/local_path':self.path('control_local_path',m)
@@ -390,12 +435,8 @@ try:
  if a.prepare_before_spawn:
   # This is experiment placement only. The planner receives no actor location.
   (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actors=[]),indent=2))
-  summary['preparation_relocation']=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=transform))
-  if a.verify_actual_actuator:
-   summary['preparation_stop_ack']=stop_with_actual_ack(
-       n,ego['actor_info'],call)
-   if not summary['preparation_stop_ack']['success']:
-    raise RuntimeError('preparation relocation actual stop ACK failed')
+  summary['preparation_relocation'],summary['preparation_relocation_attempts']=relocate_stationary(
+      n,ego['actor_info'],transform,a.verify_actual_actuator)
   n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and 'pose' in n.values and math.dist(n.values['pose'][:2],xyz[:2])<.4,15.)
   n.reset()
   prepared_route=trial_route(planner,saved)
@@ -429,12 +470,8 @@ try:
     location=actor['transform']['location']
     assert math.hypot(aligned['location']['x']-location['x'],aligned['location']['y']-location['y'])>10.,'aligned trial start overlaps an original actor'
    n.paths.pop('control_local_path',None)
-   summary['normal_reference_relocation']=call('actor.Actor','SetTransform',
-       dict(actor_info=ego['actor_info'],transform=aligned))
-   if a.verify_actual_actuator:
-    summary['normal_reference_stop_ack']=stop_with_actual_ack(n,ego['actor_info'],call)
-    if not summary['normal_reference_stop_ack']['success']:
-     raise RuntimeError('normal-reference relocation actual stop ACK failed')
+   summary['normal_reference_relocation'],summary['normal_reference_relocation_attempts']=relocate_stationary(
+       n,ego['actor_info'],aligned,a.verify_actual_actuator)
    xyz=normal_xyz;transform=aligned;summary['target']=transform
    n.wait(lambda:n.fresh() and n.stopped() and
        n.values.get('/planning/current_link')==a.link and 'pose' in n.values and
@@ -494,12 +531,8 @@ try:
  summary['ego_before']=ego;summary['target']=transform;summary['obstacle_target']=obstacle_transform
  (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actor=new_actor,new_actors=spawned_actors),indent=2))
  if not a.prepare_before_spawn:
-  summary['relocation']=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=transform))
-  if a.verify_actual_actuator:
-   summary['relocation_stop_ack']=stop_with_actual_ack(
-       n,ego['actor_info'],call)
-   if not summary['relocation_stop_ack']['success']:
-    raise RuntimeError('trial relocation actual stop ACK failed')
+  summary['relocation'],summary['relocation_attempts']=relocate_stationary(
+      n,ego['actor_info'],transform,a.verify_actual_actuator)
  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and 'pose' in n.values and math.dist(n.values['pose'][:2],xyz[:2])<.4,15.)
  n.reset()
  route=trial_route(planner,saved)
@@ -772,18 +805,15 @@ finally:
    lon,lat=Transformer.from_crs(32652,4326,always_xy=True).transform(desired['location']['x']+origin[0],desired['location']['y']+origin[1])
    target['rotation']['z']+=math.degrees(grid_convergence(Proj(32652),lon,lat))
    restoration=[]
-   for attempt in range(3):
-    reply=call('actor.Actor','SetTransform',dict(actor_info=ego['actor_info'],transform=target))
-    stop_ack=None
-    if a.verify_actual_actuator:
-     stop_ack=stop_with_actual_ack(n,ego['actor_info'],call)
-     if not stop_ack['success']:
-      raise RuntimeError('Ego pose restoration actual stop ACK failed')
+   for attempt in range(6):
+    reply=relocate_ego_ros(n,target)
     n.spin(.8)
     actual=call('actor.Actor','GetActorState',ego['actor_info'])
+    if a.verify_actual_actuator and not neutral_stopped_with_brake(actual):
+     raise RuntimeError('Ego pose restoration actual stop ACK failed')
     error=math.degrees(math.atan2(math.sin(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z'])),math.cos(math.radians(desired['rotation']['z']-actual['transform']['rotation']['z']))))
-    restoration.append(dict(reply=reply,stop_ack=stop_ack,
-        yaw_error_deg=error,actual=actual))
+    restoration.append(dict(reply=reply,yaw_error_deg=error,actual=actual,
+        ego_control='ROS2_CTRL_CMD_AND_MULTI_EGO_SETTING_PLACEMENT'))
     actual_location=actual['transform']['location']
     position_error=math.hypot(actual_location['x']-desired['location']['x'],actual_location['y']-desired['location']['y'])
     if abs(error)<.02 and position_error<.05:break

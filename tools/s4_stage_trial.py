@@ -39,14 +39,30 @@ def main():
         try:
             while time.monotonic()<deadline:
                 observer.spin(.05);v=observer.values;sensor=v.get('/planning/s4_sensor_state',{})
+                debug=v.get('/planning/avoidance_debug',{})
+                ready_path=(v.get('/planning/fsm_state')=='READY' and
+                    v.get('/planning/local_path',{}).get('points',0)>2 and
+                    not sensor.get('latched_reason'))
+                # A previous trial can restore Ego to a saved pose that is
+                # intentionally outside the integrated road certificate.  B's
+                # runner owns a disabled ROS MultiEgoSetting relocation and
+                # requires a fresh READY path before arming, so admit only
+                # this exact fail-closed state to that relocation step.  No
+                # other latched or blocked condition is bypassed here.
+                relocation_recoverable=(a.stage=='B' and
+                    v.get('/planning/fsm_state')=='EMERGENCY_STOP' and
+                    v.get('/planning/local_path',{}).get('points',0)==0 and
+                    sensor.get('latched_reason')=='D_FOLLOW_NORMAL_ROAD_CONTAINMENT_UNPROVEN' and
+                    debug.get('blocked') and
+                    debug.get('reason')=='D_FOLLOW_NORMAL_ROAD_CONTAINMENT_UNPROVEN')
                 admitted=(observer.stopped() and v.get('/planning/drive_status')=='DISABLED' and
-                    v.get('/planning/fsm_state')=='READY' and v.get('/planning/map_match_status')=='MATCHED' and
-                    v.get('/planning/local_path',{}).get('points',0)>2 and sensor.get('ready') and
-                    not sensor.get('latched_reason') and sensor.get('matched_source_age_sec',999)<.6 and
-                    v.get('/planning/avoidance_debug',{}).get('implementation_sha256')==implementation_sha256())
+                    v.get('/planning/map_match_status')=='MATCHED' and
+                    (ready_path or relocation_recoverable) and sensor.get('ready') and
+                    sensor.get('matched_source_age_sec',999)<.6 and
+                    debug.get('implementation_sha256')==implementation_sha256())
                 stable=(stable or time.monotonic()) if admitted else None
                 if stable is not None and time.monotonic()-stable>=1.:break
-            else:raise RuntimeError('Phase A ready/source/disabled preflight did not settle')
+            else:raise RuntimeError('stage ready/source/disabled preflight did not settle')
             assert observer.count_publishers('/ctrl_cmd')==1
             if a.stage=='B':
                 from rcl_interfaces.srv import GetParameters

@@ -1587,6 +1587,41 @@ class DynamicPlanner(Static20Planner):
             self._committed_static_alias_sources={}
         return result
 
+    def _hold_committed_static_tracking_gap(self,reference,groups,pose,
+            value,route_waypoints,kwargs,age):
+        """Keep a revalidated B/E path for steering while speed stays zero.
+
+        Tracking is needed to distinguish moving traffic, but a transient gap
+        cannot replace an already committed static path with the NORMAL
+        reference at road speed. Repeat the static raw-body, map, boundary and
+        controller checks, then require a newer ready source before motion.
+        """
+        static_kwargs=dict(kwargs);static_kwargs.pop('tracker_session_id',None)
+        previous_state=self.state
+        result=self._run_static_plan(reference,groups,pose,value,
+            route_waypoints,static_kwargs)
+        self.dynamic_debug=dict(result.get('dynamic_debug',{}))
+        self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
+            getattr(self.normal_guard.occupancy,'timing_ms',{}))
+        self.dynamic_debug['normal_safety_timing_ms']=dict(
+            getattr(self.normal_guard,'timing_ms',{}))
+        self.dynamic_debug['mapped_filter_timing_ms']=dict(
+            getattr(self,'_last_mapped_filter_timing_ms',{}))
+        self.dynamic_debug['committed_static_tracking_source_hold']=dict(
+            previous_stage=previous_state,current_stage=self.state,
+            complete_static_plan_revalidated=True,
+            current_raw_collision_safety_preserved=True,
+            physical_boundary_checks_preserved=True,
+            tracking_source_age_s=age if math.isfinite(age) else None,
+            zero_speed_required=True,next_fresh_source_required=True,
+            terminal_latch=False,normal_reference_not_substituted=True)
+        result['dynamic_debug']=self.dynamic_debug
+        if result.get('blocked'):
+            return result
+        return dict(result,blocked=False,active=True,
+            reason='D_COMMITTED_STATIC_TRACKING_SOURCE_HOLD',
+            speed_cap_kmh=0.)
+
     def _committed_static_owned_ids(self,tracks,value):
         """Return bounded aliases without removing any collision geometry."""
         envelope=getattr(self,'_committed_static_traffic_envelope',None)
@@ -4664,6 +4699,10 @@ class DynamicPlanner(Static20Planner):
                 source_age_s=age if math.isfinite(age) else None,
                 lateral_admission_allowed=False,
                 current_raw_collision_safety_preserved=True)
+            if (self.dynamic is None and self.state in
+                    ('AVOID_ENTRY','AVOID_HOLD','RETURN')):
+                return self._hold_committed_static_tracking_gap(
+                    reference,groups,pose,value,route_waypoints,kwargs,age)
             if self.dynamic is None and self.state=='NORMAL':
                 return self._follow(reference,groups,pose,kwargs,
                     reason='D_TRACKING_UNAVAILABLE_RAW_NORMAL',

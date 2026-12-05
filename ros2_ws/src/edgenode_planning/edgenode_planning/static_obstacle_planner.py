@@ -880,10 +880,28 @@ class StaticObstaclePlanner:
             # distant branch instead. Exact union predicates keep fine probes
             # inexpensive; every kept candidate still has a whole-body proof.
             step=.025 if self.config.continuous_lane_follow else .2
-            divisions=max(1,math.ceil((high-low)/step))
+            # An unmarked junction can expose tens of metres of one road
+            # surface.  Densely proving every 2.5 cm placement before trying
+            # the nearby passing band spent the whole bounded entry episode
+            # on thousands of redundant cross-section probes.  Preserve the
+            # fine scan over a full local passing width, then sample the rest
+            # of the same interval sparsely.  Every retained value still runs
+            # ``covered`` here and the unchanged complete trajectory/body/PP
+            # proof later; no interpolated point receives permission.
+            dense_high=high
+            sparse_offsets=()
+            if (self.config.continuous_lane_follow and complete_search and
+                    high-low>8.):
+                dense_high=low+8.
+                sparse_offsets=tuple(dense_high+(high-dense_high)*i/9
+                    for i in range(1,10))
+                evidence['bounded_sparse_full_range']=True
+                evidence['dense_probe_span_m']=dense_high-low
+                evidence['sparse_full_range_probe_count']=len(sparse_offsets)
+            divisions=max(1,math.ceil((dense_high-low)/step))
             previous=None
             for i in range(divisions+1):
-                offset=low+(high-low)*i/divisions
+                offset=low+(dense_high-low)*i/divisions
                 valid=covered(offset)
                 if valid:supported.append(offset)
                 if previous is not None and valid!=previous[1]:
@@ -896,6 +914,8 @@ class StaticObstaclePlanner:
                         else:b=mid
                     supported.append(a if previous[1] else b)
                 previous=(offset,valid)
+            for offset in sparse_offsets:
+                if covered(offset):supported.append(offset)
         evidence['supported_probes']=len(supported)
         evidence['classification']=('SUPPORTED_PASSING_SECTION' if supported else
             'NO_PASSING_CLEARANCE' if evidence['reference_body_covered'] else 'ROAD_EVIDENCE_MISSING')
@@ -2097,7 +2117,11 @@ class StaticObstaclePlanner:
             reason=self._accept_motion_progress(progress)
             if reason:return self._block(reason)
         if getattr(self.selected,'complete_return',False):
-            return self._follow_complete_maneuver(normal_reference,pose,speed_kmh,actual_curvature,progress,body_cache)
+            return self._follow_complete_maneuver(normal_reference,pose,
+                speed_kmh,actual_curvature,progress,body_cache,
+                replan_reference=reference,current=current_link_id,
+                route=route_link_ids,route_index=route_link_index,
+                entry_search=entry_search)
         if self.state=='AVOID_ENTRY':
             reason=self._validate_active(self.selected.entry_path,pose,speed_kmh,actual_curvature,body_cache)
             if reason:

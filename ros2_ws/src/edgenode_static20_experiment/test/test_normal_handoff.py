@@ -1,6 +1,7 @@
 import pathlib,runpy
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 from shapely.geometry import Polygon
 from edgenode_static20_experiment.static20_planner import Static20Planner
 from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
@@ -41,6 +42,27 @@ def test_complete_return_handoff_keeps_validated_suffix_and_requests_normal_reac
         assert result['speed_cap_kmh']==p.requested_avoidance_kmh
         assert result['points'][0][:2]==[40.,0.]
         assert result['points']!=path[-5:]
+    finally:p.close()
+
+
+def test_complete_offset_future_reveal_replans_from_live_validated_prefix(monkeypatch):
+    p=planner();path=tuple((float(x),0.,0.) for x in range(61))
+    p.state='AVOID_ENTRY';p._control_horizon_m=30.
+    p.selected=SimpleNamespace(entry_path=path,mode='road_offset',side='left',
+        return_start_s=45.,return_end_s=55.,complete_offset=True,
+        complete_return=True)
+    p._collision_context=dict(phase='PATH_SWEEP',first_pose=(30.,0.,0.))
+    validations=iter(('BODY_COLLISION',''))
+    monkeypatch.setattr(p,'_validate_active',lambda *args:next(validations))
+    search=Mock(side_effect=lambda owner,*args:
+        owner._result(owner._entry_pending_path,speed_cap=5.))
+    try:
+        result=p._follow_complete_maneuver(path,(0.,0.,0.),10.,0.,0.,{},
+            current='O0',route=('O0','O1'),entry_search=search)
+        assert not result['blocked'] and result['points'] and search.call_count==1
+        assert result['entry_context']['active_replan_reason']=='BODY_COLLISION'
+        assert result['speed_cap_kmh']==5.
+        assert result['points'][-1][0]<30.
     finally:p.close()
 
 

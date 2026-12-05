@@ -377,10 +377,26 @@ class LaneCandidatePlanner(StaticObstaclePlanner):
                 live_lateral_acceleration_limit_mps2=self.config.max_lateral_acceleration_mps2)
         return None
 
-    def _follow_complete_maneuver(self,normal_reference,pose,speed,curvature,progress,body_cache):
+    def _follow_complete_maneuver(self,normal_reference,pose,speed,curvature,
+            progress,body_cache,*,replan_reference=None,current='',route=(),
+            route_index=None,entry_search=None):
         path=self.selected.entry_path
         reason=self._validate_active(path,pose,speed,curvature,body_cache)
-        if reason:return self._block(reason)
+        if reason:
+            # A complete out-and-back proof is fixed geometry, but its live
+            # obstacle input is not.  A parked vehicle can reveal a wider
+            # side after ENTRY was adopted.  Before lateral motion reaches
+            # that newly unsafe future segment, use the same validated-prefix
+            # replan already required for an ordinary road-offset entry.
+            # The helper retains every current body/map/PP gate, commands the
+            # bounded pending-path speed, and refuses current-body conflicts.
+            if self.state=='AVOID_ENTRY':
+                result=self._offset_entry_replan(reason,
+                    normal_reference if replan_reference is None else
+                    replan_reference,pose,speed,curvature,current,route,
+                    route_index,entry_search)
+                if result is not None:return result
+            return self._block(reason)
         if self.state!='RETURN' and progress>=self.selected.return_start_s:
             self.state='RETURN';self.reason=('PREVALIDATED_OFFSET_RETURN' if self.selected.complete_offset
                 else 'PREVALIDATED_LANE_RETURN');self.confirmations=0
