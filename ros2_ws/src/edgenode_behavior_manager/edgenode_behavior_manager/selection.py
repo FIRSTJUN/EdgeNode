@@ -14,6 +14,7 @@ class StaticCandidate:
     path_point_count: int
     target_speed_kmh: float
     received_ns: int
+    handoff_ready: bool = False
 
     @property
     def usable(self) -> bool:
@@ -25,9 +26,13 @@ class StaticCandidate:
             and self.target_speed_kmh > 0.0
         )
 
+    @property
+    def safe_handoff(self) -> bool:
+        return self.handoff_ready and self.valid and not self.active
+
 
 class ExclusiveSelector:
-    """Select B only while its explicit candidate is valid and fresh."""
+    """Switch to B on a usable plan and back only on explicit safe handoff."""
 
     def __init__(self, candidate_timeout_ns: int):
         if candidate_timeout_ns <= 0:
@@ -38,14 +43,14 @@ class ExclusiveSelector:
 
     def accept_static(self, candidate: StaticCandidate) -> str:
         self.static_candidate = candidate
-        self.selected = STATIC if candidate.usable else NORMAL
+        if self.selected == NORMAL and candidate.usable:
+            self.selected = STATIC
+        elif self.selected == STATIC and candidate.safe_handoff:
+            self.selected = NORMAL
         return self.selected
 
     def poll(self, now_ns: int) -> str:
-        candidate = self.static_candidate
-        if (
-            self.selected == STATIC
-            and (candidate is None or now_ns - candidate.received_ns > self.candidate_timeout_ns)
-        ):
-            self.selected = NORMAL
+        # A stale/missing B sample must not put the vehicle back onto A's
+        # obstacle-conflicting path. The downstream 0.6 s command watchdog
+        # already provides the existing stop authority.
         return self.selected

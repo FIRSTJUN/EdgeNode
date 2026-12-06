@@ -1,8 +1,11 @@
 static_avoidance_node:
   ros__parameters:
     boundary_dir: /workspace/local_data/kcity_hdmap
-    candidate_topic: /behavior/static/candidate
+    candidate_topic: /behavior/static/plan
     completion_margin_m: 1.0
+    handoff_clear_horizon_m: 20.0
+    handoff_heading_tolerance_rad: 0.12217304763960307
+    handoff_lateral_tolerance_m: 0.35
     control_path_horizon_m: 80.0
     input_timeout_sec: 0.6
     mgeo_dir: /workspace/local_data/kcity_mgeo

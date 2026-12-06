@@ -16,6 +16,7 @@ from std_msgs.msg import Float32, Float64, Int32, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import MarkerArray
 
+from edgenode_behavior_msgs.msg import BehaviorPlan
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.local_path_planner import LocalPathPlanner
 from edgenode_planning.map_matcher import MapMatcher
@@ -102,6 +103,12 @@ class PlanningNode(Node):
             'target_speed_topic',
             '/planning/target_speed',
         )
+
+        # Empty by default so every existing Phase A launch keeps its legacy
+        # path/speed/state interface. The modular launch opts into one atomic
+        # planning sample without changing any planning algorithm.
+        self.declare_parameter('behavior_plan_topic', '')
+        self.declare_parameter('behavior_module_id', 'phase_a_normal')
 
         self.declare_parameter(
             'state_topic',
@@ -455,6 +462,12 @@ class PlanningNode(Node):
             self.get_parameter('local_path_topic').value,
             10,
         )
+        behavior_topic = str(
+            self.get_parameter('behavior_plan_topic').value).strip()
+        self._behavior_plan_pub = (
+            self.create_publisher(BehaviorPlan, behavior_topic, 10)
+            if behavior_topic else None)
+        self._behavior_generation = 0
         self.local_path_index_pub = self.create_publisher(
             Int32,
             self.get_parameter('local_path_index_topic').value,
@@ -578,6 +591,9 @@ class PlanningNode(Node):
                     points=(),speed_cap_kmh=0.,reason='S4_SENSOR_'+self._sensor_pause['reason'])
         stop=Path();stop.header.frame_id='map';stop.header.stamp=self.get_clock().now().to_msg()
         self.local_path_pub.publish(stop);self.target_speed_pub.publish(Float32(data=0.))
+        self._publish_behavior_plan(
+            stop, 0.0, 0.0, 'SENSOR_HOLD',
+            'S4_SENSOR_'+self._sensor_pause['reason'], common_stop=True)
         return result
 
     def _finish_sensor_pause(self):
@@ -663,9 +679,50 @@ class PlanningNode(Node):
         stop.header.stamp = self.get_clock().now().to_msg()
         self.local_path_pub.publish(stop)
         self.target_speed_pub.publish(Float32(data=0.))
+        block_reason = str(result.get('reason', reason))
+        self._publish_behavior_plan(
+            stop, 0.0, 0.0, result.get('state', 'BLOCKED'),
+            block_reason,
+            common_stop=not self._behavior_path_specific_stop(block_reason))
         self._validation_pending_stamp_ns = None
         self._validation_fresh_stamps.clear()
         return result
+
+    def _publish_behavior_plan(
+        self, path, target_speed_kmh, target_error, control_state, reason,
+        *, common_stop=False,
+    ):
+        publisher = getattr(self, '_behavior_plan_pub', None)
+        if publisher is None:
+            return
+        self._behavior_generation += 1
+        message = BehaviorPlan()
+        message.header.frame_id = 'map'
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.module_id = str(
+            self.get_parameter('behavior_module_id').value)
+        message.generation = self._behavior_generation
+        message.active = (
+            float(target_speed_kmh) > 0.05
+            and path is not None and len(path.poses) >= 2)
+        message.valid = True
+        message.common_stop = bool(common_stop)
+        message.handoff_ready = False
+        message.path = path if path is not None else Path()
+        message.path.header.frame_id = 'map'
+        message.path.header.stamp = message.header.stamp
+        message.target_speed_kmh = float(target_speed_kmh)
+        message.target_error = float(target_error)
+        message.control_state = str(control_state)
+        message.reason = str(reason or control_state)
+        publisher.publish(message)
+
+    @staticmethod
+    def _behavior_path_specific_stop(reason):
+        reason = str(reason)
+        return (
+            reason.startswith('NORMAL_')
+            or reason in ('PLANNING_NOT_READY', 'WAIT_FRESH_VALIDATION'))
 
     def sensor_status_callback(self, msg):
         guard = getattr(self, 'sensor_guard', None)
@@ -970,6 +1027,9 @@ class PlanningNode(Node):
     def _publish_relocalization_stop(self):
         path=Path();path.header.frame_id='map';path.header.stamp=self.get_clock().now().to_msg()
         self.target_speed_pub.publish(Float32(data=0.));self.local_path_pub.publish(path)
+        self._publish_behavior_plan(
+            path, 0.0, 0.0, 'RELOCALIZING', 'LOCALIZATION_RESET',
+            common_stop=True)
         self.drive_status_pub.publish(String(data='DISABLED'))
         self.fsm_state_pub.publish(String(data='WAIT_FOR_LOCALIZATION'))
         self.state_pub.publish(String(data='RELOCALIZING'))
@@ -1031,6 +1091,8 @@ class PlanningNode(Node):
         An active route configuration change invalidates both immediately.
         """
         plan_started=time.monotonic()
+        behavior_local_path=Path();behavior_local_path.header.frame_id='map'
+        behavior_local_path.header.stamp=self.get_clock().now().to_msg()
         speed_elapsed=occlusion_elapsed=0.
         self._normal_occlusion_state={}
         PlanningNode.drain_atomic_vehicle_state(self)
@@ -1380,6 +1442,7 @@ class PlanningNode(Node):
                             local_path.poses.append(pose)
 
                         self.local_path_pub.publish(local_path)
+                        behavior_local_path=local_path
 
                         speed_kwargs=dict(previous_speed_mode=self._previous_speed_mode)
                         if getattr(self.speed_planner,'anticipatory',False):
@@ -1525,6 +1588,32 @@ class PlanningNode(Node):
 
         state = String()
         state.data = state_value
+
+        behavior_reason = str(avoidance_result.get('reason') or fsm_state_value)
+        path_specific_stop = self._behavior_path_specific_stop(behavior_reason)
+        common_stop = target_speed.data <= 0.05 and (
+            not enable_drive
+            or drive_status in ('EXPIRED', 'INVALID_CONFIG')
+            or self.latest_pose is None
+            or bool(sensor_reason)
+            or bool(getattr(self, '_goal_state', {}).get('reached', False))
+            or (avoidance_result.get('blocked', False) and not path_specific_stop)
+        )
+        if not enable_drive:
+            behavior_reason = 'DRIVE_DISABLED'
+        elif drive_status == 'EXPIRED':
+            behavior_reason = 'DRIVE_EXPIRED'
+        elif drive_status == 'INVALID_CONFIG':
+            behavior_reason = 'DRIVE_INVALID_CONFIG'
+        elif sensor_reason:
+            behavior_reason = 'S4_SENSOR_' + sensor_reason
+        elif getattr(self, '_goal_state', {}).get('reached', False):
+            behavior_reason = 'GOAL_REACHED'
+
+        self._publish_behavior_plan(
+            behavior_local_path, target_speed.data, target_error.data,
+            avoidance_result.get('state', fsm_state_value), behavior_reason,
+            common_stop=common_stop)
 
         self.target_error_pub.publish(target_error)
         self.target_speed_pub.publish(target_speed)

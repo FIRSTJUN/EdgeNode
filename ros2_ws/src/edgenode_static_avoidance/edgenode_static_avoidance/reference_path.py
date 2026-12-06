@@ -2,6 +2,24 @@
 import math
 
 from edgenode_planning.lane_geometry import PolylineIndex, arc, cross, sample
+from edgenode_planning.route_resume import link_index_at_progress
+
+
+def resolve_route_index(route, planner, current_link, suffix_progress_m):
+    """Resolve A's suffix progress against B's preserved full route.
+
+    A legitimately republishes a mission suffix after relocation, so its
+    progress origin can differ from B's full-route origin. A unique link ID is
+    unambiguous; repeated links still require an exact progress match.
+    """
+    index = link_index_at_progress(
+        route, planner, current_link, suffix_progress_m)
+    if index is not None:
+        return index
+    occurrences = [
+        i for i, link_id in enumerate(route.get('link_ids', ()))
+        if link_id == current_link]
+    return occurrences[0] if len(occurrences) == 1 else None
 
 
 def reference_slice(points, start_m, end_m, spacing_m=0.5):

@@ -49,6 +49,18 @@ def test_invalid_source_stops_instead_of_being_treated_as_free_space():
     assert result['blocked']
 
 
+def test_external_selected_path_bypasses_only_a_original_path_memory():
+    p=planner()
+    blocked=p.plan(PATH,[box(8,-1,2,4)],(0.,0.,0.),speed_kmh=60.,now_sec=0.)
+    assert blocked['reason']=='NORMAL_BRAKING_DISTANCE'
+    p.set_external_path_selected(True)
+    selected=p.plan(PATH,[box(8,-1,2,4)],(0.,4.,0.),speed_kmh=20.,now_sec=.1)
+    assert not selected['blocked'] and selected['points']==PATH
+    assert selected['phase_a_normal_safety']['external_path_selected'] is True
+    p.set_external_path_selected(False)
+    assert p.external_path_selected is False
+
+
 def test_confirmed_real_object_survives_missing_views():
     from edgenode_normal_experiment.observation_memory import NormalObservationMemory
     memory=NormalObservationMemory();idx=PolylineIndex(PATH);obj=box(40,-1,2,4)

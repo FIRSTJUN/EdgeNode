@@ -45,8 +45,20 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
     def __init__(self,network,*,config,weights,body,route_provider):
         self.route_provider=route_provider
         super().__init__(network,config=config,weights=weights);self.body=body
+        self.external_path_selected=False
     def reset(self):
+        selected=getattr(self,'external_path_selected',False)
         super().reset();self.occupancy=NormalObservationMemory();self.previous_pose=None;self.normal_cap=None;self.normal_debug={}
+        self.external_path_selected=selected
+    def set_external_path_selected(self,selected):
+        selected=bool(selected)
+        if selected and not self.external_path_selected:
+            # Exactly one ownership edge clears only A's original-path memory.
+            # B validates the selected path and current body while it owns motion.
+            self.reset()
+            self.external_path_selected=True
+        elif not selected:
+            self.external_path_selected=False
     def _result(self,path=(),*,speed_cap=None):
         result=super()._result(path,speed_cap=None)
         result.update(active=self.state=='BLOCKED',speed_cap_kmh=0. if self.state=='BLOCKED' else self.normal_cap,
@@ -85,6 +97,16 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             return self._block('NORMAL_INVALID_OR_STALE_INPUT')
         detected=obstacle_polygons(groups);self._last_now=now;self._last_pose=pose;self._detected_count=len(detected)
         self.normal_cap=None;self.reason='';self.normal_debug={};self._boundary_check_mode='normal_safety'
+        if self.external_path_selected:
+            # A continues producing route/readiness diagnostics, but its
+            # original path is not the selected collision corridor. Keeping
+            # previous_pose current prevents a long swept chord at handoff.
+            self.previous_pose=pose
+            self.normal_debug=dict(
+                lateral_planning_enabled=False,
+                external_path_selected=True,
+                elapsed_ms=(time.perf_counter()-began)*1000)
+            return self._result(reference)
         reason=self._map_reason(self.previous_pose or pose,pose);self.previous_pose=pose
         if reason:return self._block(reason)
         index=PolylineIndex(reference);ego=max(0.,min(index.lengths[-1],index.project(pose[:2])))

@@ -5,6 +5,8 @@ import math
 from shapely.geometry import Polygon
 
 from edgenode_planning.avoidance_geometry import swept_body
+from edgenode_planning.lattice_path import curvatures
+from edgenode_planning.morai_speed_safety import required_deceleration_distance
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
 
 from .path_shifter import ShiftProfile, generate_shifted_path
@@ -20,8 +22,12 @@ class StaticAvoidanceConfig:
     post_return_m: float = 20.0
     path_spacing_m: float = 0.5
     avoidance_speed_kmh: float = 20.0
-    approach_deceleration_mps2: float = 2.0
+    approach_deceleration_mps2: float = 4.0
     lateral_acceleration_limit_mps2: float = 1.2
+    braking_delay_s: float = 1.6
+    braking_margin_m: float = 2.0
+    max_wheel_angle_rad: float = 0.610865
+    max_front_steer_normalized: float = 0.70
 
     def __post_init__(self):
         values = tuple(self.__dict__.values())
@@ -30,6 +36,8 @@ class StaticAvoidanceConfig:
             raise ValueError('all static avoidance parameters must be positive and finite')
         if self.avoidance_speed_kmh > 20.0:
             raise ValueError('Phase B avoidance speed cannot exceed 20 km/h')
+        if not 0.0 < self.max_front_steer_normalized <= 1.0:
+            raise ValueError('valid normalized steering limit required')
 
 
 @dataclass(frozen=True)
@@ -140,6 +148,12 @@ class StaticAvoidancePathGenerator:
         return_end_m = return_start_m + transition_m
         if entry_start_m < ego_station_m + cfg.minimum_prepare_m:
             return None
+        required_20_m = required_deceleration_distance(
+            ego_speed_kmh, cfg.avoidance_speed_kmh,
+            deceleration_mps2=cfg.approach_deceleration_mps2,
+            delay_s=cfg.braking_delay_s, margin_m=cfg.braking_margin_m)
+        if entry_start_m - ego_station_m + 1e-9 < required_20_m:
+            return None
         if return_end_m + cfg.post_return_m > lane_pair.length:
             return None
 
@@ -150,6 +164,27 @@ class StaticAvoidancePathGenerator:
             return_end_m + cfg.post_return_m, cfg.path_spacing_m)
         path_poses = self._poses(path.points)
         if path_poses is None:
+            return None
+        try:
+            maximum_curvature = max(
+                map(abs, curvatures(path.points)), default=0.0)
+        except ValueError:
+            return None
+        steering_limit = math.tan(
+            cfg.max_wheel_angle_rad * cfg.max_front_steer_normalized
+        ) / self.body.wheelbase_m
+        if maximum_curvature > steering_limit + 1e-9:
+            return None
+        curve_speed_kmh = (
+            math.inf if maximum_curvature <= 1e-9 else
+            3.6 * math.sqrt(
+                cfg.lateral_acceleration_limit_mps2 / maximum_curvature))
+        avoidance_speed_kmh = min(cfg.avoidance_speed_kmh, curve_speed_kmh)
+        required_path_m = required_deceleration_distance(
+            ego_speed_kmh, avoidance_speed_kmh,
+            deceleration_mps2=cfg.approach_deceleration_mps2,
+            delay_s=cfg.braking_delay_s, margin_m=cfg.braking_margin_m)
+        if entry_start_m - ego_station_m + 1e-9 < required_path_m:
             return None
         swept_solids = []
         swept_shapes = []
@@ -170,7 +205,8 @@ class StaticAvoidancePathGenerator:
             clearance = min(
                 clearance, *(shape.distance(obstacle) for obstacle in obstacles))
         target_speed = self._target_speed(
-            ego_station_m, entry_start_m, nominal_target_speed_kmh)
+            ego_station_m, entry_start_m, nominal_target_speed_kmh,
+            avoidance_speed_kmh)
         if target_speed <= 0.0:
             return None
         return StaticAvoidancePlan(
@@ -179,7 +215,7 @@ class StaticAvoidancePathGenerator:
             stations_m=path.stations_m,
             profile=profile,
             target_obstacle_index=target_index,
-            target_speed_kmh=target_speed,
+            target_speed_kmh=avoidance_speed_kmh,
             minimum_clearance_m=clearance,
             swept_solids=tuple(swept_solids),
             swept_shapes=tuple(swept_shapes),
@@ -196,8 +232,8 @@ class StaticAvoidancePathGenerator:
         if ego_station_m < plan.profile.entry_start_m:
             return self._target_speed(
                 ego_station_m, plan.profile.entry_start_m,
-                nominal_target_speed_kmh)
-        return min(float(nominal_target_speed_kmh), self.config.avoidance_speed_kmh)
+                nominal_target_speed_kmh, plan.target_speed_kmh)
+        return min(float(nominal_target_speed_kmh), plan.target_speed_kmh)
 
     def remaining_path_clear(self, plan, ego_station_m, obstacles):
         """Validate the retained path against the newest complete footprint frame."""
@@ -214,6 +250,34 @@ class StaticAvoidancePathGenerator:
                 return False
         return True
 
+    def handoff_path_clear(
+        self, lane_pair, ego_station_m, obstacles, drivable_area,
+        boundary_reason=None, horizon_m=20.0,
+    ):
+        """Validate the original-lane body corridor before handing back to A."""
+        if (
+            lane_pair is None or not math.isfinite(ego_station_m)
+            or not math.isfinite(horizon_m) or horizon_m <= 0.0
+        ):
+            return False
+        obstacles = tuple(obstacles)
+        if not self._valid_obstacles(obstacles):
+            return False
+        start_m = max(0.0, ego_station_m - 2.0)
+        end_m = min(lane_pair.length, ego_station_m + horizon_m)
+        points = self._reference_points(lane_pair, start_m, end_m)
+        path_poses = self._poses(points)
+        if path_poses is None:
+            return False
+        for solid, shape in self._swept_solids(path_poses):
+            if not self._area_covers(drivable_area, solid):
+                return False
+            if boundary_reason is not None and boundary_reason(solid):
+                return False
+            if any(shape.intersects(obstacle) for obstacle in obstacles):
+                return False
+        return True
+
     def _transition_distance(self, shift_m):
         cfg = self.config
         speed_mps = cfg.avoidance_speed_kmh / 3.6
@@ -222,14 +286,22 @@ class StaticAvoidancePathGenerator:
             / cfg.lateral_acceleration_limit_mps2)
         return max(cfg.minimum_transition_m, acceleration_distance)
 
-    def _target_speed(self, ego_station_m, entry_start_m, nominal_target_speed_kmh):
+    def _target_speed(
+        self, ego_station_m, entry_start_m, nominal_target_speed_kmh,
+        avoidance_speed_kmh,
+    ):
         cfg = self.config
         distance = max(0.0, entry_start_m - ego_station_m)
-        avoidance_mps = cfg.avoidance_speed_kmh / 3.6
-        envelope_kmh = 3.6 * math.sqrt(
-            avoidance_mps * avoidance_mps
-            + 2.0 * cfg.approach_deceleration_mps2 * distance)
-        return min(float(nominal_target_speed_kmh), max(cfg.avoidance_speed_kmh, envelope_kmh))
+        avoidance_mps = avoidance_speed_kmh / 3.6
+        usable = max(0.0, distance - cfg.braking_margin_m)
+        acceleration = cfg.approach_deceleration_mps2
+        envelope_mps = (
+            math.sqrt(
+                (acceleration * cfg.braking_delay_s) ** 2
+                + avoidance_mps ** 2 + 2.0 * acceleration * usable)
+            - acceleration * cfg.braking_delay_s)
+        envelope_kmh = 3.6 * max(avoidance_mps, envelope_mps)
+        return min(float(nominal_target_speed_kmh), envelope_kmh)
 
     def _reference_points(self, lane_pair, start_m, end_m):
         points = []

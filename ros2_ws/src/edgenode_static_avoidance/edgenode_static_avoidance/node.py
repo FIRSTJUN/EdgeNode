@@ -1,15 +1,16 @@
 """Independent Phase B ROS adapter; it never publishes a vehicle command."""
 from dataclasses import dataclass
 from bisect import bisect_left, bisect_right
+from collections import deque
 import math
 import time
 
 import rclpy
 from edgenode_behavior_msgs.msg import BehaviorPlan
+from edgenode_planning.avoidance_geometry import swept_body
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.hdmap_boundaries import HDMapBoundaries
 from edgenode_planning.lane_geometry import LaneNetwork
-from edgenode_planning.route_resume import link_index_at_progress
 from edgenode_planning.sensor_readiness import SensorReadiness
 from edgenode_planning.surveyed_road_artifact import load_artifact
 from geometry_msgs.msg import PoseStamped
@@ -17,11 +18,17 @@ from morai_ros2_msgs.msg import EgoVehicleStatus
 from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import PointCloud2
 from shapely.geometry import Polygon
 from std_msgs.msg import Float32, Float64, String
 
+from edgenode_perception.lidar_obstacle_node import pointcloud_xyz
+from edgenode_perception.pose_history import PoseHistory
+
+from .high_body_obstacles import HighBodyObstacleDetector
 from .planner import StaticAvoidancePathGenerator
-from .reference_path import ReferenceLanePair, reference_slice
+from .reference_path import ReferenceLanePair, reference_slice, resolve_route_index
 
 
 @dataclass(frozen=True)
@@ -29,6 +36,24 @@ class ActivePlan:
     plan: object
     pair: object
     generation: int
+
+
+def newest_motion_pair(
+    pose_history, speed_history, ros_now_ns, steady_now_ns,
+    timeout_ns, sync_ns, aligned_pose_stamp_ns,
+):
+    """Return the newest complete source-time pair across unordered DDS topics."""
+    for stamp_ns, speed_kmh, received_ns in reversed(speed_history):
+        if (
+            not -50_000_000 <= ros_now_ns - stamp_ns <= timeout_ns
+            or not 0 <= steady_now_ns - received_ns <= timeout_ns
+            or abs(stamp_ns - aligned_pose_stamp_ns) > sync_ns
+        ):
+            continue
+        alignment = pose_history.sample(stamp_ns)
+        if alignment is not None:
+            return alignment['pose'], speed_kmh, stamp_ns
+    return None
 
 
 class StaticAvoidanceNode(Node):
@@ -42,13 +67,16 @@ class StaticAvoidanceNode(Node):
             'surveyed_road_file': '',
             'surveyed_road_sha256': '',
             'route_start_link_id': '',
-            'candidate_topic': '/behavior/static/candidate',
+            'candidate_topic': '/behavior/static/plan',
             'planning_period_sec': 0.1,
             'input_timeout_sec': 0.6,
             'source_sync_tolerance_sec': 0.2,
             'reference_horizon_m': 180.0,
             'control_path_horizon_m': 80.0,
             'completion_margin_m': 1.0,
+            'handoff_lateral_tolerance_m': 0.35,
+            'handoff_heading_tolerance_rad': 0.12217304763960307,
+            'handoff_clear_horizon_m': 20.0,
             'morai_unmarked_junction_experiment': True,
         }
         for name, value in defaults.items():
@@ -70,14 +98,24 @@ class StaticAvoidanceNode(Node):
             self.get_parameter('control_path_horizon_m').value)
         self._completion_margin_m = float(
             self.get_parameter('completion_margin_m').value)
+        self._handoff_lateral_tolerance_m = float(
+            self.get_parameter('handoff_lateral_tolerance_m').value)
+        self._handoff_heading_tolerance_rad = float(
+            self.get_parameter('handoff_heading_tolerance_rad').value)
+        self._handoff_clear_horizon_m = float(
+            self.get_parameter('handoff_clear_horizon_m').value)
         if not all(math.isfinite(value) and value > 0.0 for value in (
             self._reference_horizon_m,
             self._control_horizon_m,
             self._completion_margin_m,
+            self._handoff_lateral_tolerance_m,
+            self._handoff_heading_tolerance_rad,
+            self._handoff_clear_horizon_m,
         )):
             raise ValueError('positive finite B distance parameters required')
 
         self.generator = StaticAvoidancePathGenerator()
+        self.high_body_detector = HighBodyObstacleDetector()
         self.map = DijkstraPlanner(self.get_parameter('mgeo_dir').value)
         route_nodes = list(self.get_parameter('route_node_ids').value)
         route = self.map.plan_route(
@@ -112,6 +150,10 @@ class StaticAvoidanceNode(Node):
         self.speed_kmh = None
         self.speed_stamp_ns = None
         self.speed_received_ns = None
+        self._speed_history = deque(maxlen=64)
+        self.motion_pose = None
+        self.motion_speed_kmh = None
+        self.motion_stamp_ns = None
         self.progress_m = None
         self.progress_received_ns = None
         self.nominal_speed_kmh = None
@@ -121,14 +163,26 @@ class StaticAvoidanceNode(Node):
         self.map_matched = False
         self.map_status_received_ns = None
         self.active = None
+        self._active_previous_pose = None
         self.generation = 0
         self._output_active = False
+        self._common_motion_allowed = False
+        self._authority_received_ns = None
+        self._pose_history = PoseHistory(max_gap_sec=sync)
+        self._high_body_obstacles = ()
+        self._high_body_stamp_ns = None
+        self._high_body_received_ns = None
 
         self.publisher = self.create_publisher(
             BehaviorPlan, self.get_parameter('candidate_topic').value, 10)
         self.create_subscription(
             String, '/perception/lidar_frame', self._sensor_frame, 1)
-        self.global_path_sub = self.create_subscription(
+        self.create_subscription(
+            PointCloud2, '/lidar/points', self._raw_lidar,
+            qos_profile_sensor_data)
+        self.create_subscription(
+            BehaviorPlan, '/behavior/normal/plan', self._normal_plan, 10)
+        self.create_subscription(
             Path, '/planning/global_path', self._global_path, 1)
         self.create_subscription(
             Odometry, '/localization/odometry', self._localization, 10)
@@ -144,7 +198,7 @@ class StaticAvoidanceNode(Node):
             String, '/planning/map_match_status', self._map_status, 10)
         self.create_timer(period, self._plan)
         self.get_logger().info(
-            'Independent Phase B candidate generator ready; control output is not connected')
+            'Independent Phase B atomic candidate generator ready')
 
     def _now_ns(self):
         return self.get_clock().now().nanoseconds
@@ -156,8 +210,21 @@ class StaticAvoidanceNode(Node):
     def _sensor_frame(self, message):
         self.sensor.frame(message.data, self._now_ns())
 
+    def _normal_plan(self, message):
+        if (
+            message.module_id != 'phase_a_normal'
+            or not message.valid
+            or message.header.frame_id.lstrip('/') != 'map'
+        ):
+            return
+        self._common_motion_allowed = not bool(message.common_stop)
+        self._authority_received_ns = time.monotonic_ns()
+
     def _global_path(self, message):
-        if self.reference_points is not None or message.header.frame_id.lstrip('/') != 'map':
+        # A replaces its mission suffix after a confirmed ROS-native
+        # relocation. Keep the inactive acquisition reference aligned with
+        # that suffix; an already selected B plan retains its own lane pair.
+        if self.active is not None or message.header.frame_id.lstrip('/') != 'map':
             return
         points = tuple((
             float(pose.pose.position.x),
@@ -169,9 +236,6 @@ class StaticAvoidanceNode(Node):
         ):
             return
         self.reference_points = points
-        subscription = self.global_path_sub
-        self.global_path_sub = None
-        self.destroy_subscription(subscription)
 
     def _localization(self, message):
         position = message.pose.pose.position
@@ -195,16 +259,43 @@ class StaticAvoidanceNode(Node):
         self.pose = (float(position.x), float(position.y), yaw)
         self.pose_stamp_ns = stamp
         self.pose_received_ns = time.monotonic_ns()
+        self._pose_history.add(stamp, self.pose)
+
+    def _raw_lidar(self, message):
+        stamp = self._stamp_ns(message.header)
+        if stamp <= 0 or (
+            self._high_body_stamp_ns is not None
+            and stamp <= self._high_body_stamp_ns
+        ):
+            return
+        alignment = self._pose_history.sample(stamp)
+        if alignment is None:
+            return
+        try:
+            obstacles = self.high_body_detector.detect(
+                pointcloud_xyz(message), alignment['pose'])
+        except (TypeError, ValueError, RuntimeError, OverflowError):
+            return
+        self._high_body_obstacles = obstacles
+        self._high_body_stamp_ns = stamp
+        self._high_body_received_ns = time.monotonic_ns()
 
     def _ego_status(self, message):
         velocity = message.velocity
         stamp = self._stamp_ns(message.header)
         values = (velocity.x, velocity.y, velocity.z)
-        if stamp <= 0 or not all(math.isfinite(value) for value in values):
+        if (
+            stamp <= 0
+            or self.speed_stamp_ns is not None and stamp <= self.speed_stamp_ns
+            or not all(math.isfinite(value) for value in values)
+        ):
             return
-        self.speed_kmh = 3.6 * math.sqrt(sum(float(value) ** 2 for value in values))
+        speed_kmh = 3.6 * math.sqrt(sum(float(value) ** 2 for value in values))
+        received_ns = time.monotonic_ns()
+        self.speed_kmh = speed_kmh
         self.speed_stamp_ns = stamp
-        self.speed_received_ns = time.monotonic_ns()
+        self.speed_received_ns = received_ns
+        self._speed_history.append((stamp, speed_kmh, received_ns))
 
     def _progress(self, message):
         if math.isfinite(message.data) and message.data >= 0.0:
@@ -231,18 +322,34 @@ class StaticAvoidanceNode(Node):
             self.pose is None
             or self.speed_kmh is None
             or self.nominal_speed_kmh is None
-            or any(receipt is None or not 0 <= steady - receipt <= self._timeout_ns
-                   for receipt in (self.pose_received_ns, self.speed_received_ns))
+            or not self._common_motion_allowed
+            or self._authority_received_ns is None
+            or not 0 <= steady - self._authority_received_ns <= self._timeout_ns
+            or self.pose_received_ns is None
+            or not 0 <= steady - self.pose_received_ns <= self._timeout_ns
             or self.sensor.reason(now_ns)
         ):
             return False
         status = self.sensor.matched[0]
-        return (
+        alignment = status.get('alignment', {})
+        aligned_pose_stamp_ns = alignment.get('pose_source_stamp_ns')
+        if not (
             -50_000_000 <= now_ns - self.pose_stamp_ns <= self._timeout_ns
-            and -50_000_000 <= now_ns - self.speed_stamp_ns <= self._timeout_ns
-            and abs(self.pose_stamp_ns - status['source_stamp_ns']) <= self._sync_ns
-            and abs(self.speed_stamp_ns - self.pose_stamp_ns) <= self._sync_ns
-        )
+            and type(aligned_pose_stamp_ns) is int
+            and aligned_pose_stamp_ns > 0
+            and abs(
+                aligned_pose_stamp_ns - status['source_stamp_ns']
+            ) <= self._sync_ns
+        ):
+            return False
+        motion = newest_motion_pair(
+            self._pose_history, self._speed_history,
+            now_ns, steady, self._timeout_ns, self._sync_ns,
+            aligned_pose_stamp_ns)
+        if motion is None:
+            return False
+        self.motion_pose, self.motion_speed_kmh, self.motion_stamp_ns = motion
+        return True
 
     def _acquisition_inputs_ready(self, now_ns):
         steady = time.monotonic_ns()
@@ -260,17 +367,59 @@ class StaticAvoidanceNode(Node):
                     for receipt in receipts)
         )
 
-    def _obstacles(self):
+    def _obstacles(self, now_ns):
         result = []
         for group in self.sensor.groups():
             shape = Polygon(group).convex_hull
             if shape.geom_type != 'Polygon' or shape.is_empty or not shape.is_valid:
                 return None
             result.append(shape)
+        steady = time.monotonic_ns()
+        if (
+            self._high_body_stamp_ns is not None
+            and self._high_body_received_ns is not None
+            and -50_000_000 <= now_ns - self._high_body_stamp_ns <= self._timeout_ns
+            and 0 <= steady - self._high_body_received_ns <= self._timeout_ns
+        ):
+            result.extend(self._high_body_obstacles)
         return tuple(result)
 
+    def _selected_body_clear(self, pose, obstacles):
+        first = self._active_previous_pose or pose
+        solid = swept_body(
+            self.generator.body, first, pose,
+            margin=self.generator.config.obstacle_margin_m)
+        shape = Polygon(solid)
+        if (
+            not self.road.covers(solid)
+            or self.network.boundaries.swept_reason(solid)
+            or any(shape.intersects(obstacle) for obstacle in obstacles)
+        ):
+            return False
+        self._active_previous_pose = pose
+        return True
+
+    def _handoff_ready(self, active, station, pose, obstacles):
+        row = active.pair.at(min(max(0.0, station), active.pair.length))
+        if row is None:
+            return False
+        center, tangent = row['original']
+        lateral_error = math.dist(pose[:2], center[:2])
+        lane_heading = math.atan2(tangent[1], tangent[0])
+        heading_error = abs(math.atan2(
+            math.sin(pose[2] - lane_heading),
+            math.cos(pose[2] - lane_heading)))
+        return (
+            lateral_error <= self._handoff_lateral_tolerance_m
+            and heading_error <= self._handoff_heading_tolerance_rad
+            and self.generator.handoff_path_clear(
+                active.pair, station, obstacles, self.road,
+                boundary_reason=self.network.boundaries.swept_reason,
+                horizon_m=self._handoff_clear_horizon_m)
+        )
+
     def _lane_pairs(self):
-        route_index = link_index_at_progress(
+        route_index = resolve_route_index(
             self.route, self.map, self.current_link, self.progress_m)
         if route_index is None:
             return {}
@@ -305,24 +454,33 @@ class StaticAvoidanceNode(Node):
         if not ready:
             self._publish_inactive('INPUT_NOT_CURRENT')
             return
-        obstacles = self._obstacles()
+        obstacles = self._obstacles(now_ns)
         if obstacles is None:
             self._publish_inactive('INVALID_FOOTPRINT_FRAME')
             return
+        pose = self.motion_pose
 
         if self.active is not None:
-            station = self.active.pair.original_index.project(self.pose[:2])
+            station = self.active.pair.original_index.project(pose[:2])
+            if not self._selected_body_clear(pose, obstacles):
+                self.active = None
+                self._active_previous_pose = None
+                self._publish_inactive('SELECTED_BODY_OR_BOUNDARY_RISK')
+                return
             finish = (
                 self.active.plan.profile.return_end_m
                 + self._completion_margin_m
             )
-            if station >= finish:
+            if station >= finish and self._handoff_ready(
+                    self.active, station, pose, obstacles):
                 self.active = None
-                self._publish_inactive('STATIC_AVOIDANCE_COMPLETE')
+                self._active_previous_pose = None
+                self._publish_handoff()
                 return
             if not self.generator.remaining_path_clear(
                 self.active.plan, station, obstacles):
                 self.active = None
+                self._active_previous_pose = None
                 self._publish_inactive('RETAINED_PATH_OCCUPIED')
                 return
             target = self.generator.target_speed(
@@ -338,16 +496,17 @@ class StaticAvoidanceNode(Node):
         lane_pairs = self._lane_pairs()
         if not lane_pairs:
             return
-        ego_station = next(iter(lane_pairs.values())).original_index.project(self.pose[:2])
+        ego_station = next(iter(lane_pairs.values())).original_index.project(pose[:2])
         plan = self.generator.plan(
-            lane_pairs, ego_station, self.speed_kmh, obstacles,
+            lane_pairs, ego_station, self.motion_speed_kmh, obstacles,
             self.road, self.nominal_speed_kmh,
             boundary_reason=self.network.boundaries.swept_reason)
         if plan is None:
             return
         self.generation += 1
         self.active = ActivePlan(plan, lane_pairs[plan.side], self.generation)
-        station = self.active.pair.original_index.project(self.pose[:2])
+        self._active_previous_pose = pose
+        station = self.active.pair.original_index.project(pose[:2])
         target = self.generator.target_speed(plan, station, self.nominal_speed_kmh)
         if target is None or target <= 0.0:
             self.active = None
@@ -373,6 +532,8 @@ class StaticAvoidanceNode(Node):
         message.generation = active.generation
         message.active = True
         message.valid = True
+        message.common_stop = False
+        message.handoff_ready = False
         message.path = Path()
         message.path.header = message.header
         start = max(
@@ -395,9 +556,28 @@ class StaticAvoidanceNode(Node):
         self.publisher.publish(message)
         self._output_active = True
 
+    def _publish_handoff(self):
+        message = BehaviorPlan()
+        message.header.frame_id = 'map'
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.module_id = 'phase_b_static'
+        message.generation = self.generation
+        message.active = False
+        message.valid = True
+        message.common_stop = False
+        message.handoff_ready = True
+        message.path.header = message.header
+        message.target_speed_kmh = 0.0
+        message.target_error = 0.0
+        message.control_state = 'NORMAL'
+        message.reason = 'STATIC_AVOIDANCE_COMPLETE'
+        self.publisher.publish(message)
+        self._output_active = False
+
     def _publish_inactive(self, reason):
         if not self._output_active:
             return
+        self.get_logger().warning('Phase B candidate released: ' + reason)
         message = BehaviorPlan()
         message.header.frame_id = 'map'
         message.header.stamp = self.get_clock().now().to_msg()
@@ -405,6 +585,9 @@ class StaticAvoidanceNode(Node):
         message.generation = self.generation
         message.active = False
         message.valid = False
+        message.common_stop = False
+        message.handoff_ready = False
+        message.path.header = message.header
         message.control_state = 'NORMAL'
         message.reason = reason
         self.publisher.publish(message)

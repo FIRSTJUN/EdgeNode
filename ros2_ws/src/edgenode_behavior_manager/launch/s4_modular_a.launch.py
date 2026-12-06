@@ -1,4 +1,4 @@
-"""Unchanged Phase A planner routed through the exclusive behavior manager."""
+"""Phase A routed atomically; B is intentionally absent."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -25,18 +25,17 @@ def generate_launch_description():
             package='edgenode_normal_experiment', executable='normal_planning_node',
             parameters=[LaunchConfiguration('planning_profile_file'), {
                 'enable_drive': ParameterValue(
-                    LaunchConfiguration('enable_drive'), value_type=bool)}],
-            remappings=[
-                ('/planning/local_path', '/behavior/normal/local_path'),
-                ('/planning/target_speed', '/behavior/normal/target_speed'),
-                ('/planning/target_error', '/behavior/normal/target_error'),
-                ('/planning/avoidance_state', '/behavior/normal/avoidance_state'),
-            ], additional_env=env, output='screen'),
+                    LaunchConfiguration('enable_drive'), value_type=bool),
+                'behavior_plan_topic': '/behavior/normal/plan',
+                'behavior_module_id': 'phase_a_normal',
+                'behavior_selection_topic': '/behavior/selected_module',
+            }], additional_env=env, output='screen'),
         Node(
             package='edgenode_behavior_manager',
             executable='behavior_manager_node', output='screen'),
         Node(
             package='edgenode_control', executable='control_node',
-            parameters=['/workspace/config/s4_a/control_node.yaml'],
+            parameters=['/workspace/config/s4_a/control_node.yaml', {
+                'behavior_plan_topic': '/behavior/selected_plan'}],
             additional_env=env, output='screen'),
     ])

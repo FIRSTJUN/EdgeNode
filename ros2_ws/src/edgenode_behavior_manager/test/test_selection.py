@@ -30,11 +30,20 @@ def test_invalid_candidate_cannot_take_control():
     assert selector.accept_static(candidate(target_speed_kmh=0.0)) == NORMAL
 
 
-def test_fresh_valid_candidate_is_exclusive_then_falls_back_to_normal():
+def test_fresh_valid_candidate_is_exclusive_and_stale_never_returns_to_a():
     selector = ExclusiveSelector(350_000_000)
     assert selector.accept_static(candidate()) == STATIC
     assert selector.poll(1_349_999_999) == STATIC
-    assert selector.poll(1_350_000_001) == NORMAL
+    assert selector.poll(1_350_000_001) == STATIC
+    assert selector.accept_static(candidate(valid=False)) == STATIC
+
+
+def test_only_explicit_safe_handoff_returns_to_normal():
+    selector = ExclusiveSelector(350_000_000)
+    assert selector.accept_static(candidate()) == STATIC
+    assert selector.accept_static(candidate(
+        active=False, valid=True, path_point_count=0,
+        target_speed_kmh=0.0, handoff_ready=True)) == NORMAL
 
 
 def test_selector_never_changes_candidate_speed():

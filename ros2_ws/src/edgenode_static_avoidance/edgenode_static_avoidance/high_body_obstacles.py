@@ -1,0 +1,122 @@
+"""B-only extraction of sparse, elevated vehicle returns from MORAI LiDAR."""
+from dataclasses import dataclass
+import math
+
+import numpy as np
+from shapely.geometry import MultiPoint, Polygon
+
+from edgenode_perception.lidar_obstacles import (
+    LidarObstacleConfig,
+    detect_clusters,
+    lidar_to_vehicle_xy,
+    vehicle_to_world_xy,
+)
+
+
+@dataclass(frozen=True)
+class HighBodyConfig:
+    high_z_m: float = 0.35
+    low_z_m: float = -0.35
+    pair_distance_m: float = 1.0
+    occluded_depth_m: float = 12.0
+
+    def __post_init__(self):
+        values = (
+            self.high_z_m, self.pair_distance_m, self.occluded_depth_m)
+        if not all(math.isfinite(value) and value > 0.0 for value in values):
+            raise ValueError('positive finite high-body parameters required')
+        if not math.isfinite(self.low_z_m) or self.low_z_m >= self.high_z_m:
+            raise ValueError('low body threshold must be below high threshold')
+
+
+class HighBodyObstacleDetector:
+    """Require vertically separated returns before creating a solid obstacle.
+
+    Phase A's verified low-height detector is not changed. This independent B
+    input recognizes a vehicle face only when high body and low body evidence
+    occupy the same XY area. The unseen depth is extended away from Ego so a
+    retained path cannot return through the occluded length of a bus or truck.
+    """
+
+    def __init__(self, config=None):
+        self.config = config or HighBodyConfig()
+        self.lidar_config = LidarObstacleConfig(
+            roi_min_x=1.0,
+            roi_max_x=100.0,
+            roi_min_y=-8.0,
+            roi_max_y=8.0,
+            ground_z_threshold=-1.0,
+            obstacle_height_filter_enabled=True,
+            obstacle_max_z_m=1.5,
+            ground_plane_filter_enabled=True,
+            ground_plane_neighbor_m=1.5,
+            ground_plane_max_slope=0.15,
+            ground_plane_tolerance_m=0.04,
+            ground_plane_min_seed_points=5,
+            near_origin_radius_m=0.3,
+            self_mask_min_x=-2.4,
+            self_mask_max_x=2.0,
+            self_mask_half_width_y=0.8,
+            cluster_distance_m=0.8,
+            min_cluster_points=5,
+            min_footprint_extent_m=0.05,
+        )
+
+    def detect(self, points, pose):
+        if (
+            len(pose) != 3
+            or not all(math.isfinite(value) for value in pose)
+        ):
+            return ()
+        patches = []
+        clusters = detect_clusters(
+            points, self.lidar_config, cluster_points=patches)
+        if len(clusters) != len(patches):
+            return ()
+        records = []
+        for cluster, patch in zip(clusters, patches):
+            patch = np.asarray(patch, dtype=float)
+            if patch.ndim != 2 or patch.shape[1] != 3 or not len(patch):
+                return ()
+            records.append((cluster, patch, (
+                float(cluster.center_xyz[0]),
+                float(cluster.center_xyz[1]),
+            )))
+
+        high = [row for row in records if np.max(row[1][:, 2]) >= self.config.high_z_m]
+        low = [row for row in records if np.min(row[1][:, 2]) <= self.config.low_z_m]
+        polygons = []
+        used = set()
+        for upper in high:
+            nearest = min(
+                low,
+                key=lambda lower: math.dist(upper[2], lower[2]),
+                default=None,
+            )
+            if nearest is None or math.dist(upper[2], nearest[2]) > self.config.pair_distance_m:
+                continue
+            key = tuple(sorted((id(upper[0]), id(nearest[0]))))
+            if key in used:
+                continue
+            used.add(key)
+            sensor_points = list(upper[0].footprint_xy())
+            if nearest is not upper:
+                sensor_points.extend(nearest[0].footprint_xy())
+            sensor_points.extend((
+                x + self.config.occluded_depth_m, y)
+                for x, y in tuple(sensor_points)
+            )
+            world = []
+            for lidar_x, lidar_y in sensor_points:
+                vehicle = lidar_to_vehicle_xy(
+                    lidar_x, lidar_y, self.lidar_config)
+                world.append(vehicle_to_world_xy(*vehicle, *pose))
+            shape = MultiPoint(world).convex_hull
+            if (
+                isinstance(shape, Polygon)
+                and not shape.is_empty
+                and shape.is_valid
+                and shape.area > 0.0
+            ):
+                polygons.append(shape)
+        return tuple(polygons)

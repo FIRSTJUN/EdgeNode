@@ -3,6 +3,7 @@ import math
 import rclpy
 from rclpy.node import Node
 
+from edgenode_behavior_msgs.msg import BehaviorPlan
 from std_msgs.msg import Float32, String
 from nav_msgs.msg import Odometry, Path
 from morai_ros2_msgs.msg import CtrlCmd, EgoVehicleStatus
@@ -70,6 +71,7 @@ class ControlNode(Node):
             ('localization_topic', '/localization/odometry'),
             ('ego_status_topic', '/ego_vehicle_status'),
             ('ctrl_cmd_topic', '/ctrl_cmd'),
+            ('behavior_plan_topic', ''),
         ]:
             self.declare_parameter(name, default)
 
@@ -109,7 +111,6 @@ class ControlNode(Node):
                                self.get_parameter('max_front_steer_normalized').value)
         self._avoidance_state = ''
         self._avoidance_state_stamp_ns = None
-        self.create_subscription(String, '/planning/avoidance_state', self.avoidance_state_cb, 10)
 
         self.target_error = 0.0
         self.target_speed_kmh = 0.0
@@ -136,18 +137,27 @@ class ControlNode(Node):
             float(self.get_parameter('speed_integral_limit').value),
         )
 
-        self.create_subscription(
-            Float32, self.get_parameter('target_error_topic').value,
-            self.target_error_cb, 10)
-        self.create_subscription(
-            Float32, self.get_parameter('target_speed_topic').value,
-            self.target_speed_cb, 10)
+        behavior_plan_topic = str(
+            self.get_parameter('behavior_plan_topic').value).strip()
+        self._behavior_plan_topic = behavior_plan_topic
+        if behavior_plan_topic:
+            self.create_subscription(
+                BehaviorPlan, behavior_plan_topic, self.behavior_plan_cb, 10)
+        else:
+            self.create_subscription(
+                String, '/planning/avoidance_state', self.avoidance_state_cb, 10)
+            self.create_subscription(
+                Float32, self.get_parameter('target_error_topic').value,
+                self.target_error_cb, 10)
+            self.create_subscription(
+                Float32, self.get_parameter('target_speed_topic').value,
+                self.target_speed_cb, 10)
+            self.create_subscription(
+                Path, self.get_parameter('local_path_topic').value,
+                self.local_path_cb, 10)
         self.create_subscription(
             EgoVehicleStatus, self.get_parameter('ego_status_topic').value,
             self.status_cb, 10)
-        self.create_subscription(
-            Path, self.get_parameter('local_path_topic').value,
-            self.local_path_cb, 10)
         self.create_subscription(
             Odometry, self.get_parameter('localization_topic').value,
             self.localization_cb, 10)
@@ -183,6 +193,40 @@ class ControlNode(Node):
     def target_error_cb(self, msg: Float32):
         # Compatibility/debug only: this input never refreshes a watchdog.
         self.target_error = float(msg.data)
+
+    def behavior_plan_cb(self, msg: BehaviorPlan):
+        """Apply path, speed and behavior state from one DDS sample."""
+        speed = float(msg.target_speed_kmh)
+        error = float(msg.target_error)
+        points = [
+            [pose.pose.position.x, pose.pose.position.y, pose.pose.position.z]
+            for pose in msg.path.poses
+        ]
+        structurally_valid = (
+            bool(msg.valid)
+            and bool(msg.module_id)
+            and msg.header.frame_id.lstrip('/') == 'map'
+            and msg.path.header.frame_id.lstrip('/') == 'map'
+            and math.isfinite(speed)
+            and speed >= 0.0
+            and math.isfinite(error)
+            and all(math.isfinite(value) for point in points for value in point)
+            and not bool(msg.handoff_ready)
+            and (speed <= 0.05 or bool(msg.active) and len(points) >= 2)
+            and (not bool(msg.common_stop) or speed <= 0.05)
+        )
+        if not structurally_valid:
+            return
+        now = self.now_ns()
+        self.target_error = error
+        self.target_speed_kmh = speed
+        self.local_path_points = points
+        self._avoidance_state = msg.control_state
+        self.target_speed_stamp_ns = now
+        self.local_path_stamp_ns = now
+        self._avoidance_state_stamp_ns = now
+        self._behavior_module_id = msg.module_id
+        self._behavior_generation = int(msg.generation)
 
     def avoidance_state_cb(self, msg: String):
         self._avoidance_state = msg.data

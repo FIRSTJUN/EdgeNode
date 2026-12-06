@@ -3,6 +3,8 @@ string module_id
 uint64 generation
 bool active
 bool valid
+bool common_stop
+bool handoff_ready
 nav_msgs/Path path
 float32 target_speed_kmh
 float32 target_error

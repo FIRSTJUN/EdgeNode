@@ -39,9 +39,8 @@ no common generation identifier. Their cross-topic arrival cannot prove a
 planning cycle, and target speed is not used as a completion marker. Normal A
 messages remain immediate value-preserving pass-throughs.
 
-Strict atomic A/B application inside Control requires an optional single
-`BehaviorPlan` input that updates path, speed, error and control state in one
-callback. This interface has been reported but is not implemented without user
-approval. A second pending interface issue is preventing A's original-path
-obstacle latch only while B is selected; reset/restart recovery is not an
-acceptable substitute. No A or Control source has been changed.
+Subsequently, the user approved an optional atomic `BehaviorPlan` input and an
+explicit B-ownership input for A's original-path-only safety result. Those
+interfaces are implemented in the later Phase B checkpoint documented in
+`last_phase_b_control_interface_gate.md`; the Phase A algorithms and legacy
+default interfaces described above remain unchanged.

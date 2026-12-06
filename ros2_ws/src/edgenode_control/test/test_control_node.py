@@ -10,6 +10,7 @@ from geometry_msgs.msg import PoseStamped
 from morai_ros2_msgs.msg import CtrlCmd, EgoVehicleStatus
 from rclpy.time import Time
 from std_msgs.msg import Float32, String
+from edgenode_behavior_msgs.msg import BehaviorPlan
 
 from edgenode_control.control_node import ControlNode, PID
 from edgenode_control.pure_pursuit import PurePursuit
@@ -168,6 +169,34 @@ class ControlNodeTest(unittest.TestCase):
         self.assertEqual(self.parameters['steering_sign'], -1.0)
         self.assertEqual(self.parameters['max_front_steer_normalized'], 0.70)
         self.assertFalse(hasattr(self.node, 'steer_pid'))
+
+    def test_atomic_behavior_plan_updates_path_speed_and_state_in_one_callback(self):
+        self.parameter_overrides['behavior_plan_topic']='/behavior/selected_plan'
+        self.subscriptions.reset_mock()
+        node=ControlNode()
+        self.subscriptions.assert_any_call(
+            BehaviorPlan,'/behavior/selected_plan',node.behavior_plan_cb,10)
+        message=BehaviorPlan();message.header.frame_id='map';message.path.header.frame_id='map'
+        message.module_id='phase_b_static';message.generation=7
+        message.active=True;message.valid=True;message.target_speed_kmh=20.;message.target_error=.25
+        message.control_state='STATIC_AVOIDANCE'
+        for x in (0.,10.):
+            pose=PoseStamped();pose.pose.position.x=x;message.path.poses.append(pose)
+        node.behavior_plan_cb(message)
+        assert node.target_speed_kmh==20. and node.target_error==.25
+        assert node.local_path_points==[[0.,0.,0.],[10.,0.,0.]]
+        assert node._avoidance_state=='STATIC_AVOIDANCE'
+        assert node.target_speed_stamp_ns==node.local_path_stamp_ns==node._avoidance_state_stamp_ns
+
+    def test_atomic_common_stop_is_accepted_without_a_path(self):
+        self.parameter_overrides['behavior_plan_topic']='/behavior/selected_plan'
+        node=ControlNode()
+        message=BehaviorPlan();message.header.frame_id='map';message.path.header.frame_id='map'
+        message.module_id='phase_a_normal';message.valid=True;message.common_stop=True
+        message.target_speed_kmh=0.;message.control_state='BLOCKED'
+        node.behavior_plan_cb(message)
+        assert node.target_speed_kmh==0. and node.local_path_points==[]
+        assert node.target_speed_stamp_ns==node.local_path_stamp_ns==node._avoidance_state_stamp_ns
 
     def test_legacy_lookahead_parameter_supplies_minimum_at_startup(self):
         self.parameter_overrides['lookahead_distance_m'] = 3.0
