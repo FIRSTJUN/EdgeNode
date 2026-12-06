@@ -43,7 +43,10 @@ class TrafficTracker:
                         owner=nearest.identifier;hypothesis=self.stationary.get(owner)
                         if hypothesis is not None:
                             if hypothesis.consistent(raw,ego):
-                                fitted=Observation(tuple(hypothesis.center),raw.footprints,raw.center_xy,hypothesis.length,hypothesis.width)
+                                fitted=Observation(
+                                    tuple(hypothesis.center), raw.footprints,
+                                    raw.center_xy, hypothesis.length,
+                                    hypothesis.width, raw.source_object_keys)
                                 model.update(stationary_hypothesis=True,stationary_anchor_xy=hypothesis.center.tolist(),fitted_center_xy=fitted.center_xy)
                             else:
                                 self.stationary.pop(owner,None);model['stationary_hypothesis_rejected']=True
@@ -55,7 +58,14 @@ class TrafficTracker:
                         old=observations[merge];n=len(old.footprints);m=len(fitted.footprints)
                         center=(n*np.asarray(old.center_xy)+m*np.asarray(fitted.center_xy))/(n+m)
                         surface=(n*np.asarray(old.surface_center_xy)+m*np.asarray(fitted.surface_center_xy))/(n+m)
-                        observations[merge]=Observation(tuple(center),old.footprints+fitted.footprints,tuple(surface),max(old.model_length_m,fitted.model_length_m),max(old.model_width_m,fitted.model_width_m))
+                        source_keys=tuple(dict.fromkeys(
+                            old.source_object_keys+fitted.source_object_keys))
+                        observations[merge]=Observation(
+                            tuple(center), old.footprints+fitted.footprints,
+                            tuple(surface),
+                            max(old.model_length_m,fitted.model_length_m),
+                            max(old.model_width_m,fitted.model_width_m),
+                            source_keys)
                         model['merged_disconnected_surfaces_of_prior_track']=owner
                     self.observation_models.append(model)
         tracks=self.filter.update(envelope['status']['source_stamp_ns'],observations)
@@ -108,6 +118,7 @@ class TrafficTracker:
                 motion=track.motion,motion_sigma_mps=None if not math.isfinite(track.motion_sigma) else track.motion_sigma,
                 position_reference='SOURCE_TIME_VISIBLE_FACE_PASSENGER_RECTANGLE_PRIOR',covariance=track.covariance.tolist(),footprints=pieces,
                 observed_surface_center_xy=track.observation.surface_center_xy,
+                source_object_keys=[list(key) for key in track.observation.source_object_keys],
                 vehicle_length_model_m=track.observation.model_length_m,vehicle_width_model_m=track.observation.model_width_m,
                 vehicle_size_is_a_prior_not_actor_truth=True,stationary_partial_view_hypothesis=track.identifier in self.stationary,stationary_support_tolerance_m=.6 if track.identifier in self.stationary else None,velocity_valid=track.motion in ('MOVING','STATIC'),
                 observed_ns=track.observed_ns,state_source_ns=epoch,age_s=age,missed=missed,visibility=visibility,

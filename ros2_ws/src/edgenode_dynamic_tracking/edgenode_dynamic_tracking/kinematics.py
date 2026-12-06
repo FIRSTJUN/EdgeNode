@@ -12,6 +12,7 @@ class Observation:
     surface_center_xy: tuple | None = None
     model_length_m: float | None = None
     model_width_m: float | None = None
+    source_object_keys: tuple = ()
 
 
 @dataclass
@@ -124,7 +125,10 @@ def observations_from_frame(envelope):
         # interpreted as moving traffic from changing visibility centroids.
         vertices=[p for piece in pieces for p in piece]
         span=max(max(p[k] for p in vertices)-min(p[k] for p in vertices) for k in (0,1))
-        if span<=12.:observations.append(Observation(center,pieces))
+        if span<=12.:
+            observations.append(Observation(
+                center, pieces,
+                source_object_keys=(tuple(sorted(ids)),)))
     if used!=set(range(len(points)//8)):raise ValueError('incomplete component membership')
     return observations
 

@@ -149,6 +149,20 @@ def test_adjacent_lane_occupancy_rejects_candidate_without_zero_speed_plan():
     assert plan is None
 
 
+def test_dynamic_classification_filters_only_acquisition_not_collision_space():
+    generator = StaticAvoidancePathGenerator()
+    static_target = box(95.0, 101.0, -1.0, 1.0)
+    adjacent_moving = box(89.0, 112.0, 3.0, 5.0)
+    assert generator.plan(
+        {'left': StraightLanePair()}, 0.0, 60.0,
+        [static_target, adjacent_moving], road(), 60.0,
+        target_obstacles=[static_target]) is None
+    assert generator.plan(
+        {'left': StraightLanePair()}, 0.0, 60.0,
+        [static_target], road(), 60.0,
+        target_obstacles=[]) is None
+
+
 def test_chooses_clear_side_and_never_emits_stop_target():
     generator = StaticAvoidancePathGenerator()
     plan = generator.plan(

@@ -27,6 +27,7 @@ from edgenode_perception.lidar_obstacle_node import pointcloud_xyz
 from edgenode_perception.pose_history import PoseHistory
 
 from .high_body_obstacles import HighBodyObstacleDetector
+from .dynamic_static_selection import ExactStaticTargetSelector
 from .planner import StaticAvoidancePathGenerator
 from .reference_path import ReferenceLanePair, reference_slice, resolve_route_index
 
@@ -78,6 +79,8 @@ class StaticAvoidanceNode(Node):
             'handoff_heading_tolerance_rad': 0.12217304763960307,
             'handoff_clear_horizon_m': 20.0,
             'morai_unmarked_junction_experiment': True,
+            'dynamic_classification_enabled': False,
+            'dynamic_tracking_topic': '/dynamic_tracking/tracks',
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
@@ -92,6 +95,15 @@ class StaticAvoidanceNode(Node):
             raise ValueError('B timing parameters exceed the preserved contracts')
         self._timeout_ns = int(timeout * 1e9)
         self._sync_ns = int(sync * 1e9)
+        self._dynamic_classification_enabled = bool(
+            self.get_parameter('dynamic_classification_enabled').value)
+        dynamic_tracking_topic = str(
+            self.get_parameter('dynamic_tracking_topic').value)
+        if self._dynamic_classification_enabled and not dynamic_tracking_topic:
+            raise ValueError('dynamic tracking topic required in ABC mode')
+        self._dynamic_selector = (
+            ExactStaticTargetSelector(self._timeout_ns, self._sync_ns)
+            if self._dynamic_classification_enabled else None)
         self._reference_horizon_m = float(
             self.get_parameter('reference_horizon_m').value)
         self._control_horizon_m = float(
@@ -177,6 +189,9 @@ class StaticAvoidanceNode(Node):
             BehaviorPlan, self.get_parameter('candidate_topic').value, 10)
         self.create_subscription(
             String, '/perception/lidar_frame', self._sensor_frame, 1)
+        if self._dynamic_classification_enabled:
+            self.create_subscription(
+                String, dynamic_tracking_topic, self._dynamic_tracking, 1)
         self.create_subscription(
             PointCloud2, '/lidar/points', self._raw_lidar,
             qos_profile_sensor_data)
@@ -208,7 +223,16 @@ class StaticAvoidanceNode(Node):
         return header.stamp.sec * 10**9 + header.stamp.nanosec
 
     def _sensor_frame(self, message):
-        self.sensor.frame(message.data, self._now_ns())
+        now_ns = self._now_ns()
+        steady_ns = time.monotonic_ns()
+        self.sensor.frame(message.data, now_ns)
+        if self._dynamic_selector is not None:
+            self._dynamic_selector.receive_frame(
+                message.data, now_ns, steady_ns)
+
+    def _dynamic_tracking(self, message):
+        self._dynamic_selector.receive_tracking(
+            message.data, self._now_ns(), time.monotonic_ns())
 
     def _normal_plan(self, message):
         if (
@@ -368,12 +392,13 @@ class StaticAvoidanceNode(Node):
         )
 
     def _obstacles(self, now_ns):
-        result = []
+        raw = []
         for group in self.sensor.groups():
             shape = Polygon(group).convex_hull
             if shape.geom_type != 'Polygon' or shape.is_empty or not shape.is_valid:
                 return None
-            result.append(shape)
+            raw.append(shape)
+        result = list(raw)
         steady = time.monotonic_ns()
         if (
             self._high_body_stamp_ns is not None
@@ -382,7 +407,14 @@ class StaticAvoidanceNode(Node):
             and 0 <= steady - self._high_body_received_ns <= self._timeout_ns
         ):
             result.extend(self._high_body_obstacles)
-        return tuple(result)
+        collision_obstacles = tuple(result)
+        if self._dynamic_selector is None:
+            return collision_obstacles, collision_obstacles
+        status = self.sensor.matched[0]
+        targets = self._dynamic_selector.static_targets(
+            now_ns, time.monotonic_ns(), status['source_stamp_ns'],
+            status['obstacle_digest'])
+        return collision_obstacles, targets
 
     def _selected_body_clear(self, pose, obstacles):
         first = self._active_previous_pose or pose
@@ -454,10 +486,11 @@ class StaticAvoidanceNode(Node):
         if not ready:
             self._publish_inactive('INPUT_NOT_CURRENT')
             return
-        obstacles = self._obstacles(now_ns)
-        if obstacles is None:
+        obstacle_sets = self._obstacles(now_ns)
+        if obstacle_sets is None:
             self._publish_inactive('INVALID_FOOTPRINT_FRAME')
             return
+        obstacles, avoidance_targets = obstacle_sets
         pose = self.motion_pose
 
         if self.active is not None:
@@ -491,7 +524,7 @@ class StaticAvoidanceNode(Node):
             self._publish_active(self.active, station, target)
             return
 
-        if not obstacles:
+        if not obstacles or not avoidance_targets:
             return
         lane_pairs = self._lane_pairs()
         if not lane_pairs:
@@ -500,7 +533,8 @@ class StaticAvoidanceNode(Node):
         plan = self.generator.plan(
             lane_pairs, ego_station, self.motion_speed_kmh, obstacles,
             self.road, self.nominal_speed_kmh,
-            boundary_reason=self.network.boundaries.swept_reason)
+            boundary_reason=self.network.boundaries.swept_reason,
+            target_obstacles=avoidance_targets)
         if plan is None:
             return
         self.generation += 1

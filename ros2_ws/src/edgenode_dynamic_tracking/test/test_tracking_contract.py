@@ -4,8 +4,9 @@ import pytest
 from edgenode_dynamic_tracking.kinematics import ObstacleTracking,Observation,observations_from_frame
 from edgenode_dynamic_tracking.ego_history import EgoHistory
 
-def observed(x,y):
-    return Observation((x,y),(((x-1,y-.5),(x+1,y-.5),(x+1,y+.5),(x-1,y+.5)),))
+def observed(x,y,source_key=None):
+    keys=() if source_key is None else (tuple(source_key),)
+    return Observation((x,y),(((x-1,y-.5),(x+1,y-.5),(x+1,y+.5),(x-1,y+.5)),),source_object_keys=keys)
 
 def test_moving_ego_transform_does_not_turn_a_static_world_object_into_a_moving_track():
     tracker=ObstacleTracking()
@@ -55,7 +56,9 @@ def test_source_ego_interpolation_honors_current_point_two_second_contract():
 def test_component_membership_cannot_drop_a_collision_tile_silently():
     piece=[(-1.,-1.),(0.,-1.),(1.,-1.),(1.,0.),(1.,1.),(0.,1.),(-1.,1.),(-1.,0.)]
     frame=dict(points=piece+[(x+2,y) for x,y in piece],objects=[dict(center_xy=(1,0),footprint_indices=[0,1])])
-    assert len(observations_from_frame(frame))==1
+    observations=observations_from_frame(frame)
+    assert len(observations)==1
+    assert observations[0].source_object_keys==((0,1),)
     frame['objects'][0]['footprint_indices']=[0]
     with pytest.raises(ValueError):observations_from_frame(frame)
 
@@ -65,9 +68,10 @@ def test_lane_relative_velocity_and_future_covariance_use_measured_world_state()
     from edgenode_planning.dijkstra_planner import DijkstraPlanner
     tracker=TrafficTracker('/workspace/local_data/kcity_mgeo');points=DijkstraPlanner('/workspace/local_data/kcity_mgeo').links_by_id['A219BS010301']['points']
     for i in range(31):
-        p,_=sample(points,30+i*.27777778);tracker.filter.update(1_000_000_000+i*100_000_000,[observed(*p[:2])])
+        p,_=sample(points,30+i*.27777778);tracker.filter.update(1_000_000_000+i*100_000_000,[observed(*p[:2],source_key=(0,))])
     p,t=sample(points,20);rows=tracker.rows(4_000_000_000,((p[0],p[1],math.atan2(t[1],t[0])),5/3.6))
     assert len(rows)==1 and rows[0]['motion']=='MOVING' and rows[0]['lane']['link_id']=='A219BS010301'
+    assert rows[0]['source_object_keys']==[[0]]
     assert rows[0]['relative_forward_mps']==pytest.approx(5/3.6,abs=.15)
     assert len(rows[0]['future'])==3 and rows[0]['observed_ns']==4_000_000_000
     assert rows[0]['future'][-1]['covariance_xy'][0][0]>rows[0]['future'][0]['covariance_xy'][0][0]

@@ -65,6 +65,7 @@ class StaticAvoidancePathGenerator:
     def plan(
         self, lane_pairs, ego_station_m, ego_speed_kmh, obstacles,
         drivable_area, nominal_target_speed_kmh, boundary_reason=None,
+        target_obstacles=None,
     ):
         if not lane_pairs or drivable_area is None or not obstacles:
             return None
@@ -77,9 +78,15 @@ class StaticAvoidancePathGenerator:
         obstacles = tuple(obstacles)
         if not self._valid_obstacles(obstacles):
             return None
+        targets = (
+            obstacles if target_obstacles is None
+            else tuple(target_obstacles))
+        if not targets or not self._valid_obstacles(targets):
+            return None
 
         reference_pair = next(iter(lane_pairs.values()))
-        target = self._nearest_path_obstacle(reference_pair, ego_station_m, obstacles)
+        target = self._nearest_path_obstacle(
+            reference_pair, ego_station_m, targets)
         if target is None:
             return None
         target_index, obstacle_start_m, obstacle_end_m = target

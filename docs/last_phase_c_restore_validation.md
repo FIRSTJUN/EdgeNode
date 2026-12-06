@@ -34,8 +34,7 @@ source-time pairing 준비율은 1.0이었다.
 parameter와 Ego 위치를 복원했다. Phase C 추가 상태에서도 B 선택 상태는
 `NORMAL`로 유지되었다.
 
-## 비완료 범위
+## 후속 연동
 
-이 문서는 독립 Phase C 추적 복원만 기록한다. C 분류를 B의 신규 정적 회피
-대상 선정에 연결하는 작업과 A/B/C 통합 주행 결과는 후속 체크포인트에서
-별도로 기록한다.
+C 분류를 B의 신규 정적 회피 대상 선정에 연결한 인터페이스와 A/B/C 실제
+주행 결과는 `docs/last_phase_bc_integration_validation.md`에 기록한다.

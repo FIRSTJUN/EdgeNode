@@ -28,6 +28,7 @@ def generate_launch_description():
                 'enable_drive': LaunchConfiguration('enable_drive'),
                 'planning_profile_file': LaunchConfiguration(
                     'planning_profile_file'),
+                'dynamic_classification_enabled': 'true',
             }.items()),
         Node(
             package='edgenode_dynamic_tracking',

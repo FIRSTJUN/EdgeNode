@@ -1,0 +1,117 @@
+import json
+
+from edgenode_planning.sensor_readiness import footprint_digest
+from edgenode_static_avoidance.dynamic_static_selection import (
+    ExactStaticTargetSelector,
+)
+
+
+def box(x0, x1, y0, y1):
+    return [
+        [x0, y0], [(x0 + x1) / 2, y0], [x1, y0],
+        [x1, (y0 + y1) / 2], [x1, y1],
+        [(x0 + x1) / 2, y1], [x0, y1],
+        [x0, (y0 + y1) / 2],
+    ]
+
+
+def source_frame(source_ns=1_000_000_000):
+    points = box(20.0, 22.0, -1.0, 1.0) + box(30.0, 32.0, -1.0, 1.0)
+    digest = footprint_digest('map', source_ns, points)
+    frame = {
+        'schema_version': 1,
+        'frame_id': 'map',
+        'status': {
+            'state': 'READY_OBSTACLES',
+            'source_stamp_ns': source_ns,
+            'obstacle_digest': digest,
+        },
+        'points': points,
+        'objects': [
+            {'center_xy': [21.0, 0.0], 'footprint_indices': [0]},
+            {'center_xy': [31.0, 0.0], 'footprint_indices': [1]},
+        ],
+    }
+    return json.dumps(frame, separators=(',', ':')), digest
+
+
+def tracking(source_ns, digest, first_motion='STATIC'):
+    def row(identifier, motion, index):
+        return {
+            'id': identifier,
+            'motion': motion,
+            'usable': True,
+            'missed': False,
+            'velocity_valid': motion != 'UNKNOWN',
+            'observed_ns': source_ns,
+            'state_source_ns': source_ns,
+            'source_object_keys': [[index]],
+        }
+    return json.dumps({
+        'schema_version': 1,
+        'mode': 'C_LIDAR_TRACKING_ONLY',
+        'ready': True,
+        'reason': '',
+        'source_stamp_ns': source_ns,
+        'source_obstacle_digest': digest,
+        'tracks': [row(1, first_motion, 0), row(2, 'MOVING', 1)],
+    }, separators=(',', ':'))
+
+
+def test_exact_source_membership_selects_only_static_raw_piece_across_arrival_order():
+    selector = ExactStaticTargetSelector(600_000_000, 200_000_000)
+    frame, digest = source_frame()
+    assert selector.receive_tracking(
+        tracking(1_000_000_000, digest),
+        1_100_000_000, 2_000_000_000)
+    assert selector.receive_frame(frame, 1_100_000_000, 2_010_000_000)
+    targets = selector.static_targets(
+        1_150_000_000, 2_020_000_000, 1_000_000_000, digest)
+    assert len(targets) == 1
+    assert targets[0].bounds == (20.0, -1.0, 22.0, 1.0)
+    assert selector.last_source_stamp_ns == 1_000_000_000
+
+
+def test_moving_unknown_or_wrong_frame_membership_never_becomes_static_target():
+    frame, digest = source_frame()
+    selector = ExactStaticTargetSelector(600_000_000, 200_000_000)
+    assert selector.receive_frame(frame, 1_100_000_000, 2_000_000_000)
+    assert selector.receive_tracking(
+        tracking(1_000_000_000, digest, first_motion='UNKNOWN'),
+        1_100_000_000, 2_010_000_000)
+    assert selector.static_targets(
+        1_150_000_000, 2_020_000_000, 1_000_000_000, digest) == ()
+
+    invalid = json.loads(tracking(1_000_000_000, digest))
+    invalid['tracks'][0]['source_object_keys'] = [[2]]
+    assert selector.receive_tracking(
+        json.dumps(invalid), 1_100_000_000, 2_030_000_000)
+    assert selector.static_targets(
+        1_150_000_000, 2_040_000_000, 1_000_000_000, digest) == ()
+    assert selector.last_reason == 'TRACK_MEMBERSHIP_NOT_IN_SOURCE_FRAME'
+
+
+def test_exact_pair_respects_rear_sync_runtime_and_current_identity_contracts():
+    frame, digest = source_frame()
+    selector = ExactStaticTargetSelector(600_000_000, 200_000_000)
+    assert selector.receive_frame(frame, 1_100_000_000, 2_000_000_000)
+    assert selector.receive_tracking(
+        tracking(1_000_000_000, digest),
+        1_100_000_000, 2_010_000_000)
+
+    # An exact C/raw pair may trail the latest LiDAR frame by at most 0.2 s.
+    assert len(selector.static_targets(
+        1_150_000_000, 2_020_000_000,
+        1_200_000_000, 'newer-frame-digest')) == 1
+    assert selector.static_targets(
+        1_150_000_000, 2_030_000_000,
+        1_200_000_001, 'newer-frame-digest') == ()
+
+    # At the same source stamp the current raw digest must be identical, and
+    # no pair survives the existing 0.6 s runtime freshness contract.
+    assert selector.static_targets(
+        1_150_000_000, 2_040_000_000,
+        1_000_000_000, 'wrong-current-digest') == ()
+    assert selector.static_targets(
+        1_600_000_001, 2_050_000_000,
+        1_000_000_000, digest) == ()
