@@ -1,7 +1,11 @@
 import math
+from types import SimpleNamespace
 
+from edgenode_behavior_manager.node import BehaviorManagerNode
 from edgenode_behavior_manager.selection import (
     ExclusiveSelector, NORMAL, STATIC, StaticCandidate)
+from edgenode_behavior_msgs.msg import BehaviorPlan
+from geometry_msgs.msg import PoseStamped
 
 
 def candidate(**overrides):
@@ -51,3 +55,49 @@ def test_selector_never_changes_candidate_speed():
     selector = ExclusiveSelector(350_000_000)
     assert selector.accept_static(plan) == STATIC
     assert selector.static_candidate.target_speed_kmh == 17.25
+
+
+class _Publisher:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, message):
+        self.messages.append(message)
+
+
+def _behavior_plan(module, speed, *, common_stop=False):
+    message = BehaviorPlan()
+    message.header.frame_id = 'map'
+    message.module_id = module
+    message.active = speed > 0.05
+    message.valid = True
+    message.common_stop = common_stop
+    message.path.header.frame_id = 'map'
+    if message.active:
+        message.path.poses = [PoseStamped(), PoseStamped()]
+    message.target_speed_kmh = speed
+    return message
+
+
+def test_a_common_stop_cannot_be_overwritten_by_positive_b_plan():
+    harness = SimpleNamespace(
+        selector=ExclusiveSelector(350_000_000),
+        plan_pub=_Publisher(),
+        _normal=None,
+        _normal_common_stop=False,
+        _awaiting_normal_after_handoff=False,
+        _now_ns=lambda: 1_000_000_000,
+        _normal_usable=BehaviorManagerNode._normal_usable,
+        _publish_selection=lambda reason: None,
+    )
+    stop = _behavior_plan(NORMAL, 0.0, common_stop=True)
+    static = _behavior_plan(STATIC, 20.0)
+    clear = _behavior_plan(NORMAL, 30.0)
+
+    BehaviorManagerNode._normal_plan(harness, stop)
+    BehaviorManagerNode._static_plan(harness, static)
+    assert harness.plan_pub.messages == [stop]
+
+    BehaviorManagerNode._normal_plan(harness, clear)
+    BehaviorManagerNode._static_plan(harness, static)
+    assert harness.plan_pub.messages == [stop, static]

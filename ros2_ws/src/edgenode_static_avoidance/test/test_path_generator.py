@@ -43,20 +43,42 @@ def road():
     return box(-10.0, 230.0, -6.0, 6.0)
 
 
-def body_face(include_low=True):
-    high = [[50.0, y, 0.8] for y in (-0.8, -0.4, 0.0, 0.4, 0.8)]
-    low = [[50.0, y, -0.8] for y in (-0.8, -0.4, 0.0, 0.4, 0.8)]
+def body_face(include_low=True, x=50.0):
+    high = [[x, y, 0.8] for y in (-0.8, -0.4, 0.0, 0.4, 0.8)]
+    low = [[x, y, -0.8] for y in (-0.8, -0.4, 0.0, 0.4, 0.8)]
     return np.asarray(high + (low if include_low else []), dtype=float)
 
 
 def test_high_body_detector_requires_vertical_body_evidence_and_extends_occlusion():
     detector = HighBodyObstacleDetector()
-    assert detector.detect(body_face(False), (0.0, 0.0, 0.0)) == ()
+    assert detector.detect(body_face(False, x=20.0), (0.0, 0.0, 0.0)) == ()
     obstacles = detector.detect(body_face(), (0.0, 0.0, 0.0))
     assert len(obstacles) == 1
     assert obstacles[0].bounds[0] >= 51.0
     assert obstacles[0].bounds[2] >= 63.0
     assert obstacles[0].area > 15.0
+
+
+def test_distant_sparse_vehicle_face_survives_missing_lower_lidar_beams():
+    detector = HighBodyObstacleDetector()
+    face = np.asarray([
+        [75.7, y, 1.36]
+        for y in np.linspace(-1.05, 1.05, 9)
+    ])
+    obstacles = detector.detect(face, (0.0, 0.0, 0.0))
+    assert len(obstacles) == 1
+    assert obstacles[0].bounds[2] >= 88.0
+
+    narrow_pole = np.asarray([
+        [75.7, y, 1.0]
+        for y in np.linspace(-0.2, 0.2, 9)
+    ])
+    wide_structure = np.asarray([
+        [75.7, y, 1.0]
+        for y in np.linspace(-2.5, 2.5, 12)
+    ])
+    assert detector.detect(narrow_pole, (0.0, 0.0, 0.0)) == ()
+    assert detector.detect(wide_structure, (0.0, 0.0, 0.0)) == ()
 
 
 def test_motion_pairing_uses_newest_complete_source_time_pair_not_arrival_order():

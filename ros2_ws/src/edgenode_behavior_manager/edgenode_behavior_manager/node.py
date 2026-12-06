@@ -31,6 +31,7 @@ class BehaviorManagerNode(Node):
             String, '/behavior/selected_module', selection_qos)
 
         self._normal = None
+        self._normal_common_stop = False
         self._awaiting_normal_after_handoff = False
         self.create_subscription(
             BehaviorPlan, '/behavior/normal/plan', self._normal_plan, 10)
@@ -62,6 +63,8 @@ class BehaviorManagerNode(Node):
         if not self._normal_usable(message):
             return
         self._normal = (message, self._now_ns())
+        self._normal_common_stop = bool(
+            message.common_stop and message.target_speed_kmh <= 0.05)
         if self.selector.selected == STATIC:
             # Only A's common authorities (sensor, enable, goal, emergency)
             # may override the selected B motion. A path-specific limits do not.
@@ -90,7 +93,11 @@ class BehaviorManagerNode(Node):
         if selected == STATIC and bool(message.active) and bool(message.valid):
             if selected != before:
                 self._publish_selection(message.reason or 'STATIC_SELECTED')
-            self.plan_pub.publish(message)
+            # A's existing common stop authority has priority until a newer
+            # valid A plan explicitly clears it. B motion must not overwrite
+            # drive-disable, sensor, localization, goal or emergency stops.
+            if not self._normal_common_stop:
+                self.plan_pub.publish(message)
         elif before == STATIC and selected == NORMAL:
             # Never replay a cached A plan. Wait for A to observe the ownership
             # edge and publish a newly validated normal plan.

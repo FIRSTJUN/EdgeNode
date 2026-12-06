@@ -19,14 +19,24 @@ class HighBodyConfig:
     low_z_m: float = -0.35
     pair_distance_m: float = 1.0
     occluded_depth_m: float = 12.0
+    distant_face_min_range_m: float = 45.0
+    distant_face_min_width_m: float = 1.5
+    distant_face_max_width_m: float = 3.5
+    distant_face_max_depth_m: float = 0.75
 
     def __post_init__(self):
         values = (
-            self.high_z_m, self.pair_distance_m, self.occluded_depth_m)
+            self.high_z_m, self.pair_distance_m, self.occluded_depth_m,
+            self.distant_face_min_range_m,
+            self.distant_face_min_width_m,
+            self.distant_face_max_width_m,
+            self.distant_face_max_depth_m)
         if not all(math.isfinite(value) and value > 0.0 for value in values):
             raise ValueError('positive finite high-body parameters required')
         if not math.isfinite(self.low_z_m) or self.low_z_m >= self.high_z_m:
             raise ValueError('low body threshold must be below high threshold')
+        if self.distant_face_min_width_m >= self.distant_face_max_width_m:
+            raise ValueError('distant vehicle face width bounds are invalid')
 
 
 class HighBodyObstacleDetector:
@@ -62,6 +72,27 @@ class HighBodyObstacleDetector:
             min_footprint_extent_m=0.05,
         )
 
+    def _distant_vehicle_face(self, patch):
+        """Recognize a sparse, broad vehicle face after lower beams vanish."""
+        patch = np.asarray(patch, dtype=float)
+        if (
+            patch.ndim != 2 or patch.shape[1] != 3 or not len(patch)
+            or np.min(patch[:, 2]) < self.config.high_z_m
+            or np.hypot(*np.mean(patch[:, :2], axis=0))
+            < self.config.distant_face_min_range_m
+        ):
+            return False
+        centered = patch[:, :2] - np.mean(patch[:, :2], axis=0)
+        _, _, axes = np.linalg.svd(centered, full_matrices=False)
+        projected = centered @ axes.T
+        extents = np.ptp(projected, axis=0)
+        major, minor = sorted(map(float, extents), reverse=True)
+        return (
+            self.config.distant_face_min_width_m <= major
+            <= self.config.distant_face_max_width_m
+            and minor <= self.config.distant_face_max_depth_m
+        )
+
     def detect(self, points, pose):
         if (
             len(pose) != 3
@@ -93,14 +124,20 @@ class HighBodyObstacleDetector:
                 key=lambda lower: math.dist(upper[2], lower[2]),
                 default=None,
             )
-            if nearest is None or math.dist(upper[2], nearest[2]) > self.config.pair_distance_m:
+            paired = (
+                nearest is not None
+                and math.dist(upper[2], nearest[2])
+                <= self.config.pair_distance_m)
+            if not paired and not self._distant_vehicle_face(upper[1]):
                 continue
-            key = tuple(sorted((id(upper[0]), id(nearest[0]))))
+            key = (
+                tuple(sorted((id(upper[0]), id(nearest[0]))))
+                if paired else (id(upper[0]),))
             if key in used:
                 continue
             used.add(key)
             sensor_points = list(upper[0].footprint_xy())
-            if nearest is not upper:
+            if paired and nearest is not upper:
                 sensor_points.extend(nearest[0].footprint_xy())
             sensor_points.extend((
                 x + self.config.occluded_depth_m, y)
