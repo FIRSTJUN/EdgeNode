@@ -33,7 +33,10 @@ def generate_launch_description():
         Node(
             package='edgenode_dynamic_tracking',
             executable='dynamic_tracking_node',
-            parameters=[LaunchConfiguration('tracking_config')],
+            parameters=[LaunchConfiguration('tracking_config'), {
+                'lidar_frame_topic': '/phase_bc/lidar_frame',
+                'high_body_observation_topic': '/perception/high_body_frame',
+            }],
             additional_env=env,
             output='screen'),
     ])

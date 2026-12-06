@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from bisect import bisect_left, bisect_right
 from collections import deque
+import json
 import math
 import time
 
@@ -11,14 +12,14 @@ from edgenode_planning.avoidance_geometry import swept_body
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.hdmap_boundaries import HDMapBoundaries
 from edgenode_planning.lane_geometry import LaneNetwork
-from edgenode_planning.sensor_readiness import SensorReadiness
+from edgenode_planning.sensor_readiness import SensorReadiness, footprint_digest
 from edgenode_planning.surveyed_road_artifact import load_artifact
 from geometry_msgs.msg import PoseStamped
 from morai_ros2_msgs.msg import EgoVehicleStatus
 from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from shapely.geometry import Polygon
 from std_msgs.msg import Float32, Float64, String
@@ -81,6 +82,8 @@ class StaticAvoidanceNode(Node):
             'morai_unmarked_junction_experiment': True,
             'dynamic_classification_enabled': False,
             'dynamic_tracking_topic': '/dynamic_tracking/tracks',
+            'dynamic_tracking_frame_topic': '/phase_bc/lidar_frame',
+            'high_body_observation_topic': '/perception/high_body_frame',
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
@@ -104,6 +107,10 @@ class StaticAvoidanceNode(Node):
         self._dynamic_selector = (
             ExactStaticTargetSelector(self._timeout_ns, self._sync_ns)
             if self._dynamic_classification_enabled else None)
+        tracking_frame_topic = str(
+            self.get_parameter('dynamic_tracking_frame_topic').value)
+        if self._dynamic_classification_enabled and not tracking_frame_topic:
+            raise ValueError('dynamic tracking frame topic required in ABC mode')
         self._reference_horizon_m = float(
             self.get_parameter('reference_horizon_m').value)
         self._control_horizon_m = float(
@@ -181,14 +188,27 @@ class StaticAvoidanceNode(Node):
         self._common_motion_allowed = False
         self._authority_received_ns = None
         self._pose_history = PoseHistory(max_gap_sec=sync)
+        self._pending_high_body_clouds = deque(maxlen=4)
+        self._requested_high_body_stamps = deque(maxlen=4)
+        self._last_high_body_request_stamp_ns = None
         self._high_body_obstacles = ()
+        self._high_body_detections = ()
         self._high_body_stamp_ns = None
         self._high_body_received_ns = None
 
+        source_qos = QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.publisher = self.create_publisher(
             BehaviorPlan, self.get_parameter('candidate_topic').value, 10)
+        self._high_body_frame_pub = self.create_publisher(
+            String, self.get_parameter('high_body_observation_topic').value, 1)
+        self._tracking_frame_pub = (
+            self.create_publisher(
+                String, tracking_frame_topic, source_qos)
+            if self._dynamic_classification_enabled else None)
         self.create_subscription(
-            String, '/perception/lidar_frame', self._sensor_frame, 1)
+            String, '/perception/lidar_frame', self._sensor_frame,
+            source_qos if self._dynamic_classification_enabled else 1)
         if self._dynamic_classification_enabled:
             self.create_subscription(
                 String, dynamic_tracking_topic, self._dynamic_tracking, 1)
@@ -227,8 +247,33 @@ class StaticAvoidanceNode(Node):
         steady_ns = time.monotonic_ns()
         self.sensor.frame(message.data, now_ns)
         if self._dynamic_selector is not None:
-            self._dynamic_selector.receive_frame(
+            valid_frame = self._dynamic_selector.receive_frame(
                 message.data, now_ns, steady_ns)
+            if not valid_frame:
+                return
+            high_body_pair_expected = False
+            if self.sensor.matched is not None:
+                source_stamp = self.sensor.matched[0]['source_stamp_ns']
+                if (
+                    (self._high_body_stamp_ns is None
+                     or source_stamp > self._high_body_stamp_ns)
+                    and (self._last_high_body_request_stamp_ns is None
+                         or source_stamp
+                         - self._last_high_body_request_stamp_ns >= 500_000_000)
+                    and source_stamp not in self._requested_high_body_stamps
+                ):
+                    self._requested_high_body_stamps.append(source_stamp)
+                    self._last_high_body_request_stamp_ns = source_stamp
+                    high_body_pair_expected = True
+                self._process_pending_high_body()
+            # C must not delay every raw tracking frame for an optional
+            # supplement.  Mark only the exact source frames for which B
+            # requested high-body processing; all other frames can be tracked
+            # immediately while preserving the configured source-time bound.
+            envelope = json.loads(message.data)
+            envelope['high_body_pair_expected'] = high_body_pair_expected
+            self._tracking_frame_pub.publish(String(data=json.dumps(
+                envelope, allow_nan=False, separators=(',', ':'))))
 
     def _dynamic_tracking(self, message):
         self._dynamic_selector.receive_tracking(
@@ -284,6 +329,11 @@ class StaticAvoidanceNode(Node):
         self.pose_stamp_ns = stamp
         self.pose_received_ns = time.monotonic_ns()
         self._pose_history.add(stamp, self.pose)
+        if (
+            self._dynamic_selector is None
+            or self._requested_high_body_stamps
+        ):
+            self._process_pending_high_body()
 
     def _raw_lidar(self, message):
         stamp = self._stamp_ns(message.header)
@@ -292,17 +342,117 @@ class StaticAvoidanceNode(Node):
             and stamp <= self._high_body_stamp_ns
         ):
             return
-        alignment = self._pose_history.sample(stamp)
-        if alignment is None:
+        if any(row[0] == stamp for row in self._pending_high_body_clouds):
             return
+        self._pending_high_body_clouds.append(
+            (stamp, message, time.monotonic_ns()))
+        if (
+            self._dynamic_selector is None
+            or stamp in self._requested_high_body_stamps
+        ):
+            self._process_pending_high_body()
+
+    def _process_pending_high_body(self):
+        if not self._pending_high_body_clouds:
+            return
+        now_ns = self._now_ns()
+        steady_ns = time.monotonic_ns()
+        requested = set(self._requested_high_body_stamps)
+        usable = []
+        retained = deque(maxlen=self._pending_high_body_clouds.maxlen)
+        for stamp, message, received_ns in self._pending_high_body_clouds:
+            if (
+                self._high_body_stamp_ns is not None
+                and stamp <= self._high_body_stamp_ns
+            ):
+                continue
+            if (
+                not -50_000_000 <= now_ns - stamp <= self._timeout_ns
+                or not 0 <= steady_ns - received_ns <= self._timeout_ns
+            ):
+                continue
+            retained.append((stamp, message, received_ns))
+            if self._dynamic_selector is not None and stamp not in requested:
+                continue
+            alignment = self._pose_history.sample(stamp)
+            if alignment is not None:
+                usable.append((stamp, message, received_ns, alignment))
+        self._pending_high_body_clouds = retained
+        if not usable:
+            self._requested_high_body_stamps = deque(
+                (stamp for stamp in self._requested_high_body_stamps
+                 if (self._high_body_stamp_ns is None
+                     or stamp > self._high_body_stamp_ns)
+                 and -50_000_000 <= now_ns - stamp <= self._timeout_ns),
+                maxlen=self._requested_high_body_stamps.maxlen,
+            )
+            return
+        stamp, message, received_ns, alignment = max(
+            usable, key=lambda row: row[0])
         try:
-            obstacles = self.high_body_detector.detect(
+            detections = self.high_body_detector.detect_with_surfaces(
                 pointcloud_xyz(message), alignment['pose'])
         except (TypeError, ValueError, RuntimeError, OverflowError):
+            self._pending_high_body_clouds = deque(
+                (row for row in self._pending_high_body_clouds
+                 if row[0] > stamp),
+                maxlen=self._pending_high_body_clouds.maxlen,
+            )
+            self._requested_high_body_stamps = deque(
+                (value for value in self._requested_high_body_stamps
+                 if value > stamp),
+                maxlen=self._requested_high_body_stamps.maxlen,
+            )
             return
-        self._high_body_obstacles = obstacles
+        self._high_body_obstacles = tuple(
+            detection.collision_shape for detection in detections)
+        self._high_body_detections = tuple(detections)
         self._high_body_stamp_ns = stamp
-        self._high_body_received_ns = time.monotonic_ns()
+        self._high_body_received_ns = received_ns
+        self._pending_high_body_clouds = deque(
+            (row for row in self._pending_high_body_clouds
+             if row[0] > stamp),
+            maxlen=self._pending_high_body_clouds.maxlen,
+        )
+        self._requested_high_body_stamps = deque(
+            (value for value in self._requested_high_body_stamps
+             if value > stamp),
+            maxlen=self._requested_high_body_stamps.maxlen,
+        )
+        points = []
+        objects = []
+        for detection in detections:
+            indices = []
+            for piece in detection.observed_pieces:
+                if len(piece) != 8:
+                    return
+                indices.append(len(points) // 8)
+                points.extend([[float(x), float(y)] for x, y in piece])
+            center = detection.observed_shape.centroid
+            objects.append({
+                'center_xy': [float(center.x), float(center.y)],
+                'footprint_indices': indices,
+            })
+        digest = footprint_digest('map', stamp, points)
+        frame = {
+            'schema_version': 1,
+            'frame_id': 'map',
+            'source_stamp_ns': stamp,
+            'observation_digest': digest,
+            'points': points,
+            'objects': objects,
+            'pose_alignment': {
+                'span_ms': alignment['span_ms'],
+                'nearest_delta_ms': alignment['nearest_delta_ms'],
+            },
+            'measured_surface_only': True,
+            'collision_extension_is_not_measurement': True,
+        }
+        payload = json.dumps(frame, allow_nan=False, separators=(',', ':'))
+        if self._dynamic_selector is not None:
+            self._dynamic_selector.receive_high_body(
+                payload, self._now_ns(), time.monotonic_ns())
+        self._high_body_frame_pub.publish(String(data=payload))
 
     def _ego_status(self, message):
         velocity = message.velocity
@@ -391,7 +541,13 @@ class StaticAvoidanceNode(Node):
                     for receipt in receipts)
         )
 
-    def _obstacles(self, now_ns):
+    def _classified_targets(self, now_ns):
+        status = self.sensor.matched[0]
+        return self._dynamic_selector.static_targets(
+            now_ns, time.monotonic_ns(), status['source_stamp_ns'],
+            status['obstacle_digest'])
+
+    def _obstacles(self, now_ns, classified_targets=None):
         raw = []
         for group in self.sensor.groups():
             shape = Polygon(group).convex_hull
@@ -410,10 +566,9 @@ class StaticAvoidanceNode(Node):
         collision_obstacles = tuple(result)
         if self._dynamic_selector is None:
             return collision_obstacles, collision_obstacles
-        status = self.sensor.matched[0]
-        targets = self._dynamic_selector.static_targets(
-            now_ns, time.monotonic_ns(), status['source_stamp_ns'],
-            status['obstacle_digest'])
+        targets = (
+            self._classified_targets(now_ns)
+            if classified_targets is None else classified_targets)
         return collision_obstacles, targets
 
     def _selected_body_clear(self, pose, obstacles):
@@ -486,7 +641,12 @@ class StaticAvoidanceNode(Node):
         if not ready:
             self._publish_inactive('INPUT_NOT_CURRENT')
             return
-        obstacle_sets = self._obstacles(now_ns)
+        classified_targets = None
+        if self.active is None and self._dynamic_selector is not None:
+            classified_targets = self._classified_targets(now_ns)
+            if not classified_targets:
+                return
+        obstacle_sets = self._obstacles(now_ns, classified_targets)
         if obstacle_sets is None:
             self._publish_inactive('INVALID_FOOTPRINT_FRAME')
             return
@@ -511,7 +671,7 @@ class StaticAvoidanceNode(Node):
                 self._publish_handoff()
                 return
             if not self.generator.remaining_path_clear(
-                self.active.plan, station, obstacles):
+                    self.active.plan, station, obstacles):
                 self.active = None
                 self._active_previous_pose = None
                 self._publish_inactive('RETAINED_PATH_OCCUPIED')

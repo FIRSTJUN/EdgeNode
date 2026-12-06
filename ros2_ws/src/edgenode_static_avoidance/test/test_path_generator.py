@@ -52,7 +52,11 @@ def body_face(include_low=True, x=50.0):
 def test_high_body_detector_requires_vertical_body_evidence_and_extends_occlusion():
     detector = HighBodyObstacleDetector()
     assert detector.detect(body_face(False, x=20.0), (0.0, 0.0, 0.0)) == ()
-    obstacles = detector.detect(body_face(), (0.0, 0.0, 0.0))
+    detections = detector.detect_with_surfaces(
+        body_face(), (0.0, 0.0, 0.0))
+    assert len(detections) == 1
+    assert detections[0].observed_shape.bounds[2] < 52.0
+    obstacles = tuple(row.collision_shape for row in detections)
     assert len(obstacles) == 1
     assert obstacles[0].bounds[0] >= 51.0
     assert obstacles[0].bounds[2] >= 63.0
@@ -79,6 +83,46 @@ def test_distant_sparse_vehicle_face_survives_missing_lower_lidar_beams():
     ])
     assert detector.detect(narrow_pole, (0.0, 0.0, 0.0)) == ()
     assert detector.detect(wide_structure, (0.0, 0.0, 0.0)) == ()
+
+
+def test_high_body_surface_uses_observed_direction_not_sensor_axis_aabb():
+    detector = HighBodyObstacleDetector()
+    x = np.linspace(22.0, 50.0, 71)
+    y = -2.0 - 0.2 * (x - 22.0)
+    high = np.column_stack((x, y, np.full_like(x, 0.8)))
+    low = np.column_stack((x, y, np.full_like(x, -0.8)))
+
+    detections = detector.detect_with_surfaces(
+        np.vstack((high, low)), (0.0, 0.0, 0.0))
+
+    assert len(detections) == 1
+    # A sensor-axis box would occupy about 157 m² between distant returns.
+    # Keep every return while avoiding that invented diagonal occupancy.
+    assert detections[0].observed_shape.area < 3.0
+
+
+def test_high_body_occlusion_extends_along_measured_line_of_sight():
+    detector = HighBodyObstacleDetector()
+    center = np.asarray((30.0, -3.0))
+    tangent = np.asarray((3.0, 30.0))
+    tangent /= np.linalg.norm(tangent)
+    offsets = np.linspace(-1.0, 1.0, 9)
+    face = center + offsets[:, None] * tangent
+    high = np.column_stack((face, np.full(len(face), 0.8)))
+    low = np.column_stack((face, np.full(len(face), -0.8)))
+
+    detection, = detector.detect_with_surfaces(
+        np.vstack((high, low)), (0.0, 0.0, 0.0))
+
+    lidar_origin = np.asarray((detector.lidar_config.lidar_offset_x_m, 0.0))
+    observed = np.asarray(
+        detection.observed_shape.centroid.coords[0]) - lidar_origin
+    collision = np.asarray(
+        detection.collision_shape.centroid.coords[0]) - lidar_origin
+    # A fixed sensor +X extrusion moves sideways as Ego turns during a shift.
+    # The unmeasured depth must remain behind the measured face from LiDAR.
+    assert abs(np.cross(observed, collision)) < 1e-6
+    assert np.dot(collision - observed, observed) > 0.0
 
 
 def test_motion_pairing_uses_newest_complete_source_time_pair_not_arrival_order():

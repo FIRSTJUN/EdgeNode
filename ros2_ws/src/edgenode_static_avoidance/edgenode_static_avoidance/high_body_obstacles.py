@@ -39,6 +39,15 @@ class HighBodyConfig:
             raise ValueError('distant vehicle face width bounds are invalid')
 
 
+@dataclass(frozen=True)
+class HighBodyDetection:
+    """Measured surface pieces plus a separate conservative collision solid."""
+
+    observed_pieces: tuple
+    observed_shape: Polygon
+    collision_shape: Polygon
+
+
 class HighBodyObstacleDetector:
     """Require vertically separated returns before creating a solid obstacle.
 
@@ -58,6 +67,7 @@ class HighBodyObstacleDetector:
             ground_z_threshold=-1.0,
             obstacle_height_filter_enabled=True,
             obstacle_max_z_m=1.5,
+            oriented_footprints=True,
             ground_plane_filter_enabled=True,
             ground_plane_neighbor_m=1.5,
             ground_plane_max_slope=0.15,
@@ -93,7 +103,7 @@ class HighBodyObstacleDetector:
             and minor <= self.config.distant_face_max_depth_m
         )
 
-    def detect(self, points, pose):
+    def detect_with_surfaces(self, points, pose):
         if (
             len(pose) != 3
             or not all(math.isfinite(value) for value in pose)
@@ -116,7 +126,7 @@ class HighBodyObstacleDetector:
 
         high = [row for row in records if np.max(row[1][:, 2]) >= self.config.high_z_m]
         low = [row for row in records if np.min(row[1][:, 2]) <= self.config.low_z_m]
-        polygons = []
+        detections = []
         used = set()
         for upper in high:
             nearest = min(
@@ -136,24 +146,56 @@ class HighBodyObstacleDetector:
             if key in used:
                 continue
             used.add(key)
-            sensor_points = list(upper[0].footprint_xy())
+            sensor_pieces = [tuple(upper[0].footprint_xy())]
             if paired and nearest is not upper:
-                sensor_points.extend(nearest[0].footprint_xy())
-            sensor_points.extend((
-                x + self.config.occluded_depth_m, y)
-                for x, y in tuple(sensor_points)
-            )
-            world = []
-            for lidar_x, lidar_y in sensor_points:
+                sensor_pieces.append(tuple(nearest[0].footprint_xy()))
+            sensor_points = [
+                point for piece in sensor_pieces for point in piece]
+            surface_center = np.mean(sensor_points, axis=0)
+            surface_range = float(np.hypot(*surface_center))
+            if not math.isfinite(surface_range) or surface_range <= 0.0:
+                continue
+            occlusion_direction = surface_center / surface_range
+            collision_sensor_points = sensor_points + [
+                (
+                    x + self.config.occluded_depth_m * occlusion_direction[0],
+                    y + self.config.occluded_depth_m * occlusion_direction[1],
+                )
+                for x, y in sensor_points
+            ]
+
+            def world_point(point):
                 vehicle = lidar_to_vehicle_xy(
-                    lidar_x, lidar_y, self.lidar_config)
-                world.append(vehicle_to_world_xy(*vehicle, *pose))
-            shape = MultiPoint(world).convex_hull
+                    point[0], point[1], self.lidar_config)
+                return vehicle_to_world_xy(*vehicle, *pose)
+
+            world_pieces = tuple(
+                tuple(world_point(point) for point in piece)
+                for piece in sensor_pieces)
+            observed_shape = MultiPoint([
+                point for piece in world_pieces for point in piece
+            ]).convex_hull
+            collision_shape = MultiPoint([
+                world_point(point) for point in collision_sensor_points
+            ]).convex_hull
             if (
-                isinstance(shape, Polygon)
-                and not shape.is_empty
-                and shape.is_valid
-                and shape.area > 0.0
+                isinstance(observed_shape, Polygon)
+                and not observed_shape.is_empty
+                and observed_shape.is_valid
+                and observed_shape.area > 0.0
+                and isinstance(collision_shape, Polygon)
+                and not collision_shape.is_empty
+                and collision_shape.is_valid
+                and collision_shape.area > 0.0
             ):
-                polygons.append(shape)
-        return tuple(polygons)
+                detections.append(HighBodyDetection(
+                    observed_pieces=world_pieces,
+                    observed_shape=observed_shape,
+                    collision_shape=collision_shape,
+                ))
+        return tuple(detections)
+
+    def detect(self, points, pose):
+        return tuple(
+            detection.collision_shape
+            for detection in self.detect_with_surfaces(points, pose))

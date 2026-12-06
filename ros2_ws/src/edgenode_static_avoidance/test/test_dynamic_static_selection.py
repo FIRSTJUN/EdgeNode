@@ -58,6 +58,21 @@ def tracking(source_ns, digest, first_motion='STATIC'):
     }, separators=(',', ':'))
 
 
+def high_body_frame(source_ns=1_000_000_000):
+    points = box(50.0, 50.1, -1.0, 1.0)
+    digest = footprint_digest('map', source_ns, points)
+    return json.dumps({
+        'schema_version': 1,
+        'frame_id': 'map',
+        'source_stamp_ns': source_ns,
+        'observation_digest': digest,
+        'points': points,
+        'objects': [
+            {'center_xy': [50.05, 0.0], 'footprint_indices': [0]},
+        ],
+    }, separators=(',', ':')), digest
+
+
 def test_exact_source_membership_selects_only_static_raw_piece_across_arrival_order():
     selector = ExactStaticTargetSelector(600_000_000, 200_000_000)
     frame, digest = source_frame()
@@ -115,3 +130,37 @@ def test_exact_pair_respects_rear_sync_runtime_and_current_identity_contracts():
     assert selector.static_targets(
         1_600_000_001, 2_050_000_000,
         1_000_000_000, digest) == ()
+
+
+def test_static_high_body_track_selects_only_exact_measured_surface():
+    selector = ExactStaticTargetSelector(600_000_000, 200_000_000)
+    frame, digest = source_frame()
+    high_frame, high_digest = high_body_frame()
+    result = json.loads(tracking(1_000_000_000, digest))
+    result['source_high_body_digest'] = high_digest
+    result['tracks'] = [{
+        'id': 1,
+        'motion': 'STATIC',
+        'usable': True,
+        'missed': False,
+        'velocity_valid': True,
+        'observed_ns': 1_000_000_000,
+        'state_source_ns': 1_000_000_000,
+        'source_object_keys': [],
+        'source_high_body_keys': [[0]],
+    }]
+    assert selector.receive_frame(frame, 1_100_000_000, 2_000_000_000)
+    assert selector.receive_high_body(
+        high_frame, 1_100_000_000, 2_005_000_000)
+    assert selector.receive_tracking(
+        json.dumps(result), 1_100_000_000, 2_010_000_000)
+    targets = selector.static_targets(
+        1_150_000_000, 2_020_000_000, 1_000_000_000, digest)
+    assert len(targets) == 1
+    assert targets[0].bounds == (50.0, -1.0, 50.1, 1.0)
+
+    result['tracks'][0]['motion'] = 'MOVING'
+    assert selector.receive_tracking(
+        json.dumps(result), 1_150_000_000, 2_030_000_000)
+    assert selector.static_targets(
+        1_150_000_000, 2_040_000_000, 1_000_000_000, digest) == ()

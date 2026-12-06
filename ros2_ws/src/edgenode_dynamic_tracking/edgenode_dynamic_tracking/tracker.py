@@ -3,7 +3,11 @@ import math
 import numpy as np
 from shapely.geometry import LineString,Polygon
 from edgenode_planning.map_matcher import MapMatcher,closest_point_on_link
-from .kinematics import ObstacleTracking,observations_from_frame
+from .kinematics import (
+    ObstacleTracking,
+    merge_exact_surface_observations,
+    observations_from_frame,
+)
 from .vehicle_observation import vehicle_observation
 from .stationary_hypothesis import StationaryHypothesis
 from .kinematics import Observation
@@ -19,20 +23,45 @@ class TrafficTracker:
             self.matcher.links=[link for link in self.matcher.links if link['idx'] in boundaries.aligned_links]
             if not self.matcher.links:raise ValueError('no surveyed native traffic references')
             self.native_reference_evidence='ORIGINAL_HD_MAP_A2_CENTERLINE_ALIGNMENT_WITHIN_0.05M'
-        self.stationary={};self.lanes={};self.observations=[]
+        self.stationary={};self.provisional_stationary=set();self.rejected_stationary=set();self.lanes={};self.observations=[]
         self.length_prior=vehicle_length_prior_m;self.width_prior=vehicle_width_prior_m;self.observation_models=[];self.nontraffic=[]
-    def reset(self):self.filter.reset();self.stationary={};self.lanes={};self.observations=[];self.observation_models=[];self.nontraffic=[]
-    def update(self,envelope,ego=None):
+    def reset(self):self.filter.reset();self.stationary={};self.provisional_stationary=set();self.rejected_stationary=set();self.lanes={};self.observations=[];self.observation_models=[];self.nontraffic=[]
+    def update(self,envelope,ego=None,high_body_frame=None):
         self.observations=observations_from_frame(envelope)
+        if high_body_frame is not None:
+            self.observations=merge_exact_surface_observations(
+                self.observations,
+                observations_from_frame(
+                    high_body_frame, source='high_body'))
         observations=self.observations;self.observation_models=[];self.nontraffic=[]
         if ego is not None:
             stamp=envelope['status']['source_stamp_ns'];dt=0. if self.filter.source_ns is None else (stamp-self.filter.source_ns)/1e9
             predicted=[t.state[:2]+dt*t.state[2:] for t in self.filter.tracks.values() if stamp-t.observed_ns<=self.filter.max_missed_ns]
             observations=[];owner_ids=[]
             for track in self.filter.tracks.values():
-                if track.identifier not in self.stationary and track.motion=='STATIC' and track.observation.model_length_m is not None:
+                identifier=track.identifier
+                confirmed=track.motion=='STATIC'
+                provisional=(track.motion=='UNKNOWN' and track.frames>=5
+                    and identifier not in self.rejected_stationary)
+                if (identifier not in self.stationary
+                        and (confirmed or provisional)
+                        and track.observation.model_length_m is not None):
                     matched,yaw,source=self.lane(track)
-                    if yaw is not None:self.stationary[track.identifier]=StationaryHypothesis(track,ego,yaw)
+                    if yaw is not None:
+                        self.stationary[identifier]=StationaryHypothesis(track,ego,yaw)
+                        if provisional:
+                            # The existing fixed-body hypothesis removes
+                            # changing visible-face bias before the unchanged
+                            # motion-confidence test. A translating surface
+                            # invalidates it through the existing 0.45 m gate.
+                            self.provisional_stationary.add(identifier)
+                            track.history=[(
+                                track.observed_ns,
+                                tuple(map(float,track.state[:2])))]
+                            track.motion_velocity=np.zeros(2)
+                            track.motion_sigma=math.inf
+                        else:
+                            self.rejected_stationary.discard(identifier)
             for raw in self.observations:
                 fitted,model=vehicle_observation(raw,ego,self.matcher,length_m=self.length_prior,width_m=self.width_prior,predicted_centers=predicted)
                 if fitted is None:self.nontraffic.append(model)
@@ -46,10 +75,14 @@ class TrafficTracker:
                                 fitted=Observation(
                                     tuple(hypothesis.center), raw.footprints,
                                     raw.center_xy, hypothesis.length,
-                                    hypothesis.width, raw.source_object_keys)
+                                    hypothesis.width, raw.source_object_keys,
+                                    raw.source_high_body_keys)
                                 model.update(stationary_hypothesis=True,stationary_anchor_xy=hypothesis.center.tolist(),fitted_center_xy=fitted.center_xy)
                             else:
-                                self.stationary.pop(owner,None);model['stationary_hypothesis_rejected']=True
+                                self.stationary.pop(owner,None)
+                                self.provisional_stationary.discard(owner)
+                                self.rejected_stationary.add(owner)
+                                model['stationary_hypothesis_rejected']=True
                     # Multiple disconnected surfaces associated to one prior
                     # vehicle are one measurement, not two persistent IDs.
                     merge=next((i for i,old in enumerate(observations) if owner is not None and owner_ids[i]==owner and np.linalg.norm(np.asarray(old.center_xy)-np.asarray(fitted.center_xy))<=1.),None)
@@ -60,12 +93,15 @@ class TrafficTracker:
                         surface=(n*np.asarray(old.surface_center_xy)+m*np.asarray(fitted.surface_center_xy))/(n+m)
                         source_keys=tuple(dict.fromkeys(
                             old.source_object_keys+fitted.source_object_keys))
+                        high_body_keys=tuple(dict.fromkeys(
+                            old.source_high_body_keys
+                            +fitted.source_high_body_keys))
                         observations[merge]=Observation(
                             tuple(center), old.footprints+fitted.footprints,
                             tuple(surface),
                             max(old.model_length_m,fitted.model_length_m),
                             max(old.model_width_m,fitted.model_width_m),
-                            source_keys)
+                            source_keys, high_body_keys)
                         model['merged_disconnected_surfaces_of_prior_track']=owner
                     self.observation_models.append(model)
         tracks=self.filter.update(envelope['status']['source_stamp_ns'],observations)
@@ -77,7 +113,12 @@ class TrafficTracker:
                 minimum=float(np.linalg.eigvalsh(track.covariance[:2,:2]).min())
                 if minimum<self.filter.measurement_var:
                     track.covariance[:2,:2]+=np.eye(2)*(self.filter.measurement_var-minimum)
+                if track.motion=='STATIC':
+                    self.provisional_stationary.discard(track.identifier)
         self.stationary={k:v for k,v in self.stationary.items() if k in self.filter.tracks}
+        active=set(self.filter.tracks)
+        self.provisional_stationary.intersection_update(active)
+        self.rejected_stationary.intersection_update(active)
         self.lanes={k:v for k,v in self.lanes.items() if k in self.filter.tracks}
         return tracks
     def lane(self,track):
@@ -119,6 +160,8 @@ class TrafficTracker:
                 position_reference='SOURCE_TIME_VISIBLE_FACE_PASSENGER_RECTANGLE_PRIOR',covariance=track.covariance.tolist(),footprints=pieces,
                 observed_surface_center_xy=track.observation.surface_center_xy,
                 source_object_keys=[list(key) for key in track.observation.source_object_keys],
+                source_high_body_keys=[
+                    list(key) for key in track.observation.source_high_body_keys],
                 vehicle_length_model_m=track.observation.model_length_m,vehicle_width_model_m=track.observation.model_width_m,
                 vehicle_size_is_a_prior_not_actor_truth=True,stationary_partial_view_hypothesis=track.identifier in self.stationary,stationary_support_tolerance_m=.6 if track.identifier in self.stationary else None,velocity_valid=track.motion in ('MOVING','STATIC'),
                 observed_ns=track.observed_ns,state_source_ns=epoch,age_s=age,missed=missed,visibility=visibility,
