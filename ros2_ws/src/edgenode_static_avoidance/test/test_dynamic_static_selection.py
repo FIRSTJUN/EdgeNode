@@ -1,5 +1,7 @@
 import json
 
+from shapely.geometry import Polygon
+
 from edgenode_planning.sensor_readiness import footprint_digest
 from edgenode_static_avoidance.dynamic_static_selection import (
     ExactStaticTargetSelector,
@@ -83,7 +85,10 @@ def test_exact_source_membership_selects_only_static_raw_piece_across_arrival_or
     targets = selector.static_targets(
         1_150_000_000, 2_020_000_000, 1_000_000_000, digest)
     assert len(targets) == 1
-    assert targets[0].bounds == (20.0, -1.0, 22.0, 1.0)
+    assert targets[0].identifier == 1
+    assert targets[0].memberships == ((0,),)
+    assert targets[0].observed_shapes[0].bounds == (20.0, -1.0, 22.0, 1.0)
+    assert targets[0].occupancy_shapes == targets[0].observed_shapes
     assert selector.last_source_stamp_ns == 1_000_000_000
 
 
@@ -150,17 +155,59 @@ def test_static_high_body_track_selects_only_exact_measured_surface():
         'source_high_body_keys': [[0]],
     }]
     assert selector.receive_frame(frame, 1_100_000_000, 2_000_000_000)
+    conservative = Polygon(box(50.0, 62.1, -1.0, 1.0))
     assert selector.receive_high_body(
-        high_frame, 1_100_000_000, 2_005_000_000)
+        high_frame, 1_100_000_000, 2_005_000_000,
+        (conservative,))
     assert selector.receive_tracking(
         json.dumps(result), 1_100_000_000, 2_010_000_000)
     targets = selector.static_targets(
         1_150_000_000, 2_020_000_000, 1_000_000_000, digest)
     assert len(targets) == 1
-    assert targets[0].bounds == (50.0, -1.0, 50.1, 1.0)
+    assert targets[0].identifier == 1
+    assert targets[0].high_body_memberships == ((0,),)
+    assert targets[0].observed_shapes[0].bounds == (50.0, -1.0, 50.1, 1.0)
+    assert targets[0].occupancy_shapes[0].bounds == (50.0, -1.0, 62.1, 1.0)
 
+    # A newer conservative observation for the same exact object replaces
+    # pose/OBB jitter instead of accumulating a cross-frame convex hull.  The
+    # retained planner profile, not selector geometry, owns monotonic return.
+    revised = Polygon(box(50.0, 61.5, -0.8, 0.8))
+    assert selector.receive_high_body(
+        high_frame, 1_100_000_000, 2_015_000_000,
+        (revised,))
+    targets = selector.static_targets(
+        1_150_000_000, 2_020_000_000, 1_000_000_000, digest)
+    assert targets[0].occupancy_shapes[0].bounds == (
+        50.0, -0.8, 61.5, 0.8)
+
+    # A later exact raw-only frame for the same C object retains the prior
+    # conservative extent instead of shrinking to the newest visible piece.
+    result.pop('source_high_body_digest')
+    result['tracks'][0]['source_object_keys'] = [[0]]
+    result['tracks'][0]['source_high_body_keys'] = []
+    assert selector.receive_tracking(
+        json.dumps(result), 1_150_000_000, 2_025_000_000)
+    targets = selector.static_targets(
+        1_150_000_000, 2_026_000_000, 1_000_000_000, digest)
+    assert len(targets) == 1
+    bounds = [shape.bounds for shape in targets[0].occupancy_shapes]
+    assert bounds == [
+        (20.0, -1.0, 22.0, 1.0),
+        (50.0, -0.8, 61.5, 0.8),
+    ]
+
+    # A current MOVING classification invalidates the remembered STATIC
+    # occupancy. A subsequent STATIC frame starts from its exact raw shape.
     result['tracks'][0]['motion'] = 'MOVING'
     assert selector.receive_tracking(
         json.dumps(result), 1_150_000_000, 2_030_000_000)
     assert selector.static_targets(
         1_150_000_000, 2_040_000_000, 1_000_000_000, digest) == ()
+    result['tracks'][0]['motion'] = 'STATIC'
+    assert selector.receive_tracking(
+        json.dumps(result), 1_150_000_000, 2_050_000_000)
+    targets = selector.static_targets(
+        1_150_000_000, 2_060_000_000, 1_000_000_000, digest)
+    assert len(targets) == 1
+    assert targets[0].occupancy_shapes[0].bounds == (20.0, -1.0, 22.0, 1.0)

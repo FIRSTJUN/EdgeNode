@@ -41,11 +41,12 @@ class HighBodyConfig:
 
 @dataclass(frozen=True)
 class HighBodyDetection:
-    """Measured surface pieces plus a separate conservative collision solid."""
+    """OBB observation, measured collision solid and conservative occupancy."""
 
     observed_pieces: tuple
     observed_shape: Polygon
     collision_shape: Polygon
+    occupancy_shape: Polygon
 
 
 class HighBodyObstacleDetector:
@@ -147,16 +148,30 @@ class HighBodyObstacleDetector:
                 continue
             used.add(key)
             sensor_pieces = [tuple(upper[0].footprint_xy())]
+            measured_rows = [upper]
             if paired and nearest is not upper:
                 sensor_pieces.append(tuple(nearest[0].footprint_xy()))
+                measured_rows.append(nearest)
             sensor_points = [
                 point for piece in sensor_pieces for point in piece]
-            surface_center = np.mean(sensor_points, axis=0)
+            measured_sensor_points = [
+                tuple(map(float, point[:2]))
+                for row in measured_rows
+                for point in row[1]
+            ]
+            surface_center = np.mean(measured_sensor_points, axis=0)
             surface_range = float(np.hypot(*surface_center))
             if not math.isfinite(surface_range) or surface_range <= 0.0:
                 continue
             occlusion_direction = surface_center / surface_range
-            collision_sensor_points = sensor_points + [
+            collision_sensor_points = measured_sensor_points + [
+                (
+                    x + self.config.occluded_depth_m * occlusion_direction[0],
+                    y + self.config.occluded_depth_m * occlusion_direction[1],
+                )
+                for x, y in measured_sensor_points
+            ]
+            occupancy_sensor_points = sensor_points + [
                 (
                     x + self.config.occluded_depth_m * occlusion_direction[0],
                     y + self.config.occluded_depth_m * occlusion_direction[1],
@@ -178,6 +193,9 @@ class HighBodyObstacleDetector:
             collision_shape = MultiPoint([
                 world_point(point) for point in collision_sensor_points
             ]).convex_hull
+            occupancy_shape = MultiPoint([
+                world_point(point) for point in occupancy_sensor_points
+            ]).convex_hull
             if (
                 isinstance(observed_shape, Polygon)
                 and not observed_shape.is_empty
@@ -187,11 +205,16 @@ class HighBodyObstacleDetector:
                 and not collision_shape.is_empty
                 and collision_shape.is_valid
                 and collision_shape.area > 0.0
+                and isinstance(occupancy_shape, Polygon)
+                and not occupancy_shape.is_empty
+                and occupancy_shape.is_valid
+                and occupancy_shape.area > 0.0
             ):
                 detections.append(HighBodyDetection(
                     observed_pieces=world_pieces,
                     observed_shape=observed_shape,
                     collision_shape=collision_shape,
+                    occupancy_shape=occupancy_shape,
                 ))
         return tuple(detections)
 

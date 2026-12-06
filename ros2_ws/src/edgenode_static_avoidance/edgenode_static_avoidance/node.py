@@ -38,6 +38,7 @@ class ActivePlan:
     plan: object
     pair: object
     generation: int
+    target_identity: object | None
 
 
 def newest_motion_pair(
@@ -451,7 +452,10 @@ class StaticAvoidanceNode(Node):
         payload = json.dumps(frame, allow_nan=False, separators=(',', ':'))
         if self._dynamic_selector is not None:
             self._dynamic_selector.receive_high_body(
-                payload, self._now_ns(), time.monotonic_ns())
+                payload, self._now_ns(), time.monotonic_ns(),
+                tuple(
+                    detection.occupancy_shape
+                    for detection in detections))
         self._high_body_frame_pub.publish(String(data=payload))
 
     def _ego_status(self, message):
@@ -642,9 +646,9 @@ class StaticAvoidanceNode(Node):
             self._publish_inactive('INPUT_NOT_CURRENT')
             return
         classified_targets = None
-        if self.active is None and self._dynamic_selector is not None:
+        if self._dynamic_selector is not None:
             classified_targets = self._classified_targets(now_ns)
-            if not classified_targets:
+            if self.active is None and not classified_targets:
                 return
         obstacle_sets = self._obstacles(now_ns, classified_targets)
         if obstacle_sets is None:
@@ -660,6 +664,26 @@ class StaticAvoidanceNode(Node):
                 self._active_previous_pose = None
                 self._publish_inactive('SELECTED_BODY_OR_BOUNDARY_RISK')
                 return
+            if self.active.target_identity is not None:
+                updated_target = next((
+                    target for target in avoidance_targets
+                    if target.identity == self.active.target_identity
+                ), None)
+                if updated_target is not None:
+                    updated_plan = self.generator.extend_return(
+                        self.active.plan, self.active.pair, station,
+                        obstacles, self.road, updated_target,
+                        boundary_reason=self.network.boundaries.swept_reason)
+                    if updated_plan is None:
+                        self.active = None
+                        self._active_previous_pose = None
+                        self._publish_inactive('RETAINED_PATH_OCCUPIED')
+                        return
+                    if updated_plan is not self.active.plan:
+                        self.active = ActivePlan(
+                            updated_plan, self.active.pair,
+                            self.active.generation,
+                            self.active.target_identity)
             finish = (
                 self.active.plan.profile.return_end_m
                 + self._completion_margin_m
@@ -698,7 +722,10 @@ class StaticAvoidanceNode(Node):
         if plan is None:
             return
         self.generation += 1
-        self.active = ActivePlan(plan, lane_pairs[plan.side], self.generation)
+        target = avoidance_targets[plan.target_obstacle_index]
+        self.active = ActivePlan(
+            plan, lane_pairs[plan.side], self.generation,
+            getattr(target, 'identity', None))
         self._active_previous_pose = pose
         station = self.active.pair.original_index.project(pose[:2])
         target = self.generator.target_speed(plan, station, self.nominal_speed_kmh)

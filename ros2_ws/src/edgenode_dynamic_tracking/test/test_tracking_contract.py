@@ -104,7 +104,10 @@ def test_lane_relative_velocity_and_future_covariance_use_measured_world_state()
     assert rows[0]['future'][-1]['covariance_xy'][0][0]>rows[0]['future'][0]['covariance_xy'][0][0]
 
 
-def test_partial_face_anchor_confirms_static_without_misclassifying_five_kmh_vehicle():
+@pytest.mark.parametrize('moving_speed_kmh', [2.0, 5.0])
+def test_partial_face_anchor_confirms_static_without_misclassifying_slow_vehicle(
+    moving_speed_kmh,
+):
     from edgenode_dynamic_tracking.tracker import TrafficTracker
     from edgenode_planning.lane_geometry import sample
     from edgenode_planning.dijkstra_planner import DijkstraPlanner
@@ -134,7 +137,7 @@ def test_partial_face_anchor_confirms_static_without_misclassifying_five_kmh_veh
     for index in range(35):
         source_ns=1_000_000_000+index*100_000_000
         stationary=surface(70.,(0.,.25,-.12,.18,-.2)[index%5])
-        moving=surface(90.+index*(5./3.6)*.1,0.)
+        moving=surface(90.+index*(moving_speed_kmh/3.6)*.1,0.)
         raw_points=stationary[1]+moving[1]
         frame={
             'status':{'source_stamp_ns':source_ns},

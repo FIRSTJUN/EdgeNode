@@ -6,6 +6,7 @@ from shapely.geometry import Polygon
 from edgenode_planning.lane_geometry import PolylineIndex
 from edgenode_perception.pose_history import PoseHistory
 from edgenode_static_avoidance.high_body_obstacles import HighBodyObstacleDetector
+from edgenode_static_avoidance.dynamic_static_selection import StaticTarget
 from edgenode_static_avoidance.node import newest_motion_pair
 from edgenode_static_avoidance.path_shifter import ShiftProfile, quintic_blend
 from edgenode_static_avoidance.planner import StaticAvoidancePathGenerator
@@ -39,6 +40,12 @@ def box(x0, x1, y0, y1):
     return Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
 
 
+def classified_target(identifier, observed, occupancy):
+    return StaticTarget(
+        identifier, (observed,), (occupancy,), 1_000_000_000,
+        'a' * 64, None, ((0,),), ())
+
+
 def road():
     return box(-10.0, 230.0, -6.0, 6.0)
 
@@ -61,6 +68,7 @@ def test_high_body_detector_requires_vertical_body_evidence_and_extends_occlusio
     assert obstacles[0].bounds[0] >= 51.0
     assert obstacles[0].bounds[2] >= 63.0
     assert obstacles[0].area > 15.0
+    assert detections[0].occupancy_shape.covers(obstacles[0])
 
 
 def test_distant_sparse_vehicle_face_survives_missing_lower_lidar_beams():
@@ -99,6 +107,8 @@ def test_high_body_surface_uses_observed_direction_not_sensor_axis_aabb():
     # A sensor-axis box would occupy about 157 m² between distant returns.
     # Keep every return while avoiding that invented diagonal occupancy.
     assert detections[0].observed_shape.area < 3.0
+    assert detections[0].occupancy_shape.covers(
+        detections[0].collision_shape)
 
 
 def test_high_body_occlusion_extends_along_measured_line_of_sight():
@@ -205,6 +215,49 @@ def test_dynamic_classification_filters_only_acquisition_not_collision_space():
         {'left': StraightLanePair()}, 0.0, 60.0,
         [static_target], road(), 60.0,
         target_obstacles=[]) is None
+
+
+def test_static_target_uses_measured_piece_for_trigger_and_occupancy_for_return():
+    generator = StaticAvoidancePathGenerator()
+    observed = box(95.0, 96.0, -1.0, 1.0)
+    occupancy = box(95.0, 112.0, -1.0, 1.0)
+    target = classified_target(7, observed, occupancy)
+    plan = generator.plan(
+        {'left': StraightLanePair()}, 0.0, 60.0,
+        [observed], road(), 60.0, target_obstacles=[target])
+
+    assert plan is not None
+    assert plan.profile.return_start_m > occupancy.bounds[2]
+    off_path = classified_target(
+        8, box(95.0, 96.0, 4.5, 5.5), occupancy)
+    assert generator.plan(
+        {'left': StraightLanePair()}, 0.0, 60.0,
+        [observed], road(), 60.0,
+        target_obstacles=[off_path]) is None
+
+
+def test_later_same_object_observation_monotonically_extends_unstarted_return():
+    generator = StaticAvoidancePathGenerator()
+    pair = StraightLanePair()
+    observed = box(95.0, 101.0, -1.0, 1.0)
+    initial = classified_target(7, observed, observed)
+    plan = generator.plan(
+        {'left': pair}, 0.0, 60.0, [observed], road(), 60.0,
+        target_obstacles=[initial])
+    assert plan is not None
+
+    enlarged = classified_target(
+        7, observed, box(95.0, 116.0, -1.0, 1.0))
+    extended = generator.extend_return(
+        plan, pair, 80.0, [observed], road(), enlarged)
+    assert extended is not None
+    assert extended.profile.entry_start_m == plan.profile.entry_start_m
+    assert extended.profile.entry_end_m == plan.profile.entry_end_m
+    assert extended.profile.return_start_m > plan.profile.return_start_m
+    assert extended.profile.return_start_m > 116.0
+    assert generator.extend_return(
+        plan, pair, plan.profile.return_start_m,
+        [observed], road(), enlarged) is None
 
 
 def test_chooses_clear_side_and_never_emits_stop_target():
