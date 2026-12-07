@@ -5,6 +5,7 @@ import math
 
 NORMAL = 'phase_a_normal'
 STATIC = 'phase_b_static'
+DYNAMIC = 'phase_d_dynamic'
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,7 @@ class StaticCandidate:
 
 
 class ExclusiveSelector:
-    """Switch to B on a usable plan and back only on explicit safe handoff."""
+    """Grant exactly one B/D module and release only by its safe handoff."""
 
     def __init__(self, candidate_timeout_ns: int):
         if candidate_timeout_ns <= 0:
@@ -40,12 +41,21 @@ class ExclusiveSelector:
         self.candidate_timeout_ns = candidate_timeout_ns
         self.selected = NORMAL
         self.static_candidate = None
+        self.dynamic_candidate = None
 
     def accept_static(self, candidate: StaticCandidate) -> str:
         self.static_candidate = candidate
         if self.selected == NORMAL and candidate.usable:
             self.selected = STATIC
         elif self.selected == STATIC and candidate.safe_handoff:
+            self.selected = NORMAL
+        return self.selected
+
+    def accept_dynamic(self, candidate: StaticCandidate) -> str:
+        self.dynamic_candidate = candidate
+        if self.selected == NORMAL and candidate.usable:
+            self.selected = DYNAMIC
+        elif self.selected == DYNAMIC and candidate.safe_handoff:
             self.selected = NORMAL
         return self.selected
 

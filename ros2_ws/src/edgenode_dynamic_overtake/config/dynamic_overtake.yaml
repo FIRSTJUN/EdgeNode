@@ -1,0 +1,40 @@
+dynamic_overtake_node:
+  ros__parameters:
+    boundary_dir: /workspace/local_data/kcity_hdmap
+    candidate_topic: /behavior/dynamic/plan
+    control_enabled: false
+    input_timeout_sec: 0.6
+    mgeo_dir: /workspace/local_data/kcity_mgeo
+    morai_unmarked_junction_experiment: true
+    planning_period_sec: 0.1
+    rear_expected_frame: d_roof_lidar
+    rear_frame_topic: /perception/rear_lidar_frame
+    rear_lidar_topic: /lidar_rear/points
+    rear_sensor_offset_x_m: 0.431
+    rear_sensor_offset_y_m: 0.0
+    rear_tracking_topic: /dynamic_overtake/rear_tracks
+    reference_horizon_m: 180.0
+    route_node_ids:
+      - A119BS010174
+      - A119BS010164
+      - A119BS010702
+      - A119BS010283
+      - A119BS010227
+      - A119BS010191
+      - A119BS010147
+      - A119BS010752
+      - A119BS010142
+      - A119BS010145
+      - A119BS010206
+      - A119BS010299
+      - A119BS010312
+      - A119BS010263
+      - A119BS010341
+      - A119BS010328
+      - A119BS010260
+      - A119BS010184
+    route_start_link_id: A219BS010380
+    source_sync_tolerance_sec: 0.2
+    surveyed_road_file: /workspace/local_data/s4_final_completion_20261118/surveyed-roads-v37.json
+    surveyed_road_sha256: 7bead1955dc8adc6c343ed42b902234202c3fbac843e7caa6dda0b28ddfff0e0
+    tracking_topic: /dynamic_tracking/tracks

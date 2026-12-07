@@ -9,7 +9,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 
-from .selection import ExclusiveSelector, NORMAL, STATIC, StaticCandidate
+from .selection import (
+    DYNAMIC, NORMAL, STATIC, ExclusiveSelector, StaticCandidate)
 
 
 class BehaviorManagerNode(Node):
@@ -37,6 +38,8 @@ class BehaviorManagerNode(Node):
             BehaviorPlan, '/behavior/normal/plan', self._normal_plan, 10)
         self.create_subscription(
             BehaviorPlan, '/behavior/static/plan', self._static_plan, 10)
+        self.create_subscription(
+            BehaviorPlan, '/behavior/dynamic/plan', self._dynamic_plan, 10)
         self.create_timer(0.05, self._poll)
         self._publish_selection('STARTUP_NORMAL')
 
@@ -65,9 +68,9 @@ class BehaviorManagerNode(Node):
         self._normal = (message, self._now_ns())
         self._normal_common_stop = bool(
             message.common_stop and message.target_speed_kmh <= 0.05)
-        if self.selector.selected == STATIC:
+        if self.selector.selected in (STATIC, DYNAMIC):
             # Only A's common authorities (sensor, enable, goal, emergency)
-            # may override the selected B motion. A path-specific limits do not.
+            # may override selected B/D motion. A path-specific limits do not.
             if message.common_stop and message.target_speed_kmh <= 0.05:
                 self.plan_pub.publish(message)
             return
@@ -81,8 +84,18 @@ class BehaviorManagerNode(Node):
         self.plan_pub.publish(message)
 
     def _static_plan(self, message):
+        BehaviorManagerNode._candidate_plan(
+            self, message, STATIC, self.selector.accept_static)
+
+    def _dynamic_plan(self, message):
+        BehaviorManagerNode._candidate_plan(
+            self, message, DYNAMIC, self.selector.accept_dynamic)
+
+    def _candidate_plan(self, message, module, accept):
+        if message.module_id != module:
+            return
         before = self.selector.selected
-        selected = self.selector.accept_static(StaticCandidate(
+        selected = accept(StaticCandidate(
             active=bool(message.active),
             valid=bool(message.valid),
             path_point_count=len(message.path.poses),
@@ -90,7 +103,13 @@ class BehaviorManagerNode(Node):
             received_ns=self._now_ns(),
             handoff_ready=bool(message.handoff_ready),
         ))
-        if selected == STATIC and bool(message.active) and bool(message.valid):
+        speed = float(message.target_speed_kmh)
+        current_output = (
+            selected == module
+            and bool(message.active) and bool(message.valid)
+            and math.isfinite(speed) and speed >= 0.0
+            and (speed <= 0.05 or len(message.path.poses) >= 2))
+        if current_output:
             if selected != before:
                 self._publish_selection(message.reason or 'STATIC_SELECTED')
             # A's existing common stop authority has priority until a newer
@@ -98,7 +117,7 @@ class BehaviorManagerNode(Node):
             # drive-disable, sensor, localization, goal or emergency stops.
             if not self._normal_common_stop:
                 self.plan_pub.publish(message)
-        elif before == STATIC and selected == NORMAL:
+        elif before == module and selected == NORMAL:
             # Never replay a cached A plan. Wait for A to observe the ownership
             # edge and publish a newly validated normal plan.
             self._awaiting_normal_after_handoff = True

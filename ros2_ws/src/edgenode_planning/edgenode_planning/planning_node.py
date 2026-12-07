@@ -724,6 +724,21 @@ class PlanningNode(Node):
             reason.startswith('NORMAL_')
             or reason in ('PLANNING_NOT_READY', 'WAIT_FRESH_VALIDATION'))
 
+    @staticmethod
+    def _planning_not_ready_result(planner):
+        # A missing A-local plan is path-specific while an external atomic
+        # behavior owns Control.  Keep A's diagnostic state neutral so it
+        # cannot impersonate a common emergency; sensor, drive, goal and
+        # distance safety are evaluated independently below and retain their
+        # existing stop authority.  A-alone behavior is unchanged.
+        if getattr(planner, 'external_path_selected', False):
+            return dict(
+                state='NORMAL', stage='NORMAL', points=(), blocked=False,
+                reason='EXTERNAL_PATH_SELECTED', active=False)
+        return dict(
+            state='BLOCKED', points=(), blocked=True,
+            reason='PLANNING_NOT_READY', active=False)
+
     def sensor_status_callback(self, msg):
         guard = getattr(self, 'sensor_guard', None)
         if guard is not None:
@@ -1489,7 +1504,8 @@ class PlanningNode(Node):
         if local_result is None:
             self.avoidance_planner.invalidate_observation()
         if avoidance_result is None:
-            avoidance_result = dict(state='BLOCKED',points=(),blocked=True,reason='PLANNING_NOT_READY',active=False)
+            avoidance_result = self._planning_not_ready_result(
+                self.avoidance_planner)
         PlanningNode.publish_avoidance(self, avoidance_result)
 
         # Hysteresis belongs to speed classification only. Invalid planning

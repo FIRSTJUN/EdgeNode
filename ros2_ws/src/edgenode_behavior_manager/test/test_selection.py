@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from edgenode_behavior_manager.node import BehaviorManagerNode
 from edgenode_behavior_manager.selection import (
-    ExclusiveSelector, NORMAL, STATIC, StaticCandidate)
+    DYNAMIC, ExclusiveSelector, NORMAL, STATIC, StaticCandidate)
 from edgenode_behavior_msgs.msg import BehaviorPlan
 from geometry_msgs.msg import PoseStamped
 
@@ -55,6 +55,36 @@ def test_selector_never_changes_candidate_speed():
     selector = ExclusiveSelector(350_000_000)
     assert selector.accept_static(plan) == STATIC
     assert selector.static_candidate.target_speed_kmh == 17.25
+
+
+def test_static_and_dynamic_modules_cannot_steal_each_others_episode():
+    selector = ExclusiveSelector(350_000_000)
+    assert selector.accept_dynamic(candidate()) == DYNAMIC
+    assert selector.accept_static(candidate()) == DYNAMIC
+    assert selector.accept_dynamic(candidate(
+        active=False, valid=True, path_point_count=0,
+        target_speed_kmh=0.0, handoff_ready=True)) == NORMAL
+    assert selector.accept_static(candidate()) == STATIC
+    assert selector.accept_dynamic(candidate()) == STATIC
+
+
+def test_dynamic_zero_speed_can_be_forwarded_only_after_dynamic_selection():
+    harness = SimpleNamespace(
+        selector=ExclusiveSelector(350_000_000),
+        plan_pub=_Publisher(),
+        _normal=None,
+        _normal_common_stop=False,
+        _awaiting_normal_after_handoff=False,
+        _now_ns=lambda: 1_000_000_000,
+        _normal_usable=BehaviorManagerNode._normal_usable,
+        _publish_selection=lambda reason: None,
+    )
+    moving = _behavior_plan(DYNAMIC, 20.0)
+    stopped = _behavior_plan(DYNAMIC, 0.0)
+    stopped.active = True
+    BehaviorManagerNode._dynamic_plan(harness, moving)
+    BehaviorManagerNode._dynamic_plan(harness, stopped)
+    assert [message.target_speed_kmh for message in harness.plan_pub.messages] == [20.0, 0.0]
 
 
 class _Publisher:

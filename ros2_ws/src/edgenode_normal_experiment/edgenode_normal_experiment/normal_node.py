@@ -32,7 +32,7 @@ class NormalPlanningNode(PlanningNode):
         self.phase_a_pub=self.create_publisher(String,'/planning/phase_a_runtime',1)
         self.create_timer(1.,self.publish_phase_a_runtime)
     def _behavior_selection(self,message):
-        try:selected=json.loads(message.data).get('selected_module')=='phase_b_static'
+        try:selected=json.loads(message.data).get('selected_module')!='phase_a_normal'
         except (TypeError,ValueError,json.JSONDecodeError):return
         self.avoidance_planner.set_external_path_selected(selected)
     def publish_phase_a_runtime(self):

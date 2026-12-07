@@ -4,6 +4,7 @@ import numpy as np
 from shapely.geometry import Polygon
 
 from edgenode_planning.lane_geometry import PolylineIndex
+from edgenode_planning.lattice_path import curvatures
 from edgenode_perception.pose_history import PoseHistory
 from edgenode_static_avoidance.high_body_obstacles import HighBodyObstacleDetector
 from edgenode_static_avoidance.dynamic_static_selection import StaticTarget
@@ -255,6 +256,10 @@ def test_later_same_object_observation_monotonically_extends_unstarted_return():
     assert extended.profile.entry_end_m == plan.profile.entry_end_m
     assert extended.profile.return_start_m > plan.profile.return_start_m
     assert extended.profile.return_start_m > 116.0
+    maximum_curvature = max(map(abs, curvatures(extended.points)))
+    lateral_acceleration = (
+        extended.target_speed_kmh / 3.6) ** 2 * maximum_curvature
+    assert lateral_acceleration <= generator.config.lateral_acceleration_limit_mps2
     assert generator.extend_return(
         plan, pair, plan.profile.return_start_m,
         [observed], road(), enlarged) is None
