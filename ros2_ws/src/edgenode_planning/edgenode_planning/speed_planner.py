@@ -368,20 +368,21 @@ class SpeedPlanner:
             for i, is_sharp in enumerate(mask):
                 if not is_sharp and not physical_mask[i] and not tracking_mask[i]:
                     continue
+                # A supported turn is defined by the persistence window above.
+                # Do not let one dense link joint inside that turn replace the
+                # sustained curvature with its vertex spike for speed control.
+                constraint_curvature=min(filtered[i],representative)
                 limit = self.sharp_curve_speed_kmh if is_sharp or physical_mask[i] else self.cruise_speed_kmh
                 reason='SHARP_CURVE' if is_sharp else 'NORMAL_TARGET'
                 if tracking_mask[i]:
-                    # Ordinary curves keep the configured 30 km/h target.
-                    # Once the independent physical guard says 30 km/h is
-                    # infeasible, leave enough speed margin for the controller
-                    # to track the turn without saturating its steering.
-                    tracking_floor=(0. if physical_mask[i]
-                        else self.sharp_curve_speed_kmh)
-                    tracking_limit=max(tracking_floor,
-                        3.6*math.sqrt(tracking/filtered[i]))
+                    # Tracking quality may bring a 60 km/h section down to the
+                    # configured curve target. Only the independent physical
+                    # bound is allowed to require less than that target.
+                    tracking_limit=max(self.sharp_curve_speed_kmh,
+                        3.6*math.sqrt(tracking/constraint_curvature))
                     if tracking_limit<limit:limit=tracking_limit;reason='TRACKING_CURVATURE'
                 if physical_mask[i]:
-                    physical_limit=3.6*math.sqrt(physical/filtered[i])
+                    physical_limit=3.6*math.sqrt(physical/constraint_curvature)
                     if physical_limit<limit:
                         limit=physical_limit;reason='LATERAL_FRICTION'
                 allowed=braking_profile_speed_kmh(limit,boundaries[i],
@@ -402,10 +403,7 @@ class SpeedPlanner:
                     speed=profile_speed=limit;speed_mode='SHARP_CURVE';constraint_distance=0.
                     constraint_reason='LATERAL_FRICTION'
             if tracking>0 and abs(measured_curvature)>tracking_threshold:
-                tracking_floor=(0. if physical>0 and
-                    abs(measured_curvature)>physical_threshold
-                    else self.sharp_curve_speed_kmh)
-                limit=max(tracking_floor,
+                limit=max(self.sharp_curve_speed_kmh,
                     3.6*math.sqrt(tracking/abs(measured_curvature)))
                 if limit<speed:
                     speed=profile_speed=limit;constraint_distance=0.;constraint_reason='TRACKING_CURVATURE'

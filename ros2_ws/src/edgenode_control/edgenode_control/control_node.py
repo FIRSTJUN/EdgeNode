@@ -244,6 +244,8 @@ class ControlNode(Node):
         self.declare_parameter('normal_prediction_time_sec',0.)
         self.declare_parameter('normal_max_front_steer_normalized',
                                self.get_parameter('max_front_steer_normalized').value)
+        self.declare_parameter('normal_steering_slew_limit_radps',
+                               self.get_parameter('steering_slew_limit_radps').value)
         self._avoidance_state = ''
         self._avoidance_state_stamp_ns = None
         self._behavior_plan_topic = str(
@@ -606,7 +608,9 @@ class ControlNode(Node):
             else:
                 self.brake_hysteresis.reset()
 
-        slew_rate=float(self.get_parameter('steering_slew_limit_radps').value)
+        slew_rate=float(self.get_parameter(
+            'normal_steering_slew_limit_radps' if normal
+            else 'steering_slew_limit_radps').value)
         if self.target_speed_kmh>0.05 and slew_rate!=0.:
             angle_scale=float(self.get_parameter('max_wheel_angle_rad').value)
             limited=limit_steering_change(front_steer*angle_scale,

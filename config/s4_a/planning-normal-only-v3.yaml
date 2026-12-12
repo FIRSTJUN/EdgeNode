@@ -98,10 +98,10 @@
     normal_occlusion_speed_enabled: true
     normal_physical_lateral_acceleration_mps2: 9.0
     normal_surveyed_center_correction_enabled: true
-    # MORAI A638 showed steering saturation and 0.717 m residual path error at
-    # the 9 m/s2 physical bound.  Seven preserves 30 km/h on ordinary curves
-    # and adds tracking margin only where the physical guard is already lower.
-    normal_tracking_lateral_acceleration_mps2: 7.0
+    # Live 60 km/h curve replay showed 0.33-0.46 m outward tracking error at
+    # seven.  Three adds a curvature-derived tracking cap while retaining the
+    # configured 30 km/h curve floor; the independent physical bound stays 9.
+    normal_tracking_lateral_acceleration_mps2: 3.0
     obstacle_points_per_cluster: 8
     obstacle_topic: /planning/obstacles
     phase_a_motion_mode: NORMAL_SAFETY_ONLY
@@ -158,7 +158,7 @@
     speed_max_curvature_topic: /planning/speed_max_curvature
     speed_mode_topic: /planning/speed_mode
     speed_preview_distance_m: 80.0
-    speed_reaction_time_s: 0.6
+    speed_reaction_time_s: 1.0
     state_topic: /planning/state
     static_avoidance_method: lattice
     surveyed_road_file: /workspace/local_data/s4_final_completion_20261118/surveyed-roads-v37.json

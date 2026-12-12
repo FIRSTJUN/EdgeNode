@@ -1,0 +1,4 @@
+run_id,scope,status,followed_distance_m,peak_speed_kmh,min_road_target_kmh,max_active_path_error_m,failure_window_max_error_m,brake_reentries,max_brake_reentries_per_1s,collision_samples,midroute_stop_episodes,selected_module,goal_reached
+sharp_chain_final_slew10_r65,sharp_curve_chain,PASS,120.292723,46.712492,24.59,0.2278,,6,1,0,0,phase_a_normal,
+a219_final_slew10_r66,A219BS010073_guardrail,PASS,190.809007,49.729552,38.76,0.1495,0.1324,6,2,0,0,phase_a_normal,
+normal_full_final_slew10_r67,full_no_obstacle_route,PASS,2438.711620,59.552971,22.70,0.4601,,58,2,0,0,phase_a_normal,true

@@ -51,7 +51,7 @@ def test_curve_limits_are_direction_independent_and_measured_steering_is_respect
     assert unwind['target_speed_kmh']<50.
 
 
-def test_tracking_quality_goes_below_sharp_target_only_after_physical_guard():
+def test_only_physical_guard_goes_below_sharp_target():
     p=planner()
     tracking_only=p.plan(road(0.,10.),measured_speed_kmh=30.)
     assert tracking_only['target_speed_kmh']==pytest.approx(30.)
@@ -59,8 +59,8 @@ def test_tracking_quality_goes_below_sharp_target_only_after_physical_guard():
 
     physical=p.plan(road(0.,4.),measured_speed_kmh=30.)
     assert physical['target_speed_kmh']==pytest.approx(
-        3.6*math.sqrt(3.*4.),rel=.01)
-    assert physical['constraint_reason']=='TRACKING_CURVATURE'
+        3.6*math.sqrt(9.*4.),rel=.01)
+    assert physical['constraint_reason']=='LATERAL_FRICTION'
 
     measured=p.plan(road(120.,40.),measured_speed_kmh=40.,
         measured_curvature=1/10.)
@@ -70,5 +70,15 @@ def test_tracking_quality_goes_below_sharp_target_only_after_physical_guard():
     measured_physical=p.plan(road(120.,40.),measured_speed_kmh=30.,
         measured_curvature=1/4.)
     assert measured_physical['target_speed_kmh']==pytest.approx(
-        3.6*math.sqrt(3.*4.),rel=.01)
-    assert measured_physical['constraint_reason']=='TRACKING_CURVATURE'
+        3.6*math.sqrt(9.*4.),rel=.01)
+    assert measured_physical['constraint_reason']=='LATERAL_FRICTION'
+
+
+def test_persistent_curve_not_vertex_spike_sets_physical_speed():
+    points=road(0.,5.)
+    points[20]=(points[20][0]+.35,points[20][1]-.35,0.)
+    result=planner().plan(points,measured_speed_kmh=30.)
+    assert result['filtered_max_curvature']>result['representative_curvature']
+    assert result['target_speed_kmh']==pytest.approx(
+        3.6*math.sqrt(9./result['representative_curvature']),rel=.01)
+    assert result['constraint_reason']=='LATERAL_FRICTION'

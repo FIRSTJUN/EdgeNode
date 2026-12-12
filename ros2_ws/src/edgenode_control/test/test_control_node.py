@@ -118,6 +118,22 @@ class ControlNodeTest(unittest.TestCase):
         self.assertEqual(cmd.front_steer,0.)
         self.assertGreater(cmd.brake,0.)
 
+    def test_normal_steering_slew_does_not_change_s4_rate(self):
+        self.parameters.update(steering_slew_limit_radps=.6,
+                               normal_steering_slew_limit_radps=1.)
+        self.node.target_speed_kmh=10.
+        self.set_path([(0.,0.,0.),(5.,2.,0.),(10.,4.,0.)])
+        self.node.avoidance_state_cb(String(data='NORMAL'))
+        normal=self.command()
+        self.node._last_front_steer=0.
+        self.now+=100_000_000
+        self.node.avoidance_state_cb(String(data='AVOID_ENTRY'))
+        avoid=self.command()
+        angle_scale=self.parameters['max_wheel_angle_rad']
+        self.assertGreater(abs(normal.front_steer),abs(avoid.front_steer))
+        self.assertLessEqual(abs(normal.front_steer)*angle_scale,1.*.1+1e-9)
+        self.assertLessEqual(abs(avoid.front_steer)*angle_scale,.6*.1+1e-9)
+
     def test_normal_preview_tuning_does_not_change_the_s4_preview(self):
         self.parameters['normal_lookahead_min_m'] = 3.5
         for state, expected in (('NORMAL', 3.5), ('DETECT', 2.5), ('AVOID_ENTRY', 2.5), ('RETURN', 2.5)):
