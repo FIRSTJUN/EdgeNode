@@ -989,8 +989,15 @@ class StaticAvoidanceNode(Node):
             entry_compatible = self._prepared_entry_compatible(
                 prepared.plan, station, pose)
             if entry_compatible:
-                if not self._prepared_speed_compatible(
-                        prepared.plan, self.motion_speed_kmh):
+                speed_ready = self._prepared_speed_compatible(
+                    prepared.plan, self.motion_speed_kmh)
+                if not speed_ready:
+                    speed_ready = (
+                        self.generator.tracking_acceleration_safe(
+                            prepared.plan, self.motion_speed_kmh)
+                        and self.generator.can_decelerate_before_return(
+                            prepared.plan, station, self.motion_speed_kmh))
+                if not speed_ready:
                     self._publish_approach()
                     return
                 if target is None:
@@ -1390,17 +1397,18 @@ class StaticAvoidanceNode(Node):
         message.generation = self.generation
         message.path = deepcopy(source.path)
         message.path.header = message.header
+        source_speed_kmh = float(source.target_speed_kmh)
         message.target_speed_kmh = min(
-            float(source.target_speed_kmh),
+            source_speed_kmh,
             float(self.generator.config.avoidance_speed_kmh))
         if self.prepared is not None:
             station = self.prepared.pair.original_index.project(
                 self.motion_pose[:2])
-            pending_speed = self.generator.pending_approach_speed(
-                self.prepared.plan, station, message.target_speed_kmh)
-            if pending_speed is not None:
+            planned_speed = self.generator.target_speed(
+                self.prepared.plan, station, source_speed_kmh)
+            if planned_speed is not None:
                 message.target_speed_kmh = min(
-                    message.target_speed_kmh, pending_speed)
+                    source_speed_kmh, planned_speed)
         message.active = bool(
             message.target_speed_kmh > 0.05
             and len(message.path.poses) >= 2)
