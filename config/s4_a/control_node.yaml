@@ -17,14 +17,21 @@
     max_brake_cmd: 0.8
     max_front_steer_normalized: 0.7
     max_wheel_angle_rad: 0.610865
+    normal_lookahead_error_reference_m: 0.2
     normal_lookahead_heading_budget_rad: 0.25
     normal_lookahead_min_m: 4.0
     normal_max_front_steer_normalized: 1.0
     normal_prediction_time_sec: 0.1
     speed_integral_limit: 12.0
     speed_kd: 0.02
+    speed_brake_hysteresis_enabled: true
+    speed_brake_hysteresis_hard_release_error_kmh: 2.0
+    speed_brake_hysteresis_min_cmd: 0.07
+    speed_brake_hysteresis_release_error_kmh: 0.5
+    speed_derivative_filter_time_constant_sec: 0.10
     speed_ki: 0.015
     speed_kp: 0.14
+    speed_target_decrease_epsilon_kmh: 0.01
     status_timeout_sec: 0.6
     steering_sign: -1.0
     steering_slew_limit_radps: 0.6

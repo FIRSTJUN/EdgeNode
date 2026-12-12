@@ -49,6 +49,12 @@ class HDMapBoundaries:
                         for x in range(int(x0 // 10), int(x1 // 10) + 1):
                             for y in range(int(y0 // 10), int(y1 // 10) + 1):
                                 self.cells.setdefault((x, y), set()).add(identifier)
+        from shapely.geometry import LineString
+        from shapely.ops import unary_union
+        self._forbidden_lines = tuple(
+            (row[3], LineString(row[:2])) for row in self.forbidden)
+        self._forbidden_geometry = unary_union([
+            line for _, line in self._forbidden_lines])
 
     def permission_reason(self, original, adjacent):
         if original not in self.aligned_links or adjacent not in self.aligned_links:
@@ -77,7 +83,12 @@ class HDMapBoundaries:
 
     def __getstate__(self):
         state=dict(self.__dict__)
-        for name in ('_physical_prepared','_physical_tree','_physical_by_geometry'):state.pop(name,None)
+        for name in (
+            '_physical_prepared', '_physical_tree', '_physical_by_geometry',
+            '_forbidden_prepared', '_forbidden_tree',
+            '_forbidden_by_geometry',
+        ):
+            state.pop(name,None)
         return state
 
     def physical_swept_reason(self, polygon):
@@ -107,6 +118,33 @@ class HDMapBoundaries:
         if hasattr(self,'_physical_geometry'):
             reason=self.physical_swept_reason(polygon)
             if reason:return reason
+        if hasattr(self, '_forbidden_geometry'):
+            from shapely.geometry import Polygon
+            from shapely.prepared import prep
+            shape = Polygon(polygon)
+            if not shape.is_valid:
+                return 'INVALID_LANE_BOUNDARY_SWEEP'
+            if not hasattr(self, '_forbidden_prepared'):
+                self._forbidden_prepared = prep(self._forbidden_geometry)
+            if not self._forbidden_prepared.intersects(shape):
+                return ''
+            if not hasattr(self, '_forbidden_tree'):
+                from shapely.strtree import STRtree
+                self._forbidden_tree = STRtree([
+                    geometry for _, geometry in self._forbidden_lines])
+                self._forbidden_by_geometry = {
+                    id(geometry): identifier
+                    for identifier, geometry in self._forbidden_lines
+                }
+            for candidate in self._forbidden_tree.query(shape):
+                if hasattr(candidate, 'geom_type'):
+                    edge = candidate
+                    identifier = self._forbidden_by_geometry[id(edge)]
+                else:
+                    identifier, edge = self._forbidden_lines[int(candidate)]
+                if shape.intersects(edge):
+                    return 'LANE_BOUNDARY_COLLISION:' + identifier
+            return 'LANE_BOUNDARY_COLLISION:SOURCE_LOOKUP_UNAVAILABLE'
         lo_x, hi_x, lo_y, hi_y = polygon_bounds(polygon)
         nearby = set()
         for x in range(int(lo_x // 10), int(hi_x // 10) + 1):
@@ -120,6 +158,23 @@ class HDMapBoundaries:
                 continue
             if intersects(polygon, (a, b)):
                 return 'LANE_BOUNDARY_COLLISION:' + identifier
+        return ''
+
+    def swept_geometry_reason(self, geometry):
+        """Exact boundary contact for a union of candidate body sweeps."""
+        if geometry is None or geometry.is_empty or not geometry.is_valid:
+            return 'INVALID_BOUNDARY_SWEEP'
+        from shapely.prepared import prep
+        if hasattr(self, '_physical_geometry'):
+            if not hasattr(self, '_physical_prepared'):
+                self._physical_prepared = prep(self._physical_geometry)
+            if self._physical_prepared.intersects(geometry):
+                return 'PHYSICAL_BOUNDARY_COLLISION:BATCH'
+        if hasattr(self, '_forbidden_geometry'):
+            if not hasattr(self, '_forbidden_prepared'):
+                self._forbidden_prepared = prep(self._forbidden_geometry)
+            if self._forbidden_prepared.intersects(geometry):
+                return 'LANE_BOUNDARY_COLLISION:BATCH'
         return ''
 
     def road_corridor_for_pair(self, network, pair):

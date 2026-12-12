@@ -49,8 +49,21 @@ def test_explicit_phase_a_visibility_authority_reuses_the_stricter_result():
             first_conflict_distance_m=30.,speed_cap_kmh=31.5))
     state=phase_a_normal_occlusion_state(result)
     assert state['speed_cap_kmh']==31.5
-    assert state['reason']=='PHASE_A_VISIBILITY_LIMIT'
+    assert state['reason']=='PHASE_A_NORMAL_SAFETY_LIMIT'
     assert state['path_conflict_speed_cap_kmh']==42.
+
+
+def test_phase_a_visibility_diagnostic_does_not_regain_speed_authority():
+    result=dict(state='NORMAL',
+        phase_a_normal_visibility_authority=PHASE_A_NORMAL_VISIBILITY_AUTHORITY,
+        phase_a_normal_safety=dict(visibility_speed_cap_kmh=11.649,
+            path_conflict_speed_cap_kmh=None,visible_distance_m=10.,
+            first_conflict_distance_m=None,speed_cap_kmh=None))
+    state=phase_a_normal_occlusion_state(result)
+    assert not state['limited']
+    assert state['speed_cap_kmh'] is None
+    assert state['visibility_speed_cap_kmh']==11.649
+    assert state['reason']=='PHASE_A_VISIBILITY_DIAGNOSTIC'
 
 
 @pytest.mark.parametrize('authority',[None,'UNKNOWN_MODEL'])

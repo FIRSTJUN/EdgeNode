@@ -49,3 +49,26 @@ def test_curve_limits_are_direction_independent_and_measured_steering_is_respect
     unwind=p.plan(road(120.,40.),measured_speed_kmh=50.,measured_curvature=1/abs(radius))
     assert unwind['constraint_reason']=='TRACKING_CURVATURE'
     assert unwind['target_speed_kmh']<50.
+
+
+def test_tracking_quality_goes_below_sharp_target_only_after_physical_guard():
+    p=planner()
+    tracking_only=p.plan(road(0.,10.),measured_speed_kmh=30.)
+    assert tracking_only['target_speed_kmh']==pytest.approx(30.)
+    assert tracking_only['constraint_speed_kmh']==pytest.approx(30.)
+
+    physical=p.plan(road(0.,4.),measured_speed_kmh=30.)
+    assert physical['target_speed_kmh']==pytest.approx(
+        3.6*math.sqrt(3.*4.),rel=.01)
+    assert physical['constraint_reason']=='TRACKING_CURVATURE'
+
+    measured=p.plan(road(120.,40.),measured_speed_kmh=40.,
+        measured_curvature=1/10.)
+    assert measured['target_speed_kmh']==pytest.approx(30.)
+    assert measured['constraint_reason']=='STEERING_UNWIND'
+
+    measured_physical=p.plan(road(120.,40.),measured_speed_kmh=30.,
+        measured_curvature=1/4.)
+    assert measured_physical['target_speed_kmh']==pytest.approx(
+        3.6*math.sqrt(3.*4.),rel=.01)
+    assert measured_physical['constraint_reason']=='TRACKING_CURVATURE'

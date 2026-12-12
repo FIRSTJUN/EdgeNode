@@ -4,7 +4,8 @@ import math
 import pytest
 from std_msgs.msg import String
 
-from edgenode_control.control_node import PID,directionally_consistent_pedal
+from edgenode_control.control_node import (
+    BrakeHysteresis,PID,directionally_consistent_pedal)
 from edgenode_control.pure_pursuit import PurePursuit
 import test_control_node as control_tests
 
@@ -59,11 +60,122 @@ def test_measurement_derivative_uses_source_interval_and_holds_between_samples()
     assert repeated==sampled
 
 
+def test_measurement_derivative_filter_uses_source_interval_and_holds_result():
+    pid=PID(0.,0.,1.,12.)
+    options=dict(derivative_filter_time_constant_sec=.1)
+    assert pid.update(0.,.033,measurement=30.,
+        measurement_stamp_ns=1_000_000_000,**options)==0.
+    sampled=pid.update(0.,.033,measurement=31.,
+        measurement_stamp_ns=1_100_000_000,**options)
+    repeated=pid.update(0.,.033,measurement=31.,
+        measurement_stamp_ns=1_100_000_000,**options)
+    assert pid.raw_derivative==pytest.approx(-10.)
+    assert pid.filtered_derivative==pytest.approx(-5.)
+    assert sampled==pytest.approx(-5.)
+    assert repeated==sampled
+
+
+def test_measurement_derivative_filter_reduces_sample_rate_brake_toggling():
+    raw=PID(.14,.015,.02,12.)
+    filtered=PID(.14,.015,.02,12.)
+    raw_braking=[];filtered_braking=[]
+    for sample in range(80):
+        stamp=1_000_000_000+sample*100_000_000
+        target=40.-.25*sample
+        measured=target+1.5+(.35 if sample%2 else -.35)
+        error=target-measured
+        raw_effort=raw.update(error,.1,measurement=measured,
+            measurement_stamp_ns=stamp)
+        filtered_effort=filtered.update(error,.1,measurement=measured,
+            measurement_stamp_ns=stamp,
+            derivative_filter_time_constant_sec=.1)
+        raw_braking.append(directionally_consistent_pedal(raw_effort,error,.5)<0.)
+        filtered_braking.append(
+            directionally_consistent_pedal(filtered_effort,error,.5)<0.)
+    raw_rises=sum(value and not raw_braking[index-1]
+        for index,value in enumerate(raw_braking) if index)
+    filtered_rises=sum(value and not filtered_braking[index-1]
+        for index,value in enumerate(filtered_braking) if index)
+    assert filtered_rises<raw_rises
+    assert filtered_rises<=1
+
+
 def test_measurement_source_clock_reset_starts_a_new_derivative_epoch():
     pid=PID(0.,0.,1.,12.)
     pid.update(0.,.033,measurement=30.,measurement_stamp_ns=2_000_000_000)
     assert pid.update(0.,.033,measurement=31.,measurement_stamp_ns=2_100_000_000)==pytest.approx(-10.)
     assert pid.update(0.,.033,measurement=40.,measurement_stamp_ns=1_000_000_000)==0.
+
+
+@pytest.mark.parametrize('tau',[-.1,2.1,math.nan,math.inf,True,'0.1'])
+def test_invalid_derivative_filter_fails_before_mutating_history(tau):
+    pid=PID(.14,.015,.02,12.)
+    before=vars(pid).copy()
+    assert math.isnan(pid.update(1.,.1,
+        derivative_filter_time_constant_sec=tau))
+    assert vars(pid)==before
+
+
+def _brake_hysteresis_apply(hysteresis,requested_brake,speed_error_kmh,
+                            target_decreasing=False):
+    return hysteresis.apply(requested_brake=requested_brake,
+        speed_error_kmh=speed_error_kmh,
+        target_decreasing=target_decreasing,
+        entry_error_kmh=.5,release_error_kmh=.5,
+        hard_release_error_kmh=2.,minimum_brake=.07)
+
+
+def test_brake_hysteresis_enters_with_minimum_and_preserves_stronger_demand():
+    hysteresis=BrakeHysteresis()
+    assert _brake_hysteresis_apply(hysteresis,.02,-.6)==pytest.approx(.07)
+    assert hysteresis.active
+    assert _brake_hysteresis_apply(hysteresis,.3,-.7)==pytest.approx(.3)
+
+
+def test_brake_hysteresis_holds_falling_target_until_normal_release():
+    hysteresis=BrakeHysteresis()
+    assert _brake_hysteresis_apply(hysteresis,.1,-.6,
+        target_decreasing=True)==pytest.approx(.1)
+    assert _brake_hysteresis_apply(hysteresis,0.,.6,
+        target_decreasing=True)==pytest.approx(.07)
+    assert hysteresis.active
+    assert _brake_hysteresis_apply(hysteresis,0.,.6,
+        target_decreasing=False)==0.
+    assert not hysteresis.active
+
+
+def test_brake_hysteresis_hard_release_overrides_falling_target():
+    hysteresis=BrakeHysteresis()
+    _brake_hysteresis_apply(hysteresis,.1,-.6,target_decreasing=True)
+    assert _brake_hysteresis_apply(hysteresis,0.,2.,
+        target_decreasing=True)==0.
+    assert not hysteresis.active
+
+
+def test_brake_hysteresis_reset_clears_active_state():
+    hysteresis=BrakeHysteresis()
+    _brake_hysteresis_apply(hysteresis,.1,-.6)
+    hysteresis.reset()
+    assert not hysteresis.active
+    assert _brake_hysteresis_apply(hysteresis,0.,0.)==0.
+
+
+@pytest.mark.parametrize(('field','invalid'),[
+    ('requested_brake',math.nan),('speed_error_kmh',math.inf),
+    ('target_decreasing',1),('entry_error_kmh',-.1),
+    ('release_error_kmh',-.1),('hard_release_error_kmh',-.1),
+    ('minimum_brake',-.1)])
+def test_invalid_brake_hysteresis_input_fails_before_mutating_state(field,invalid):
+    hysteresis=BrakeHysteresis()
+    _brake_hysteresis_apply(hysteresis,.1,-.6)
+    arguments=dict(requested_brake=0.,speed_error_kmh=0.,
+        target_decreasing=False,entry_error_kmh=.5,
+        release_error_kmh=.5,hard_release_error_kmh=2.,
+        minimum_brake=.07)
+    arguments[field]=invalid
+    before=vars(hysteresis).copy()
+    assert hysteresis.apply(**arguments) is None
+    assert vars(hysteresis)==before
 
 
 @pytest.mark.parametrize(('pedal','error','expected'),[

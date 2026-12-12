@@ -42,7 +42,9 @@ def vehicle_observation(observation,ego,matcher,*,length_m=4.93,width_m=2.12,pre
         chosen=min(choices,key=lambda p:float(np.linalg.norm(p-prediction)))
     else:chosen=default
     fitted=Observation(tuple(map(float,chosen)),observation.footprints,
-        surface_center_xy=observation.center_xy,model_length_m=length,model_width_m=width)
+        surface_center_xy=observation.center_xy,model_length_m=length,model_width_m=width,
+        source_object_keys=observation.source_object_keys,
+        source_high_body_keys=observation.source_high_body_keys)
     return fitted,dict(reason='PASSENGER_RECTANGLE_VISIBLE_FACE_MODEL',native_link=link,
         raw_center_xy=observation.center_xy,fitted_center_xy=fitted.center_xy,
         length_prior_m=length_m,width_prior_m=width_m,observed_span_m=[hi-lo,le-right])

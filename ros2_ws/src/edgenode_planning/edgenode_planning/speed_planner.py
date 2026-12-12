@@ -38,6 +38,35 @@ def release_limited_speed(requested_kmh,previous_kmh,elapsed_s,
         3.6*float(acceleration_mps2)*float(elapsed_s))
 
 
+def continued_sharp_curve_speed(requested_kmh,speed_mode,
+                                previous_speed_mode,
+                                previous_target_kmh,sharp_curve_speed_kmh):
+    """Do not accelerate between constraints in one continuous sharp section.
+
+    An anticipatory braking envelope is allowed to approach the configured
+    sharp target from above.  Once that target has actually been reached,
+    keep it until the spatial speed mode returns to NORMAL.  A lower physical
+    lateral-acceleration bound is always immediate.
+    """
+    values=(requested_kmh,sharp_curve_speed_kmh)
+    if (not all(_finite_number(value) for value in values)
+            or requested_kmh<0. or sharp_curve_speed_kmh<0.
+            or speed_mode not in ('NORMAL','SHARP_CURVE')
+            or previous_speed_mode not in (None,'NORMAL','SHARP_CURVE')):
+        return None
+    if previous_target_kmh is not None and (
+            not _finite_number(previous_target_kmh)
+            or previous_target_kmh<0.):
+        return None
+    if (speed_mode=='SHARP_CURVE'
+            and previous_speed_mode=='SHARP_CURVE'
+            and previous_target_kmh is not None
+            and previous_target_kmh<=sharp_curve_speed_kmh+1e-9
+            and requested_kmh>sharp_curve_speed_kmh):
+        return float(sharp_curve_speed_kmh)
+    return float(requested_kmh)
+
+
 def braking_profile_speed_kmh(limit_kmh,distance_m,deceleration_mps2,
                               reaction_time_s):
     """Maximum approach target satisfying one reaction plus braking phase.
@@ -342,7 +371,14 @@ class SpeedPlanner:
                 limit = self.sharp_curve_speed_kmh if is_sharp or physical_mask[i] else self.cruise_speed_kmh
                 reason='SHARP_CURVE' if is_sharp else 'NORMAL_TARGET'
                 if tracking_mask[i]:
-                    tracking_limit=3.6*math.sqrt(tracking/filtered[i])
+                    # Ordinary curves keep the configured 30 km/h target.
+                    # Once the independent physical guard says 30 km/h is
+                    # infeasible, leave enough speed margin for the controller
+                    # to track the turn without saturating its steering.
+                    tracking_floor=(0. if physical_mask[i]
+                        else self.sharp_curve_speed_kmh)
+                    tracking_limit=max(tracking_floor,
+                        3.6*math.sqrt(tracking/filtered[i]))
                     if tracking_limit<limit:limit=tracking_limit;reason='TRACKING_CURVATURE'
                 if physical_mask[i]:
                     physical_limit=3.6*math.sqrt(physical/filtered[i])
@@ -366,7 +402,11 @@ class SpeedPlanner:
                     speed=profile_speed=limit;speed_mode='SHARP_CURVE';constraint_distance=0.
                     constraint_reason='LATERAL_FRICTION'
             if tracking>0 and abs(measured_curvature)>tracking_threshold:
-                limit=3.6*math.sqrt(tracking/abs(measured_curvature))
+                tracking_floor=(0. if physical>0 and
+                    abs(measured_curvature)>physical_threshold
+                    else self.sharp_curve_speed_kmh)
+                limit=max(tracking_floor,
+                    3.6*math.sqrt(tracking/abs(measured_curvature)))
                 if limit<speed:
                     speed=profile_speed=limit;constraint_distance=0.;constraint_reason='TRACKING_CURVATURE'
                     speed_mode='SHARP_CURVE' if limit<=self.sharp_curve_speed_kmh else 'NORMAL'

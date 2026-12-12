@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from edgenode_control.dynamic_lookahead import calculate_lookahead_distance
+from edgenode_control.dynamic_lookahead import calculate_lookahead_distance, path_lookahead_distance
 
 
 @pytest.mark.parametrize('speed_kmh, expected_m', [
@@ -60,3 +60,13 @@ def test_equal_bounds_produce_constant_distance():
     for speed_kmh in (0.0, 20.0, 50.0, 1000.0):
         assert calculate_lookahead_distance(
             speed_kmh, lookahead_min_m=2.5, lookahead_max_m=2.5) == 2.5
+
+
+def test_cross_track_error_shortens_only_the_opted_in_path_preview():
+    path=[(0.,.8,0.),(100.,.8,0.)]
+    common=dict(speed_kmh=54.,points=path,pose=(0.,0.,0.),lookahead_min_m=4.,
+                lookahead_max_m=12.,lookahead_preview_time_sec=.8,heading_budget_rad=1.6)
+    assert path_lookahead_distance(**common) == 12.
+    assert path_lookahead_distance(**common,path_error_reference_m=.2) == pytest.approx(6.)
+    assert path_lookahead_distance(**dict(common,pose=(0.,.6,0.)),
+                                   path_error_reference_m=.2) == pytest.approx(12.)

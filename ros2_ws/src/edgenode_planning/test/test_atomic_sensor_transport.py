@@ -101,9 +101,9 @@ def test_watchdog_admits_dds_queued_frame_before_stale_check_and_still_stops_on_
         assert publisher.get_subscription_count()==1
         publisher.publish(envelope(clock.ns-10_000_000,2))
         assert publisher.wait_for_all_acked(Duration(seconds=2.))
-        # The planner executor has NEVER spun. Only DDS has received the new
-        # sample, reproducing a timer that runs before the subscription task.
-        node.sensor_watchdog()
+        # A delayed callback must coalesce the depth-one DDS queue before it
+        # validates the old work item. The sensor deadline itself is unchanged.
+        node.sensor_frame_callback(envelope(stamp,1))
         assert node._sensor_inbox_frames==1
         assert not node.sensor_reason(clock.ns) and node._sensor_pause is None
         assert node.sensor_guard.matched[0]['source_stamp_ns']==clock.ns-10_000_000

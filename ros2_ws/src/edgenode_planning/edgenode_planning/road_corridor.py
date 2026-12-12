@@ -106,6 +106,20 @@ class VerifiedRoadCorridor:
             if len(pieces)>256:return False
         return False
 
+    def covers_geometry(self, geometry):
+        """Exact whole-geometry coverage for one batched swept path."""
+        if (
+            self._exact_geometry is None
+            or geometry is None
+            or geometry.is_empty
+            or not geometry.is_valid
+        ):
+            return False
+        from shapely.prepared import prep
+        if not hasattr(self, '_prepared_geometry'):
+            self._prepared_geometry = prep(self._exact_geometry)
+        return bool(self._prepared_geometry.covers(geometry))
+
     def cross_section(self, origin, direction):
         """Exact line intervals in the cell union; preserve unsupported gaps.
 

@@ -26,7 +26,8 @@ lidar_obstacle_node:
     obstacle_max_z_m: 0.3
     obstacles_topic: /planning/obstacles
     oriented_footprints: true
-    publish_debug_clouds: true
+    publish_debug_clouds: false
+    publish_detailed_diagnostics: false
     roi_max_x: 100.0
     roi_max_y: 40.0
     roi_min_x: -8.0

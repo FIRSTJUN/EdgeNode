@@ -690,6 +690,21 @@ class PlanningNodeTest(unittest.TestCase):
         self.assert_stopped()
 
 
+    def test_external_path_selection_skips_normal_lateral_acquisition_gate(self):
+        points=[[float(x),0.,0.] for x in range(81)]
+        self.set_speed_route(points);self.parameters['enable_drive']=True
+        self.node.latest_pose=(25.,3.475,0.)
+        self.node.avoidance_planner.external_path_selected=True
+        self.node.local_path_planner.extract.return_value={
+            'points':points[22:43],'nearest_index':22,'progress_arc_m':22.,
+            'nearest_distance_m':3.475,'path_length_m':20.}
+
+        PlanningNode.plan(self.node)
+
+        self.assertNotEqual(self.output('state'),'LOCAL_PATH_OUT_OF_RANGE')
+        self.assertGreater(self.output('target_speed'),0.)
+
+
     def test_preview_refreshes_each_pose_cycle_using_cached_global_route(self):
         points = [[x, 0, 0] for x in range(31)]
         self.set_speed_route(points)
@@ -1153,7 +1168,7 @@ class PlanningNodeTest(unittest.TestCase):
 
         self.parameters['enable_drive'] = False
         PlanningNode.publish_s4_global_path(self.node)
-        self.node.global_path_pub.publish.assert_called_once_with(message)
+        self.node.global_path_pub.publish.assert_not_called()
 
         self.node.global_path_pub.publish.reset_mock()
         self.node._route_result = dict(self.node._route_result)
@@ -1515,6 +1530,32 @@ class PlanningNodeTest(unittest.TestCase):
         self.assertEqual([c.kwargs['previous_speed_mode'] for c in self.node.speed_planner.plan.call_args_list],
                          [None, 'NORMAL', 'SHARP_CURVE', 'SHARP_CURVE', 'SHARP_CURVE', 'SHARP_CURVE'])
         self.node.dijkstra_planner.plan.assert_called_once()
+
+
+    def test_continuous_sharp_mode_holds_thirty_after_floor_is_reached(self):
+        self.set_speed_route([[float(x),0.,0.] for x in range(31)])
+        self.parameters.update(enable_drive=True,max_drive_speed_kmh=60.,
+            cruise_speed_kmh=60.,sharp_curve_speed_kmh=30.)
+        self.node.speed_planner.sharp_curve_speed_kmh=30.
+        def result(target,mode):
+            return dict(target_speed_kmh=target,speed_mode=mode,
+                representative_curvature=.04,max_curvature=.04,
+                constraint_speed_kmh=target,
+                braking_constraint_distance_m=10.,
+                constraint_reason='SHARP_CURVE')
+        self.node.speed_planner.plan.side_effect=[
+            result(30.,'SHARP_CURVE'),
+            result(45.,'SHARP_CURVE'),
+            result(17.,'SHARP_CURVE'),
+            result(45.,'SHARP_CURVE'),
+            result(60.,'NORMAL'),
+        ]
+        expected=(30.,30.,17.,30.,60.)
+        for target in expected:
+            PlanningNode.plan(self.node)
+            self.assert_drive('ACTIVE',target)
+            self.assertEqual(self.output('recommended_speed'),target)
+            self.assertEqual(self.node._previous_planner_target_kmh,target)
 
 
     def test_match_loss_resets_only_speed_hysteresis_and_recovers_without_replan(self):

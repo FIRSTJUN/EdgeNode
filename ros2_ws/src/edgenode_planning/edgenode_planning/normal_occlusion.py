@@ -27,21 +27,29 @@ def phase_a_normal_occlusion_state(result):
     if not isinstance(debug,dict):raise ValueError('invalid Phase A visibility evidence')
     values={name:debug.get(name) for name in (
         'visibility_speed_cap_kmh','path_conflict_speed_cap_kmh',
-        'visible_distance_m','first_conflict_distance_m')}
+        'visible_distance_m','first_conflict_distance_m','speed_cap_kmh')}
     for name,value in values.items():
         if value is not None and (isinstance(value,bool) or
                 not isinstance(value,(int,float)) or
                 not math.isfinite(value) or value<0.):
             raise ValueError('invalid Phase A '+name)
-    cap=values['visibility_speed_cap_kmh']
+    # ``visibility_speed_cap_kmh`` is evidence, not independent authority.
+    # Phase A deliberately leaves ``speed_cap_kmh`` unset when a roadside
+    # return occludes the ray fan but the exact swept path is clear.  Reusing
+    # the raw visibility value here used to re-apply that diagnostic as a
+    # second hidden NORMAL cap.
+    cap=values['speed_cap_kmh']
     return dict(limited=cap is not None,speed_cap_kmh=cap,
-        reason=('PHASE_A_VISIBILITY_LIMIT' if cap is not None else
-            'PHASE_A_VISIBILITY_CLEAR'),
+        reason=('PHASE_A_NORMAL_SAFETY_LIMIT' if cap is not None else
+            ('PHASE_A_VISIBILITY_DIAGNOSTIC'
+             if values['visibility_speed_cap_kmh'] is not None else
+             'PHASE_A_VISIBILITY_CLEAR')),
         authority=PHASE_A_NORMAL_VISIBILITY_AUTHORITY,
         visible_distance_m=values['visible_distance_m'],
+        visibility_speed_cap_kmh=values['visibility_speed_cap_kmh'],
         path_conflict_distance_m=values['first_conflict_distance_m'],
         path_conflict_speed_cap_kmh=values['path_conflict_speed_cap_kmh'],
-        normal_safety_speed_cap_kmh=debug.get('speed_cap_kmh'))
+        normal_safety_speed_cap_kmh=cap)
 
 
 def occlusion_limit(reference,groups,pose,body,*,deceleration_mps2,source_age_s,

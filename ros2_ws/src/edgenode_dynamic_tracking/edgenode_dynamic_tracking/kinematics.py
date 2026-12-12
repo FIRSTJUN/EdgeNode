@@ -3,6 +3,7 @@ from dataclasses import dataclass,field
 import math
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from shapely.geometry import Polygon
 
 
 @dataclass(frozen=True)
@@ -12,6 +13,8 @@ class Observation:
     surface_center_xy: tuple | None = None
     model_length_m: float | None = None
     model_width_m: float | None = None
+    source_object_keys: tuple = ()
+    source_high_body_keys: tuple = ()
 
 
 @dataclass
@@ -107,12 +110,14 @@ class ObstacleTracking:
         return tuple(self.tracks.values())
 
 
-def observations_from_frame(envelope):
+def observations_from_frame(envelope, *, source='raw'):
     """Reassemble components from their retained footprint pieces, not tiles.
 
     Component indices are local to one source frame. Persistent IDs and
     velocities come only from source-time association, never simulator actors.
     """
+    if source not in ('raw', 'high_body'):
+        raise ValueError('unknown observation source')
     points=envelope['points'];objects=envelope['objects'];observations=[];used=set()
     for obj in objects:
         ids=obj['footprint_indices'];center=tuple(obj['center_xy'])
@@ -124,9 +129,50 @@ def observations_from_frame(envelope):
         # interpreted as moving traffic from changing visibility centroids.
         vertices=[p for piece in pieces for p in piece]
         span=max(max(p[k] for p in vertices)-min(p[k] for p in vertices) for k in (0,1))
-        if span<=12.:observations.append(Observation(center,pieces))
+        if span<=12.:
+            source_keys=(tuple(sorted(ids)),)
+            observations.append(Observation(
+                center, pieces,
+                source_object_keys=(source_keys if source=='raw' else ()),
+                source_high_body_keys=(
+                    source_keys if source=='high_body' else ())))
     if used!=set(range(len(points)//8)):raise ValueError('incomplete component membership')
     return observations
+
+
+def merge_exact_surface_observations(primary, auxiliary):
+    """Merge only measured surfaces that overlap in the same source frame."""
+    merged=list(primary)
+    for extra in auxiliary:
+        matches=[]
+        extra_shapes=[Polygon(piece) for piece in extra.footprints]
+        if any(shape.is_empty or not shape.is_valid for shape in extra_shapes):
+            raise ValueError('invalid auxiliary measured surface')
+        for index,current in enumerate(merged):
+            current_shapes=[Polygon(piece) for piece in current.footprints]
+            if any(a.intersects(b) for a in extra_shapes for b in current_shapes):
+                matches.append(index)
+        if not matches:
+            merged.append(extra)
+            continue
+        rows=[merged[index] for index in matches]+[extra]
+        count=sum(len(row.footprints) for row in rows)
+        center=sum(
+            len(row.footprints)*np.asarray(row.center_xy)
+            for row in rows)/count
+        combined=Observation(
+            tuple(map(float,center)),
+            tuple(piece for row in rows for piece in row.footprints),
+            source_object_keys=tuple(dict.fromkeys(
+                key for row in rows for key in row.source_object_keys)),
+            source_high_body_keys=tuple(dict.fromkeys(
+                key for row in rows for key in row.source_high_body_keys)),
+        )
+        first=matches[0]
+        merged[first]=combined
+        for index in reversed(matches[1:]):
+            del merged[index]
+    return merged
 
 
 def closing_ttc(gap_m,ego_speed_mps,other_speed_mps):

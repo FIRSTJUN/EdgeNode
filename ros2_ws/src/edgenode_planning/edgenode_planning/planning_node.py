@@ -3,7 +3,9 @@ import math
 import time
 
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
+from rclpy.parameter_service import ParameterService
 from rclpy.clock import Clock, ClockType
 from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, DurabilityPolicy
@@ -16,10 +18,12 @@ from std_msgs.msg import Float32, Float64, Int32, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import MarkerArray
 
+from edgenode_behavior_msgs.msg import BehaviorPlan
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.local_path_planner import LocalPathPlanner
 from edgenode_planning.map_matcher import MapMatcher
-from edgenode_planning.speed_planner import SpeedPlanner,release_limited_speed
+from edgenode_planning.speed_planner import (SpeedPlanner,
+    continued_sharp_curve_speed,release_limited_speed)
 
 
 def _finite_number(value):
@@ -90,7 +94,16 @@ class PlanningNode(Node):
     """
 
     def __init__(self):
-        super().__init__('planning_node')
+        super().__init__('planning_node', start_parameter_services=False)
+        # Keep parameter services responsive without making the existing
+        # sensor and planning callbacks concurrent with one another.
+        self._parameter_callback_group = MutuallyExclusiveCallbackGroup()
+        default_group = self._default_callback_group
+        try:
+            self._default_callback_group = self._parameter_callback_group
+            self._parameter_service = ParameterService(self)
+        finally:
+            self._default_callback_group = default_group
 
         # Output topics
         self.declare_parameter(
@@ -102,6 +115,11 @@ class PlanningNode(Node):
             'target_speed_topic',
             '/planning/target_speed',
         )
+
+        # Existing launches keep the legacy split topics.  The modular A/B/C
+        # launch opts into a single atomic path/speed/state sample.
+        self.declare_parameter('behavior_plan_topic', '')
+        self.declare_parameter('behavior_module_id', 'phase_a_normal')
 
         self.declare_parameter(
             'state_topic',
@@ -396,6 +414,7 @@ class PlanningNode(Node):
                                                           self.reset_avoidance)
 
         self._previous_speed_mode = None
+        self._previous_planner_target_kmh = None
         self._speed_recovery_target_kmh=None
         self._speed_recovery_stamp_s=None
         self._mission_routing_enabled=True
@@ -458,27 +477,31 @@ class PlanningNode(Node):
         self.global_path_pub = self.create_publisher(
             Path,
             self.get_parameter('global_path_topic').value,
-            10,
+            QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL),
         )
         # On S4 the full K-City mission Path is display/reference data, not a
         # control input.  Its large DDS serialization must not sit inside an
         # admitted sensor transaction and consume the source-age budget.  The
         # default mutually-exclusive group (and D's serialized replacement)
         # keeps these callbacks ordered between planning transactions.  The
-        # timer refreshes volatile subscribers while parked; an unchanged
-        # route is not resent while armed.
+        # TRANSIENT_LOCAL retains the unchanged display route for late RViz
+        # subscribers without serializing thousands of poses every second.
         self._s4_global_path_guard = None
         self._s4_global_path_timer = None
         if self.sensor_guard is not None:
             self._s4_global_path_guard = self.create_guard_condition(
                 self.publish_s4_global_path)
-            self._s4_global_path_timer = self.create_timer(
-                1.0, self.publish_s4_global_path)
         self.local_path_pub = self.create_publisher(
             Path,
             self.get_parameter('local_path_topic').value,
             10,
         )
+        behavior_topic = str(
+            self.get_parameter('behavior_plan_topic').value).strip()
+        self._behavior_plan_pub = (
+            self.create_publisher(BehaviorPlan, behavior_topic, 10)
+            if behavior_topic else None)
+        self._behavior_generation = 0
         self.local_path_index_pub = self.create_publisher(
             Int32,
             self.get_parameter('local_path_index_topic').value,
@@ -561,19 +584,8 @@ class PlanningNode(Node):
         now_ns = now.nanoseconds
         published = getattr(self, '_global_path_published_ns', None)
         same_route = getattr(self, '_global_path_published_key', None) == cached[0]
-        if same_route:
-            # A fixed K-City route can contain thousands of PoseStamped rows.
-            # Re-serializing it every second delayed the next safety callback
-            # after otherwise valid 0.15--0.25 s NORMAL computations.  Keep
-            # the already published geometry unchanged throughout the armed
-            # drive; route changes still publish once through the guard and
-            # periodic refresh resumes as soon as drive is disabled.
-            if (published is not None and
-                    self.get_parameter('enable_drive').value is True):
-                return
-            if (published is not None and
-                    0 <= now_ns-published < 1_000_000_000):
-                return
+        if same_route and published is not None:
+            return
         cached[1].header.stamp = now.to_msg()
         self.global_path_pub.publish(cached[1])
         self._global_path_published_ns = now_ns
@@ -631,6 +643,9 @@ class PlanningNode(Node):
                     points=(),speed_cap_kmh=0.,reason='S4_SENSOR_'+self._sensor_pause['reason'])
         stop=Path();stop.header.frame_id='map';stop.header.stamp=self.get_clock().now().to_msg()
         self.local_path_pub.publish(stop);self.target_speed_pub.publish(Float32(data=0.))
+        PlanningNode._publish_behavior_plan(self,
+            stop, 0.0, 0.0, 'SENSOR_HOLD',
+            'S4_SENSOR_'+self._sensor_pause['reason'], common_stop=True)
         return result
 
     def _sensor_recovery_timeout_ns(self):
@@ -743,9 +758,51 @@ class PlanningNode(Node):
         stop.header.stamp = self.get_clock().now().to_msg()
         self.local_path_pub.publish(stop)
         self.target_speed_pub.publish(Float32(data=0.))
+        block_reason = str(result.get('reason', reason))
+        PlanningNode._publish_behavior_plan(self,
+            stop, 0.0, 0.0, result.get('state', 'BLOCKED'),
+            block_reason,
+            common_stop=not PlanningNode._behavior_path_specific_stop(block_reason))
         self._validation_pending_stamp_ns = None
         self._validation_fresh_stamps.clear()
         return result
+
+    def _publish_behavior_plan(
+        self, path, target_speed_kmh, target_error, control_state, reason,
+        *, common_stop=False, path_obstacle_detected=False,
+    ):
+        publisher = getattr(self, '_behavior_plan_pub', None)
+        if publisher is None:
+            return
+        self._behavior_generation += 1
+        message = BehaviorPlan()
+        message.header.frame_id = 'map'
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.module_id = str(
+            self.get_parameter('behavior_module_id').value)
+        message.generation = self._behavior_generation
+        message.active = (
+            float(target_speed_kmh) > 0.05
+            and path is not None and len(path.poses) >= 2)
+        message.valid = True
+        message.common_stop = bool(common_stop)
+        message.path_obstacle_detected = bool(path_obstacle_detected)
+        message.handoff_ready = False
+        message.path = path if path is not None else Path()
+        message.path.header.frame_id = 'map'
+        message.path.header.stamp = message.header.stamp
+        message.target_speed_kmh = float(target_speed_kmh)
+        message.target_error = float(target_error)
+        message.control_state = str(control_state)
+        message.reason = str(reason or control_state)
+        publisher.publish(message)
+
+    @staticmethod
+    def _behavior_path_specific_stop(reason):
+        reason = str(reason)
+        return (
+            reason.startswith('NORMAL_')
+            or reason in ('PLANNING_NOT_READY', 'WAIT_FRESH_VALIDATION'))
 
     def sensor_status_callback(self, msg):
         guard = getattr(self, 'sensor_guard', None)
@@ -756,7 +813,27 @@ class PlanningNode(Node):
                 self.stop_for_sensor(reason)
             self.refresh_sensor(now)
 
+    def _coalesce_atomic_sensor_message(self, msg):
+        """Prefer a complete newer DDS frame over delayed callback work."""
+        if not getattr(self, '_atomic_sensor_frames', False):
+            return msg
+        sub = self.sensor_status_sub
+        try:
+            with sub.handle:
+                taken = sub.handle.take_message(sub.msg_type, sub.raw)
+        except Exception as error:
+            self.get_logger().error(f'Atomic sensor inbox failed: {error}')
+            self.stop_for_sensor('SENSOR_TRANSPORT_ERROR')
+            return None
+        if taken is None:
+            return msg
+        self._sensor_inbox_frames += 1
+        return taken[0]
+
     def sensor_frame_callback(self,msg):
+        msg = self._coalesce_atomic_sensor_message(msg)
+        if msg is None:
+            return
         PlanningNode.drain_atomic_vehicle_state(self)
         now=self.get_clock().now().nanoseconds
         reason=self.sensor_guard.frame(msg.data,now)
@@ -809,16 +886,9 @@ class PlanningNode(Node):
         if not getattr(self,'_atomic_sensor_frames',False):return
         external=getattr(self,'_drain_external_atomic_sensor_inbox',None)
         if external is not None:return external()
-        sub=self.sensor_status_sub
-        try:
-            with sub.handle:
-                taken=sub.handle.take_message(sub.msg_type,sub.raw)
-        except Exception as error:
-            self.get_logger().error(f'Atomic sensor inbox failed: {error}')
-            self.stop_for_sensor('SENSOR_TRANSPORT_ERROR');return
-        if taken is not None:
-            self._sensor_inbox_frames+=1
-            self.sensor_frame_callback(taken[0])
+        message=self._coalesce_atomic_sensor_message(None)
+        if message is not None:
+            self.sensor_frame_callback(message)
 
     def sensor_watchdog(self):
         self.drain_atomic_vehicle_state()
@@ -1176,12 +1246,16 @@ class PlanningNode(Node):
         if event['state']=='CONFIRMED':
             self._progress_index=None;self._progress_arc_m=None
             self._route_key=None;self._route_result=None;self._previous_speed_mode=None
+            self._previous_planner_target_kmh=None
             self.map_matcher.previous_link_id=None
         self.get_logger().info('Planning relocation: '+json.dumps(event))
 
     def _publish_relocalization_stop(self):
         path=Path();path.header.frame_id='map';path.header.stamp=self.get_clock().now().to_msg()
         self.target_speed_pub.publish(Float32(data=0.));self.local_path_pub.publish(path)
+        PlanningNode._publish_behavior_plan(self,
+            path, 0.0, 0.0, 'RELOCALIZING', 'LOCALIZATION_RESET',
+            common_stop=True)
         self.drive_status_pub.publish(String(data='DISABLED'))
         self.fsm_state_pub.publish(String(data='WAIT_FOR_LOCALIZATION'))
         self.state_pub.publish(String(data='RELOCALIZING'))
@@ -1243,6 +1317,8 @@ class PlanningNode(Node):
         An active route configuration change invalidates both immediately.
         """
         plan_started=time.monotonic()
+        behavior_local_path=Path();behavior_local_path.header.frame_id='map'
+        behavior_local_path.header.stamp=self.get_clock().now().to_msg()
         speed_elapsed=occlusion_elapsed=0.
         self._normal_occlusion_state={}
         PlanningNode.drain_atomic_vehicle_state(self)
@@ -1303,6 +1379,7 @@ class PlanningNode(Node):
             self._progress_index = None
             self._progress_arc_m = None
             self._previous_speed_mode = None
+            self._previous_planner_target_kmh = None
             self._speed_recovery_target_kmh=None
             self._speed_recovery_stamp_s=None
             self._validation_pending_stamp_ns=None
@@ -1446,7 +1523,10 @@ class PlanningNode(Node):
                         # lateral acquisition contract for this handoff only.
                         maximum_start_distance=min(maximum_start_distance,
                             self.avoidance_planner.config.acquisition_lateral_m)
-                    if (local_result is not None and self.avoidance_planner.state in ('NORMAL','DETECT')
+                    external_path_selected = bool(getattr(
+                        self.avoidance_planner, 'external_path_selected', False))
+                    if (local_result is not None and not external_path_selected
+                            and self.avoidance_planner.state in ('NORMAL','DETECT')
                             and local_result['nearest_distance_m']>maximum_start_distance):
                         self.get_logger().warning('Local path is too far from Ego; relocation/replanning required',throttle_duration_sec=5.)
                         local_result=None;state_value='LOCAL_PATH_OUT_OF_RANGE'
@@ -1636,6 +1716,7 @@ class PlanningNode(Node):
                             local_path.poses.append(pose)
 
                         self.local_path_pub.publish(local_path)
+                        behavior_local_path=local_path
 
                         speed_kwargs=dict(previous_speed_mode=self._previous_speed_mode)
                         if getattr(self.speed_planner,'anticipatory',False):
@@ -1647,13 +1728,29 @@ class PlanningNode(Node):
                         if (speed_result is not None
                                 and _finite_number(speed_result['target_speed_kmh'])
                                 and speed_result['target_speed_kmh'] >= 0):
-                            speed_valid = True
-                            recommended_speed = speed_result['target_speed_kmh']
-                            speed_mode = speed_result['speed_mode']
-                            speed_curvature = speed_result['representative_curvature']
-                            speed_max_curvature = speed_result['max_curvature']
+                            held_speed=continued_sharp_curve_speed(
+                                speed_result['target_speed_kmh'],
+                                speed_result.get('speed_mode'),
+                                self._previous_speed_mode,
+                                getattr(self,'_previous_planner_target_kmh',None),
+                                self.speed_planner.sharp_curve_speed_kmh)
+                            if held_speed is not None:
+                                speed_result=dict(speed_result)
+                                curve_floor_held=(held_speed<
+                                    speed_result['target_speed_kmh']-1e-9)
+                                speed_result['target_speed_kmh']=held_speed
+                                speed_result['curve_floor_held']=curve_floor_held
+                                if curve_floor_held:
+                                    speed_result['constraint_speed_kmh']=held_speed
+                                    speed_result['constraint_reason']='SHARP_CURVE_HOLD'
+                                    speed_result['braking_constraint_distance_m']=0.
+                                speed_valid = True
+                                recommended_speed = held_speed
+                                speed_mode = speed_result['speed_mode']
+                                speed_curvature = speed_result['representative_curvature']
+                                speed_max_curvature = speed_result['max_curvature']
                             if (getattr(self,'_normal_occlusion_enabled',False) and
-                                    avoidance_result.get('state')=='NORMAL'):
+                                    speed_valid and avoidance_result.get('state')=='NORMAL'):
                                 from .normal_occlusion import (occlusion_limit,
                                     phase_a_normal_occlusion_state)
                                 try:
@@ -1681,9 +1778,10 @@ class PlanningNode(Node):
                                     avoidance_result=self.stop_for_safety('INVALID_NORMAL_OCCLUSION_INPUT')
                                     self._normal_occlusion_state=dict(reason=str(error),speed_cap_kmh=0.)
                                     recommended_speed=0.
-                            goal_cap = getattr(self,'_goal_state',{}).get('speed_cap_kmh')
-                            if goal_cap is not None:
-                                recommended_speed = min(recommended_speed,goal_cap)
+                            if speed_valid:
+                                goal_cap = getattr(self,'_goal_state',{}).get('speed_cap_kmh')
+                                if goal_cap is not None:
+                                    recommended_speed = min(recommended_speed,goal_cap)
 
         if local_result is None:
             self.avoidance_planner.invalidate_observation()
@@ -1706,6 +1804,9 @@ class PlanningNode(Node):
         # Hysteresis belongs to speed classification only. Invalid planning
         # input or a route change must not carry a stale mode into recovery.
         self._previous_speed_mode = speed_mode if speed_valid else None
+        self._previous_planner_target_kmh=(
+            float(speed_result['target_speed_kmh'])
+            if speed_valid else None)
 
         target_error = Float32()
         target_error.data = 0.0
@@ -1827,6 +1928,35 @@ class PlanningNode(Node):
 
         state = String()
         state.data = state_value
+
+        behavior_reason = str(avoidance_result.get('reason') or fsm_state_value)
+        path_specific_stop = PlanningNode._behavior_path_specific_stop(
+            behavior_reason)
+        common_stop = target_speed.data <= 0.05 and (
+            not enable_drive
+            or drive_status in ('EXPIRED', 'INVALID_CONFIG')
+            or self.latest_pose is None
+            or bool(sensor_reason)
+            or bool(getattr(self, '_goal_state', {}).get('reached', False))
+            or (avoidance_result.get('blocked', False) and not path_specific_stop)
+        )
+        if not enable_drive:
+            behavior_reason = 'DRIVE_DISABLED'
+        elif drive_status == 'EXPIRED':
+            behavior_reason = 'DRIVE_EXPIRED'
+        elif drive_status == 'INVALID_CONFIG':
+            behavior_reason = 'DRIVE_INVALID_CONFIG'
+        elif sensor_reason:
+            behavior_reason = 'S4_SENSOR_' + sensor_reason
+        elif getattr(self, '_goal_state', {}).get('reached', False):
+            behavior_reason = 'GOAL_REACHED'
+
+        PlanningNode._publish_behavior_plan(self,
+            behavior_local_path, target_speed.data, target_error.data,
+            avoidance_result.get('state', fsm_state_value), behavior_reason,
+            common_stop=common_stop,
+            path_obstacle_detected=bool(
+                avoidance_result.get('path_obstacle_count', 0) > 0))
 
         if not defer_normal_control_extras:
             self.target_error_pub.publish(target_error)

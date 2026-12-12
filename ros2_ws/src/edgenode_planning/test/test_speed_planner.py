@@ -2,8 +2,10 @@
 
 import math
 import unittest
+import pytest
 
-from edgenode_planning.speed_planner import SpeedPlanner,release_limited_speed
+from edgenode_planning.speed_planner import (SpeedPlanner,
+    continued_sharp_curve_speed,release_limited_speed)
 
 
 def circular_path(radius, step_rad=0.1, point_count=6):
@@ -18,6 +20,29 @@ def test_speed_recovery_limit_never_delays_a_lower_safety_target():
     assert release_limited_speed(60.,None,0.,2.)==60.
     assert release_limited_speed(60.,20.,.5,0.)==60.
     assert release_limited_speed(60.,20.,-.1,2.) is None
+
+
+def test_continuous_sharp_section_holds_floor_without_weakening_physical_cap():
+    hold=lambda requested,mode='SHARP_CURVE',previous_mode='SHARP_CURVE',previous=30.: \
+        continued_sharp_curve_speed(requested,mode,previous_mode,previous,30.)
+    assert hold(45.)==30.
+    assert hold(30.)==30.
+    assert hold(17.)==17.
+    assert hold(60.,mode='NORMAL')==60.
+    assert hold(45.,previous_mode='NORMAL')==45.
+    assert hold(45.,previous=30.1)==45.
+    assert hold(45.,previous=None)==45.
+
+
+@pytest.mark.parametrize('arguments',[
+    (math.nan,'SHARP_CURVE','SHARP_CURVE',30.,30.),
+    (45.,'INVALID','SHARP_CURVE',30.,30.),
+    (45.,'SHARP_CURVE','INVALID',30.,30.),
+    (45.,'SHARP_CURVE','SHARP_CURVE',math.inf,30.),
+    (45.,'SHARP_CURVE','SHARP_CURVE',30.,-1.),
+])
+def test_continuous_sharp_section_rejects_invalid_state(arguments):
+    assert continued_sharp_curve_speed(*arguments) is None
 
 
 def curvature_profile_path(profile):

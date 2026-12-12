@@ -98,9 +98,10 @@
     normal_occlusion_speed_enabled: true
     normal_physical_lateral_acceleration_mps2: 9.0
     normal_surveyed_center_correction_enabled: true
-    # Phase A qualified this NORMAL-only bound at 60 km/h.  Keep it separate
-    # from the 1.5 m/s2 lateral limit used only by avoidance trajectories.
-    normal_tracking_lateral_acceleration_mps2: 3.0
+    # MORAI A638 showed steering saturation and 0.717 m residual path error at
+    # the 9 m/s2 physical bound.  Seven preserves 30 km/h on ordinary curves
+    # and adds tracking margin only where the physical guard is already lower.
+    normal_tracking_lateral_acceleration_mps2: 7.0
     obstacle_points_per_cluster: 8
     obstacle_topic: /planning/obstacles
     phase_a_motion_mode: NORMAL_SAFETY_ONLY

@@ -126,6 +126,7 @@ def launch_nodes(context):
             'normal_lookahead_min_m':value('normal_lookahead_min_m',float),
             # NORMAL limits corner cutting independently of the validated S4 rollout.
             'normal_lookahead_heading_budget_rad':value('normal_lookahead_heading_budget_rad',float),
+            'normal_lookahead_error_reference_m':value('normal_lookahead_error_reference_m',float),
             'normal_prediction_time_sec':value('normal_prediction_time_sec',float),
             'normal_max_front_steer_normalized':value('normal_max_front_steer_normalized',float),
             'lookahead_preview_time_sec':value('lookahead_preview_time_sec',float),
@@ -162,6 +163,7 @@ def generate_launch_description():
         ('lookahead_max_m','12.0'),('lookahead_preview_time_sec','0.8'),
         ('normal_lookahead_min_m','4.0'),('lookahead_heading_budget_rad','1.6'),
         ('normal_lookahead_heading_budget_rad','0.25'),
+        ('normal_lookahead_error_reference_m','0.2'),
         ('normal_prediction_time_sec','0.1'),('normal_max_front_steer_normalized','1.0'),
         ('normal_sharp_curvature_threshold','0.03'),('normal_lateral_limit_mps2','9.0'),
         ('normal_tracking_lateral_limit_mps2','3.0'),

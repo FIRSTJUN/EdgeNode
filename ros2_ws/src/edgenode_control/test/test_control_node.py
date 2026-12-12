@@ -10,6 +10,7 @@ from geometry_msgs.msg import PoseStamped
 from morai_ros2_msgs.msg import CtrlCmd, EgoVehicleStatus
 from rclpy.time import Time
 from std_msgs.msg import Float32, String
+from edgenode_behavior_msgs.msg import BehaviorPlan
 
 from edgenode_control.control_node import ControlNode, PID
 from edgenode_control.pure_pursuit import PurePursuit
@@ -94,6 +95,7 @@ class ControlNodeTest(unittest.TestCase):
     def assert_safe_stop(self):
         self.node.speed_pid.integral = 10.0
         self.node.speed_pid.prev_error = 1.0
+        self.node.brake_hysteresis.active = True
         with patch.object(self.node.speed_pid, 'update', wraps=self.node.speed_pid.update) as update:
             command = self.command()
             update.assert_not_called()
@@ -102,6 +104,7 @@ class ControlNodeTest(unittest.TestCase):
         self.assertEqual(command.front_steer, 0.0)
         self.assertEqual(self.node.speed_pid.integral, 0.0)
         self.assertIsNone(self.node.speed_pid.prev_error)
+        self.assertFalse(self.node.brake_hysteresis.active)
 
     def test_opt_in_steering_slew_retains_immediate_stop(self):
         self.parameters['steering_slew_limit_radps']=.6
@@ -126,6 +129,20 @@ class ControlNodeTest(unittest.TestCase):
         self.feed_inputs()
         self.command()
         self.assertAlmostEqual(self.publishers['/control/lookahead_distance'].publish.call_args.args[0].data, 2.5)
+
+    def test_normal_path_error_preview_does_not_change_the_s4_preview(self):
+        self.parameters.update(lookahead_max_m=12.,lookahead_preview_time_sec=.8,
+                               normal_lookahead_error_reference_m=.2)
+        self.node.current_speed_kmh=54.
+        self.set_path([(0.,.8,0.),(100.,.8,0.)])
+        self.node.avoidance_state_cb(String(data='NORMAL'))
+        self.command()
+        actual=self.publishers['/control/lookahead_distance'].publish.call_args.args[0].data
+        self.assertAlmostEqual(actual,6.)
+        self.node.avoidance_state_cb(String(data='DETECT'))
+        self.command()
+        actual=self.publishers['/control/lookahead_distance'].publish.call_args.args[0].data
+        self.assertAlmostEqual(actual,12.)
 
     def test_normal_corner_preview_is_separate_from_s4_and_stale_state(self):
         self.parameters.update(lookahead_max_m=12., lookahead_preview_time_sec=.8,
@@ -167,7 +184,111 @@ class ControlNodeTest(unittest.TestCase):
         )
         self.assertEqual(self.parameters['steering_sign'], -1.0)
         self.assertEqual(self.parameters['max_front_steer_normalized'], 0.70)
+        self.assertFalse(self.parameters['speed_brake_hysteresis_enabled'])
+        self.assertEqual(self.parameters['speed_brake_hysteresis_min_cmd'], 0.07)
         self.assertFalse(hasattr(self.node, 'steer_pid'))
+
+    def test_atomic_behavior_plan_updates_path_speed_and_state_in_one_callback(self):
+        self.parameter_overrides['behavior_plan_topic']='/behavior/selected_plan'
+        self.subscriptions.reset_mock()
+        node=ControlNode()
+        self.subscriptions.assert_any_call(
+            BehaviorPlan,'/behavior/selected_plan',node.behavior_plan_cb,10)
+        message=BehaviorPlan();message.header.frame_id='map';message.path.header.frame_id='map'
+        message.module_id='phase_b_static';message.generation=7
+        message.active=True;message.valid=True;message.target_speed_kmh=20.;message.target_error=.25
+        message.control_state='STATIC_AVOIDANCE'
+        for x in (0.,10.):
+            pose=PoseStamped();pose.pose.position.x=x;message.path.poses.append(pose)
+        node.behavior_plan_cb(message)
+        assert node.target_speed_kmh==20. and node.target_error==.25
+        assert node.local_path_points==[[0.,0.,0.],[10.,0.,0.]]
+        assert node._avoidance_state=='STATIC_AVOIDANCE'
+        assert node.target_speed_stamp_ns==node.local_path_stamp_ns==node._avoidance_state_stamp_ns
+
+    def test_atomic_common_stop_is_accepted_without_a_path(self):
+        self.parameter_overrides['behavior_plan_topic']='/behavior/selected_plan'
+        node=ControlNode()
+        message=BehaviorPlan();message.header.frame_id='map';message.path.header.frame_id='map'
+        message.module_id='phase_a_normal';message.valid=True;message.common_stop=True
+        message.target_speed_kmh=0.;message.control_state='BLOCKED'
+        node.behavior_plan_cb(message)
+        assert node.target_speed_kmh==0. and node.local_path_points==[]
+        assert node.target_speed_stamp_ns==node.local_path_stamp_ns==node._avoidance_state_stamp_ns
+
+    def test_normal_brake_hysteresis_suppresses_d_term_release_chatter(self):
+        self.parameters['speed_brake_hysteresis_enabled'] = True
+        self.node.avoidance_state_cb(String(data='NORMAL'))
+        self.node.target_speed_cb(Float32(data=50.0))
+        self.node.target_speed_cb(Float32(data=49.0))
+        self.node.current_speed_kmh = 50.0
+        with patch.object(self.node.speed_pid, 'update', return_value=-0.20):
+            braking = self.command()
+        self.assertEqual(braking.accel, 0.0)
+        self.assertAlmostEqual(braking.brake, 0.20)
+        self.assertTrue(self.node.brake_hysteresis.active)
+
+        # A fresh, still-falling target leaves the state active even when D
+        # momentarily requests throttle.  The command never mixes pedals.
+        self.node.target_speed_cb(Float32(data=48.9))
+        self.node.current_speed_kmh = 48.0
+        with patch.object(self.node.speed_pid, 'update', return_value=0.30):
+            held = self.command()
+        self.assertEqual(held.accel, 0.0)
+        self.assertAlmostEqual(held.brake, 0.07)
+        self.assertTrue(self.node.brake_hysteresis.active)
+
+        # Once the target stops falling, the positive release error hands
+        # control straight back to the unmodified PID demand.
+        self.node.target_speed_cb(Float32(data=48.9))
+        with patch.object(self.node.speed_pid, 'update', return_value=0.30):
+            released = self.command()
+        self.assertAlmostEqual(released.accel, 0.30)
+        self.assertEqual(released.brake, 0.0)
+        self.assertFalse(self.node.brake_hysteresis.active)
+
+    def test_brake_hysteresis_covers_static_approach_and_avoidance(self):
+        self.parameters['speed_brake_hysteresis_enabled'] = True
+        self.node.avoidance_state_cb(String(data='STATIC_CLASSIFICATION_APPROACH'))
+        self.node.target_speed_cb(Float32(data=50.0))
+        self.node.target_speed_cb(Float32(data=49.0))
+        self.node.current_speed_kmh = 50.0
+        with patch.object(self.node.speed_pid, 'update', return_value=-0.10):
+            self.command()
+        self.assertTrue(self.node.brake_hysteresis.active)
+
+        self.node.target_speed_cb(Float32(data=48.9))
+        self.node.current_speed_kmh = 48.0
+        with patch.object(self.node.speed_pid, 'update', return_value=0.30):
+            approach = self.command()
+        self.assertEqual(approach.accel, 0.0)
+        self.assertAlmostEqual(approach.brake, 0.07)
+        self.assertTrue(self.node.brake_hysteresis.active)
+
+        self.node.brake_hysteresis.reset()
+        self.node.avoidance_state_cb(String(data='STATIC_AVOIDANCE'))
+        self.node.target_speed_cb(Float32(data=47.0))
+        self.node.current_speed_kmh = 48.0
+        with patch.object(self.node.speed_pid, 'update', return_value=-0.10):
+            avoidance = self.command()
+        self.assertEqual(avoidance.accel, 0.0)
+        self.assertAlmostEqual(avoidance.brake, 0.10)
+        self.assertTrue(self.node.brake_hysteresis.active)
+
+        self.node.target_speed_cb(Float32(data=46.9))
+        self.node.current_speed_kmh = 46.0
+        with patch.object(self.node.speed_pid, 'update', return_value=0.30):
+            avoidance_held = self.command()
+        self.assertEqual(avoidance_held.accel, 0.0)
+        self.assertAlmostEqual(avoidance_held.brake, 0.07)
+        self.assertTrue(self.node.brake_hysteresis.active)
+
+        self.node.brake_hysteresis.active = True
+        self.node.target_speed_cb(Float32(data=0.0))
+        stopped = self.command()
+        self.assertEqual(stopped.brake, 0.65)
+        self.assertFalse(self.node.brake_hysteresis.active)
+        self.assertFalse(self.node._target_decreasing)
 
     def test_legacy_lookahead_parameter_supplies_minimum_at_startup(self):
         self.parameter_overrides['lookahead_distance_m'] = 3.0
@@ -415,7 +536,8 @@ class ControlNodeTest(unittest.TestCase):
             command = self.command()
             update.assert_called_once_with(1.0, 0.5,
                 output_limits=(-0.8, 0.6),measurement=0.0,
-                measurement_stamp_ns=self.node.speed_measurement_stamp_ns)
+                measurement_stamp_ns=self.node.speed_measurement_stamp_ns,
+                derivative_filter_time_constant_sec=0.0)
         reference = PID(0.14, 0.015, 0.02, 12.0)
         expected_accel = reference.update(1.0, 0.5,measurement=0.0)
         self.assertAlmostEqual(command.accel, expected_accel)

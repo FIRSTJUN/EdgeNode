@@ -11,7 +11,7 @@ from morai_drive import Monitor,rclpy
 from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
 from rclpy.qos import (qos_profile_sensor_data, QoSProfile,
-    ReliabilityPolicy)
+    ReliabilityPolicy, DurabilityPolicy)
 from rclpy.signals import SignalHandlerOptions
 from nav_msgs.msg import Path as NavPath,Odometry
 from geometry_msgs.msg import PoseArray
@@ -30,6 +30,17 @@ from s4_d_actuator_ack import (ActuatorAcknowledgement,
     neutral_stopped_with_brake, neutral_stop_command_acknowledged)
 from s4_d_actual_stop import stop_with_actual_ack
 
+def available_parameters(node, client, names):
+ """Read a mixed required/optional parameter set without dropping valid values."""
+ response=node.call(client,GetParameters.Request(names=names)).values
+ if len(response)==len(names):
+  return dict(zip(names,map(parameter_value_to_python,response)))
+ values={}
+ for name in names:
+  response=node.call(client,GetParameters.Request(names=[name])).values
+  if len(response)==1:values[name]=parameter_value_to_python(response[0])
+ return values
+
 ACTUATOR_COMMAND_DEPTH = 64
 p=argparse.ArgumentParser();p.add_argument('--link',required=True);p.add_argument('--start',type=float,required=True);p.add_argument('--obstacle',type=float);p.add_argument('--obstacle-yaw-deg',type=float,default=0.);p.add_argument('--output',type=Path,required=True)
 p.add_argument('--follow-distance-m',type=float,help='Follow this saved-route distance without spawning an obstacle')
@@ -37,6 +48,9 @@ p.add_argument('--autonomous-goal',action='store_true',help='Require production 
 p.add_argument('--expect-safe-stop',action='store_true',help='Observe an armed autonomous safety stop and two seconds of physical stop before supervisor cleanup')
 p.add_argument('--interrupt-perception',action='store_true',help='With expected safe stop, reversibly pause the sole LiDAR producer after three seconds; always resume during cleanup')
 p.add_argument('--obstacle-link',help='Place the primary obstacle on this link instead of the start link')
+p.add_argument('--obstacle-model',default='2014_Kia_K7',
+ choices=('2014_Kia_K7','2016_Hyundai_Universe'),
+ help='MORAI model for the primary independently spawned static obstacle')
 p.add_argument('--obstacle-lateral-m',type=float,default=0.,help='Signed map-tangent lateral displacement, left positive')
 p.add_argument('--obstacle-scale',type=float,default=1.,help='Independent XY Actor scale; uniform unless height is overridden; never supplied to Planning')
 p.add_argument('--obstacle-height-scale',type=float,help='Independent height scale for tall narrow static test objects')
@@ -75,6 +89,8 @@ def evidence_row(row):
  if not a.minimal_evidence:return row
  topics=('/ego_vehicle_status','/ctrl_cmd','/planning/target_speed',
   '/planning/fsm_state','/planning/drive_status','/planning/map_match_status',
+  '/behavior/selected_module',
+  '/dynamic_tracking/tracks',
   '/planning/s4_sensor_state',
   '/planning/normal_speed_debug','/planning/goal_state',
   '/control/path_error','/collision_data','pose')
@@ -143,6 +159,10 @@ def trial_route(planner,saved):
  return mission_suffix(planner,full.get('start_link_id') or 'A219BS010380',full['waypoint_node_ids'],a.link)
 def relocate_ego_ros(monitor,transform):
  """Place Ego without replacing MORAI's active ROS control session."""
+ deadline=time.monotonic()+3.
+ while (monitor.native_ego_setting_pub.get_subscription_count()<2
+        and time.monotonic()<deadline):
+  monitor.spin(.05)
  if monitor.native_ego_setting_pub.get_subscription_count()<2:
   raise RuntimeError('ROS MultiEgoSetting placement subscribers unavailable')
  ego_id=monitor.ego_unique_id
@@ -186,6 +206,7 @@ class Recorder(Monitor):
  def __init__(self):
   super().__init__(reliable_supervision=True);self.paths={};self.solids=[]
   self.ego_unique_id=None
+  self.tracking_focus_xy=None
   self.native_ego_setting_pub=self.create_publisher(
       MultiEgoSetting,'/multi_ego_setting',1)
   self.actuator_observer=None
@@ -203,11 +224,56 @@ class Recorder(Monitor):
                      ('/planning/traffic_tracks',String),
                      ('/control/lookahead_distance',Float32),('/control/pure_pursuit_steering',Float32)]:
    self.create_subscription(kind,topic,lambda m,t=topic:self.receive(t,m),qos_profile_sensor_data)
+  self.create_subscription(
+      String,'/behavior/selected_module',
+      lambda m:self.receive('/behavior/selected_module',m),
+      QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,
+                 durability=DurabilityPolicy.TRANSIENT_LOCAL))
+  self.create_subscription(
+      String,'/dynamic_tracking/tracks',
+      lambda m:self.receive('/dynamic_tracking/tracks',m),
+      qos_profile_sensor_data)
   for key in ('global_path','avoidance_selected_path','avoidance_return_path'):
    self.create_subscription(NavPath,'/planning/'+key,lambda m,k=key:self.path(k,m),qos_profile_sensor_data)
   self.create_subscription(Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
   self.create_subscription(PoseArray,'/planning/obstacles',self.solid,qos_profile_sensor_data)
  def receive(self,topic,m):
+  if topic=='/dynamic_tracking/tracks':
+   try:payload=json.loads(m.data)
+   except (TypeError,ValueError):return
+   tracks=payload.get('tracks',[])
+   motions={}
+   for track in tracks:
+    motion=str(track.get('motion','UNKNOWN'))
+    motions[motion]=motions.get(motion,0)+1
+   nearest=None
+   if self.tracking_focus_xy is not None:
+    usable=[]
+    for track in tracks:
+     center=track.get('center_xy')
+     if (isinstance(center,list) and len(center)>=2 and
+         all(isinstance(value,(int,float)) and math.isfinite(value)
+             for value in center[:2])):
+      usable.append((math.dist(center[:2],self.tracking_focus_xy),track))
+    if usable:
+     distance,track=min(usable,key=lambda item:item[0])
+     nearest={key:track.get(key) for key in (
+         'id','center_xy','motion','usable','velocity_valid','missed','frames',
+         'speed_mps','motion_sigma_mps','observed_ns','state_source_ns','lane',
+         'source_object_keys','source_high_body_keys',
+         'stationary_partial_view_hypothesis')}
+     nearest['distance_to_obstacle_m']=distance
+   self.values[topic]={
+       'ready':payload.get('ready'),'reason':payload.get('reason'),
+       'source_stamp_ns':payload.get('source_stamp_ns'),
+       'source_age_s':payload.get('source_age_s'),
+       'track_count':len(tracks),'motion_counts':motions,
+       'stationary_hypothesis_rejections':sum(
+           bool(row.get('stationary_hypothesis_rejected'))
+           for row in payload.get('observation_models',[])),
+       'nearest_obstacle_track':nearest}
+   self.received[topic]=time.monotonic()
+   return
   super().receive(topic,m)
   if topic=='/ego_vehicle_status':
    self.ego_unique_id=m.unique_id
@@ -245,7 +311,9 @@ class Recorder(Monitor):
   return commands
  def admit_latest_supervision(self):
   essential={'/ego_vehicle_status','/ctrl_cmd','/collision_data','/planning/target_speed',
-      '/planning/s4_sensor_state','/planning/fsm_state','/planning/goal_state','/planning/avoidance_debug'}
+      '/planning/s4_sensor_state','/planning/fsm_state','/planning/goal_state',
+      '/planning/avoidance_debug','/behavior/selected_module',
+      '/dynamic_tracking/tracks'}
   for sub in self.subscriptions:
    if sub.topic_name not in essential:continue
    latest=None
@@ -335,9 +403,11 @@ saved=Path('/workspace/local_data/kcity_routes/kcity_demo_route.yaml');saved_has
 try:
  n.wait(n.fresh);assert n.stop() and n.count_publishers('/ctrl_cmd')==1
  original=n.parameters();names=['route_node_ids','route_start_link_id'];mission=dict(zip(names,map(parameter_value_to_python,n.call(n.getter,GetParameters.Request(names=names)).values)))
+ active_mission=dict(mission)
  summary['trial_spec']=dict(link=a.link,start_m=a.start,obstacle_m=a.obstacle,
   obstacle_yaw_deg=a.obstacle_yaw_deg,approach_speed_kmh=a.approach_speed_kmh,seconds=a.seconds,
   follow_distance_m=a.follow_distance_m,obstacle_link=a.obstacle_link or a.link,
+  obstacle_model=a.obstacle_model,
   obstacle_lateral_m=a.obstacle_lateral_m,obstacle_scale=a.obstacle_scale,
   obstacle_height_scale=a.obstacle_height_scale if a.obstacle_height_scale is not None else a.obstacle_scale,
   minimum_progress_m=a.minimum_progress_m,additional_obstacles=a.additional_obstacle,
@@ -362,7 +432,7 @@ try:
  names+=['traffic_tracking_diagnostics_enabled']
  names+=['phase_b_normal_tracking_clearance_enabled',
          'avoidance_max_front_steer_normalized','avoidance_max_wheel_angle_rad']
- summary['s4_parameters']=dict(zip(names,map(parameter_value_to_python,n.call(n.getter,GetParameters.Request(names=names)).values)))
+ summary['s4_parameters']=available_parameters(n,n.getter,names)
  if not a.minimal_evidence:
   summary['code_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
   summary['working_diff_sha256']=hashlib.sha256(subprocess.check_output(['git','diff'])).hexdigest()
@@ -425,6 +495,7 @@ try:
   obstacle_xyz=[obstacle_xyz[0]-a.obstacle_lateral_m*obstacle_tangent[1],
                 obstacle_xyz[1]+a.obstacle_lateral_m*obstacle_tangent[0],obstacle_xyz[2]]
   obstacle_transform=dict(location=dict(x=obstacle_xyz[0],y=obstacle_xyz[1],z=obstacle_xyz[2]+.35),rotation=dict(z=math.degrees(math.atan2(obstacle_tangent[1],obstacle_tangent[0]))+a.obstacle_yaw_deg))
+  n.tracking_focus_xy=tuple(obstacle_xyz[:2])
  for actor in inventory.get('states',[]):
   if actor['actor_info']['id']['value']=='Ego':continue
   location=actor['transform']['location']
@@ -444,8 +515,12 @@ try:
   # hold the last trial's Path while the new, large route is being rebuilt.
   # Require a post-configuration publication instead of letting that stale
   # message satisfy the readiness predicate below.
-  n.paths.pop('global_path',None)
-  n.set_parameters_remote(dict(route_start_link_id=a.link,route_node_ids=prepared_route['remaining_waypoints'],cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
+  configured_mission=dict(route_start_link_id=a.link,
+      route_node_ids=prepared_route['remaining_waypoints'])
+  if configured_mission != active_mission:
+   n.paths.pop('global_path',None)
+  n.set_parameters_remote(dict(**configured_mission,cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
+  active_mission=configured_mission
   n.spin(.8);n.reset()
   n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.paths.get('global_path') and n.values.get('/planning/s4_sensor_state',{}).get('ready'),30.)
   # The integrated stack can use a surveyed normal reference shifted from the
@@ -492,7 +567,7 @@ try:
  spawn=None
  if obstacle_transform is not None:
   summary['spawn_requested_ros_ns']=n.get_clock().now().nanoseconds
-  spawn=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=dict(id={'value':identifier},object_type='OBJECT_TYPE_VEHICLE'),transform=obstacle_transform,model_name='2014_Kia_K7',label='independent S4 validation'),velocity=0.,pause=True))
+  spawn=call('actor.Actor','SpawnVehicle',dict(spawn_info=dict(actor_info=dict(id={'value':identifier},object_type='OBJECT_TYPE_VEHICLE'),transform=obstacle_transform,model_name=a.obstacle_model,label='independent S4 validation'),velocity=0.,pause=True))
   summary['spawn']=spawn
  # The service response contract is inspected before any cleanup ID is used.
  if spawn is None:pass
@@ -536,8 +611,12 @@ try:
  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and 'pose' in n.values and math.dist(n.values['pose'][:2],xyz[:2])<.4,15.)
  n.reset()
  route=trial_route(planner,saved)
- n.paths.pop('global_path',None)
- n.set_parameters_remote(dict(route_start_link_id=a.link,route_node_ids=route['remaining_waypoints'],cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
+ configured_mission=dict(route_start_link_id=a.link,
+     route_node_ids=route['remaining_waypoints'])
+ if configured_mission != active_mission:
+  n.paths.pop('global_path',None)
+ n.set_parameters_remote(dict(**configured_mission,cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
+ active_mission=configured_mission
  n.spin(.8);n.reset()
  n.wait(lambda:n.fresh() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.paths.get('global_path') and n.values.get('/planning/s4_sensor_state',{}).get('ready') and not n.values['/planning/s4_sensor_state'].get('latched_reason'),30.)
  assert n.count_publishers('/ctrl_cmd')==1 and n.values['/collision_data']==0 and n.stopped()
@@ -626,6 +705,11 @@ try:
  n._collision_seen=False
  while time.monotonic()-started<duration:
   n.spin(.05);n.admit_latest_supervision();row=n.record(started);stored=evidence_row(row);rows.append(stored);v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
+  selection=v.get('/behavior/selected_module',{})
+  selected_module=(selection.get('selected_module')
+      if isinstance(selection,dict) else None)
+  behavior_stage=('STATIC_AVOIDANCE'
+      if selected_module=='phase_b_static' else stage)
   if bag is not None and bag.poll() is not None:raise RuntimeError('rosbag recorder exited during trial')
   writer.emit('samples',stored)
   if a.verify_actual_actuator and time.monotonic()>=actuator_next:
@@ -649,7 +733,7 @@ try:
     summary['immediate_fault_ros_stop_requested']=dict(
         ros_ns=n.get_clock().now().nanoseconds,sdk_ego_control_used=False)
     raise RuntimeError(reason)
-  if not phases or phases[-1]!=stage:phases.append(stage)
+  if not phases or phases[-1]!=behavior_stage:phases.append(behavior_stage)
   for key,points in n.paths.items():
    if key in ('global_path','control_local_path') or not points:continue
    payload=json.dumps(points);fingerprint=hashlib.sha256(payload.encode()).hexdigest()
@@ -660,6 +744,9 @@ try:
    if stored is not row:stored['observer_inbox_refresh']=row['observer_inbox_refresh']
    if not n.fresh():raise RuntimeError('live topic freshness failed after latest DDS admission')
    v=n.values;debug=v.get('/planning/avoidance_debug',{});stage=debug.get('stage');state=debug.get('state')
+   selection=v.get('/behavior/selected_module',{})
+   selected_module=(selection.get('selected_module')
+       if isinstance(selection,dict) else None)
   if n.count_publishers('/ctrl_cmd')!=1:raise RuntimeError('duplicate/missing control publisher')
   if v['/collision_data']!=0 or n._collision_seen:raise RuntimeError('MORAI collision')
   if abs(v.get('/control/path_error',0.))>1.5:
@@ -706,7 +793,8 @@ try:
    sensor_wait_started=None
   if sensor_wait_started is not None and time.monotonic()-sensor_wait_started>8.:
    raise RuntimeError('sensor recovery did not stabilize within trial supervision window')
-  if state=='BLOCKED':raise RuntimeError('planner rejected: '+debug.get('reason',''))
+  if state=='BLOCKED' and selected_module!='phase_b_static':
+   raise RuntimeError('planner rejected: '+debug.get('reason',''))
   if debug.get('boundary_check_mode')=='avoidance' and debug.get('boundary_contact_reason'):
    raise RuntimeError('measured boundary contact: '+debug['boundary_contact_reason'])
   if a.autonomous_goal:
@@ -728,8 +816,13 @@ try:
    if summary['followed_distance_m']>=a.follow_distance_m:
     summary['success']=True;break
   if stage=='RETURN':seen_return=True
-  if stage in ('AVOID_ENTRY','AVOID_HOLD'):seen_avoid=True
-  resumed=(seen_avoid and stage=='NORMAL' and (debug.get('return_commits',0)>0 or debug.get('natural_rejoins',0)>0)
+  if stage in ('AVOID_ENTRY','AVOID_HOLD') or selected_module=='phase_b_static':seen_avoid=True
+  manager_handoff=(isinstance(selection,dict)
+      and selection.get('reason') in (
+          'STATIC_HANDOFF_COMPLETE','STATIC_AVOIDANCE_COMPLETE'))
+  resumed=(seen_avoid and selected_module=='phase_a_normal'
+   and (manager_handoff or stage=='NORMAL' and
+        (debug.get('return_commits',0)>0 or debug.get('natural_rejoins',0)>0))
    and v.get('/planning/fsm_state')=='NORMAL_DRIVE' and v.get('/planning/target_speed',0.)>0.
    and v.get('/ego_vehicle_status',{}).get('speed_kmh',0.)>1. and sensor.get('ready'))
   normal_since=(normal_since or time.monotonic()) if resumed else None
@@ -787,7 +880,15 @@ finally:
  if rows:
   summary['peak_speed_kmh']=max(r['values'].get('/ego_vehicle_status',{}).get('speed_kmh',0.) for r in rows)
   summary['max_control_path_error_m']=max(abs(r['values'].get('/control/path_error',0.)) for r in rows)
-  summary['phases']=[v for i,v in enumerate([r['values'].get('/planning/avoidance_debug',{}).get('stage') for r in rows]) if i==0 or v!=rows[i-1]['values'].get('/planning/avoidance_debug',{}).get('stage')]
+  phase_values=[]
+  for row in rows:
+   values=row['values'];selection=values.get('/behavior/selected_module',{})
+   selected=(selection.get('selected_module')
+       if isinstance(selection,dict) else None)
+   value=('STATIC_AVOIDANCE' if selected=='phase_b_static'
+       else values.get('/planning/avoidance_debug',{}).get('stage'))
+   if not phase_values or phase_values[-1]!=value:phase_values.append(value)
+  summary['phases']=phase_values
  try:
   if not summary.get('stop_confirmed'):raise RuntimeError('restoration requires confirmed stationary Ego')
   # Restore the node's runtime mission before any actor-pose retry.  Pose

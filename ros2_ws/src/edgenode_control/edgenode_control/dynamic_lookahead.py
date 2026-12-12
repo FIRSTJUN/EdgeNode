@@ -33,7 +33,7 @@ def calculate_lookahead_distance(measured_speed_kmh, lookahead_min_m=2.5,
 
 def path_lookahead_distance(speed_kmh,points,pose,lookahead_min_m=2.5,
                            lookahead_max_m=10.,lookahead_preview_time_sec=.45,
-                           heading_budget_rad=.4):
+                           heading_budget_rad=.4,path_error_reference_m=0.):
     """Use the speed preview on straights; bound accumulated turning on curves.
 
     Shared by the actual PP controller and S4's PP rollout. Low-speed minimum
@@ -41,7 +41,8 @@ def path_lookahead_distance(speed_kmh,points,pose,lookahead_min_m=2.5,
     """
     distance=calculate_lookahead_distance(speed_kmh,lookahead_min_m,
         lookahead_max_m,lookahead_preview_time_sec)
-    if distance is None or not math.isfinite(heading_budget_rad) or heading_budget_rad<=0:return None
+    if (distance is None or not math.isfinite(heading_budget_rad) or heading_budget_rad<=0
+            or not math.isfinite(path_error_reference_m) or path_error_reference_m<0):return None
     if distance<=lookahead_min_m:return distance
     if len(points)<2 or len(pose)!=3:return None
     best=None;segments=[]
@@ -54,6 +55,8 @@ def path_lookahead_distance(speed_kmh,points,pose,lookahead_min_m=2.5,
             segments.append((i,length,math.atan2(dy,dx)))
             if best is None or error<best[0]:best=(error,i,along)
         if best is None:return None
+        if path_error_reference_m>0 and best[0]>path_error_reference_m:
+            distance=max(lookahead_min_m,distance*math.sqrt(path_error_reference_m/best[0]))
         station=0.;turn=0.;previous=None
         for index,length,heading in segments:
             if index<best[1]:continue

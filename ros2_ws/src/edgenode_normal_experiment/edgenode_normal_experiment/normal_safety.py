@@ -114,8 +114,20 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
     def __init__(self,network,*,config,weights,body,route_provider):
         self.route_provider=route_provider
         super().__init__(network,config=config,weights=weights);self.body=body
+        self.external_path_selected=False
     def reset(self):
+        selected=getattr(self,'external_path_selected',False)
         super().reset();self.occupancy=NormalObservationMemory();self.previous_pose=None;self.normal_cap=None;self.normal_debug={}
+        self.external_path_selected=selected
+    def set_external_path_selected(self,selected):
+        selected=bool(selected)
+        if selected and not self.external_path_selected:
+            # B owns a separately validated path; clear only A's original-path
+            # memory at the ownership edge.
+            self.reset()
+            self.external_path_selected=True
+        elif not selected:
+            self.external_path_selected=False
     def _result(self,path=(),*,speed_cap=None):
         result=super()._result(path,speed_cap=None)
         result.update(active=self.state=='BLOCKED',speed_cap_kmh=0. if self.state=='BLOCKED' else self.normal_cap,
@@ -201,6 +213,16 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
             return self._block('NORMAL_INVALID_OR_STALE_INPUT')
         detected=obstacle_polygons(groups);self._last_now=now;self._last_pose=pose;self._detected_count=len(detected)
         self.normal_cap=None;self.reason='';self.normal_debug={};self._boundary_check_mode='diagnostic'
+        if self.external_path_selected:
+            # Keep A's route/readiness stream fresh without checking an
+            # unselected original corridor.  B validates the selected path.
+            self.previous_pose=pose
+            self.normal_debug=dict(
+                lateral_planning_enabled=False,
+                external_path_selected=True,
+                elapsed_ms=(time.perf_counter()-began)*1000)
+            timing['total']=(time.perf_counter()-began)*1000.
+            return self._result(reference)
         reason=self._map_reason(self.previous_pose or pose,pose);self.previous_pose=pose
         timing['input_and_map']=(time.perf_counter()-mark)*1000.;mark=time.perf_counter()
         if reason:
@@ -399,7 +421,14 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         if visibility is not None:
             a=self.config.deceleration_mps2;reaction=1.7 # original 1.1 + unchanged worst-case .6 source age
             visibility_cap=3.6*(math.sqrt((a*reaction)**2+2*a*max(0.,visibility-1.))-a*reaction)
-            self.normal_cap=visibility_cap if self.normal_cap is None else min(self.normal_cap,visibility_cap)
+            # Visibility remains diagnostic on a clear path.  In particular,
+            # mapped road faces beside the route can occlude a ray fan without
+            # representing an object in the vehicle's swept path; that must not
+            # make obstacle-free NORMAL driving enter an obstacle speed mode.
+            # Once the exact swept-body test has found a real conflict, retain
+            # the visibility cap as an additional stopping constraint.
+            if conflict is not None:
+                self.normal_cap=visibility_cap if self.normal_cap is None else min(self.normal_cap,visibility_cap)
         timing['visibility']=(time.perf_counter()-mark)*1000.
         timing['total']=(time.perf_counter()-began)*1000.
         self.normal_debug=dict(lateral_planning_enabled=False,occupancy='CURRENT_PLUS_CONFIRMED_STATIC',observation_memory=self.occupancy.debug,memory_cells=len(self.occupancy.cells),first_conflict_distance_m=conflict,path_conflict_speed_cap_kmh=path_conflict_cap,visible_distance_m=visibility,visibility_speed_cap_kmh=visibility_cap,speed_cap_kmh=self.normal_cap,elapsed_ms=(time.perf_counter()-began)*1000)

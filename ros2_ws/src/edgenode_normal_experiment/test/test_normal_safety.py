@@ -111,6 +111,34 @@ def test_normal_clear_road_keeps_original_path_and_never_activates_lateral_mode(
     assert result['phase_a_normal_visibility_authority']
     assert result['phase_a_normal_safety']['visibility_speed_cap_kmh'] is None
 
+def test_visibility_only_occlusion_is_diagnostic_on_clear_path(monkeypatch):
+    monkeypatch.setattr(
+        'edgenode_normal_experiment.normal_safety._first_visibility_occlusion',
+        lambda *args,**kwargs: 18.)
+    result=planner().plan(PATH,[box(30,8)],(0.,0.,0.),
+        speed_kmh=60.,now_sec=0.)
+    debug=result['phase_a_normal_safety']
+    assert debug['first_conflict_distance_m'] is None
+    assert debug['visible_distance_m']==18.
+    assert debug['visibility_speed_cap_kmh'] is not None
+    assert debug['speed_cap_kmh'] is None
+    assert result['speed_cap_kmh'] is None
+
+def test_visibility_cap_remains_authoritative_after_real_path_conflict(
+        monkeypatch):
+    monkeypatch.setattr(
+        'edgenode_normal_experiment.normal_safety._first_visibility_occlusion',
+        lambda *args,**kwargs: 10.)
+    result=planner().plan(PATH,[box(55,-1,2,4)],(0.,0.,0.),
+        speed_kmh=30.,now_sec=0.)
+    debug=result['phase_a_normal_safety']
+    assert debug['first_conflict_distance_m'] is not None
+    assert debug['visibility_speed_cap_kmh'] is not None
+    assert debug['speed_cap_kmh']==pytest.approx(
+        min(debug['path_conflict_speed_cap_kmh'],
+            debug['visibility_speed_cap_kmh']))
+    assert result['speed_cap_kmh']==pytest.approx(debug['speed_cap_kmh'])
+
 def test_real_blocker_creates_safe_speed_cap_without_lateral_motion():
     p=planner();result=p.plan(PATH,[box(55,-1,2,4)],(0.,0.,0.),speed_kmh=30.,now_sec=0.)
     assert not result['blocked'] and not result['active'] and result['points']==PATH
@@ -157,6 +185,18 @@ def test_paired_pinned_c3_raw_keeps_tracking_margin_and_real_raw_geometry(
 def test_invalid_source_stops_instead_of_being_treated_as_free_space():
     result=planner().plan(PATH,[],(0.,0.,0.),speed_kmh=20.,observation_valid=False)
     assert result['blocked']
+
+
+def test_external_selected_path_bypasses_only_a_original_path_memory():
+    p=planner()
+    blocked=p.plan(PATH,[box(8,-1,2,4)],(0.,0.,0.),speed_kmh=60.,now_sec=0.)
+    assert blocked['reason']=='NORMAL_BRAKING_DISTANCE'
+    p.set_external_path_selected(True)
+    selected=p.plan(PATH,[box(8,-1,2,4)],(0.,4.,0.),speed_kmh=20.,now_sec=.1)
+    assert not selected['blocked'] and selected['points']==PATH
+    assert selected['phase_a_normal_safety']['external_path_selected'] is True
+    p.set_external_path_selected(False)
+    assert p.external_path_selected is False
 
 
 def test_measured_collision_reports_exact_trigger_solid():
