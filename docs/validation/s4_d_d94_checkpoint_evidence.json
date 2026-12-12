@@ -1,0 +1,91 @@
+{
+  "phase": "D94",
+  "completion": false,
+  "head_before": "bf37e435ef8cd6800218f8bdf366ab73f9d7b0d3",
+  "implementation_sha256": "430108a48169303bae72d50cbd91bd02d12759bdf94de5cee6785de160a19f89",
+  "regression": {
+    "passed": 987,
+    "failed": 0,
+    "seconds": 164.45
+  },
+  "build": {
+    "packages": 2,
+    "seconds": 1.3
+  },
+  "sensors_and_existing_native_pins": 19,
+  "actual": "신규 정지 수신 검증 진행 중; 실제 추월 미검증",
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-selected-regressions-r1.xml": {
+      "bytes": 173672,
+      "sha256": "b1b50569af10a59ac79f3ac633fa2951f84a5e6506116de4478ba59880afec40"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-selected-regressions-r1-command.json": {
+      "bytes": 9920,
+      "sha256": "55d319fefdefa660037bb9664b72d5e4d11dc64b8d4e07c8d9ebf79d1742b179"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-selected-regressions-r1.log": {
+      "bytes": 2134,
+      "sha256": "aa054b4ab8eb7447a34be7abb5ebef30f40e22a71c66bd9ff4bc4e75c28c3746"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-native-support-contracts-r1.xml": {
+      "bytes": 7499,
+      "sha256": "3da96af8cecd418f371985818f00f82dcd090336e721a94fd08b6a0670bac308"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-build-r1.log": {
+      "bytes": 192,
+      "sha256": "d127cadd541a11149da0cdb0696d490314c704fdcbac5a246bad4dbba53dde07"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-frozen-runtime-package-receipt-r1.json": {
+      "bytes": 874,
+      "sha256": "73bbf1920436c582413bf4ac72e3c7bffd26663f3bd4ae87277008591c0b2944"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-frozen-files-r1.json": {
+      "bytes": 12693,
+      "sha256": "4587da495cdfbba3f57dd9a41c198cd467ef088e2e9f50a6cbfa9ca4d2368f8f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-preserved-calibration-native-files-r1.json": {
+      "bytes": 3619,
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-original-three-view-bounds-shadow-r2.json": {
+      "bytes": 9681,
+      "sha256": "6c758ff5ded42562c6ccd86b1278c4a28afa74725ad32501465b81d37351506a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-original-failed-window-bounds-shadow-r3.json": {
+      "bytes": 9681,
+      "sha256": "05690529b046b7eb268770cac413244d1c58e1a514edafc1344179dc6d33f9dc"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-original-rear-bottleneck-profile-r1.json": {
+      "bytes": 1016,
+      "sha256": "74327653986833a949184cd774f41f756be4bb2479d3ec0eca5eb8cc2ac64720"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-original-rear-batched-bounds-prototype-r1.json": {
+      "bytes": 648,
+      "sha256": "2f76033e52eda4f4c07045434c0a4aa84250b8c90f9b2c2ad4c13e4b39aa13b2"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-original-rear-native-bounds-prototype-r1.json": {
+      "bytes": 852,
+      "sha256": "2fe519858f2d581fed2f3bddd7d457087a2208bd1bd9b7603ecb4cfae6e1cb2a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/launch-d94-native-r1-disarmed.py": {
+      "bytes": 8590,
+      "sha256": "00b9669e86e26647db5b8a180d3461e95c60ddb482823a18cf94a0784d25274a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d94-native-r1-startup-actuator-ack.py": {
+      "bytes": 2897,
+      "sha256": "0517e49dfba6136809f96f43828b5e51a737aace4a1359fdf5afa1dde8688f18"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d94-native-r1-passive90.py": {
+      "bytes": 5944,
+      "sha256": "46f9676a26a57777c95ecebe3df32f366c7e3a8352559286fa9bd4cd13baa07a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d94-native-r1-stationary-sequence.py": {
+      "bytes": 2404,
+      "sha256": "761bf13e41fd86424faf271c54ced67c1528f57c12ad2ba8e61170188da5fb42"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d94-native-first-actual-r1.py": {
+      "bytes": 5631,
+      "sha256": "2ca3fe4098fb9db3f611d946f8c5115c87a30b6f91f336396a4188cc1c1eb7ee"
+    }
+  }
+}

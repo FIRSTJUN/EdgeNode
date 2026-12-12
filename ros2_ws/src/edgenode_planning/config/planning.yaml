@@ -20,7 +20,7 @@ planning_node:
 
     global_path_topic: /planning/global_path
     local_path_topic: /planning/local_path
-    local_path_length_m: 20.0
+    local_path_length_m: 80.0
     # Maximum output spacing; keep original corners and dense MGeo points.
     # Progress refers to original global segments, never to resampled points.
     local_path_resample_spacing_m: 2.0
@@ -34,6 +34,8 @@ planning_node:
     # Empty: use goal_node_id. Nonempty: visit these nodes in order; the last
     # entry is the final goal (goal_node_id is ignored). Set before driving.
     route_node_ids: []
+    route_start_link_id: ''
+    route_link_occurrence: -1
     # Example using the currently verified destination:
     # route_node_ids: [A119BS010245]
     global_path_frame_id: map
@@ -47,40 +49,60 @@ planning_node:
     map_match_connected_link_bonus: 0.7
     map_match_unrelated_link_penalty: 1.0
 
-    # Driving is opt-in, bounded by an independent speed cap and session lease.
+    # Driving is opt-in with a session lease; NORMAL has one operator target.
     enable_drive: false
-    # Low-speed default, independent of the recommendation profile below.
-    # Explicit experiment preparation may select up to 60 while drive is off.
-    max_drive_speed_kmh: 20.0
     drive_duration_sec: 60.0
-    # Policy ceilings; the global lateral/braking envelope can lower all three.
-    # Prepare and verify a bounded trial before enabling drive.
     cruise_speed_kmh: 60.0
-    curve_speed_kmh: 40.0
     sharp_curve_speed_kmh: 30.0
-    speed_preview_distance_m: 10.0
-    curve_curvature_threshold: 0.025
-    sharp_curvature_threshold: 0.07
+    speed_preview_distance_m: 80.0
+    speed_anticipatory_enabled: true
+    curve_curvature_threshold: 0.04
+    sharp_curvature_threshold: 0.10
     # Spatial weighted median and contiguous curvature support, in metres.
     speed_curvature_smoothing_window_m: 2.0
     speed_curvature_persistence_m: 2.0
     # Release margin in 1/m; entry thresholds above are unchanged.
-    # With the thresholds above: CURVE release 0.020, SHARP release 0.065.
+    # SHARP_CURVE releases below 0.095; ordinary curves remain NORMAL.
     speed_curvature_hysteresis: 0.005
 
-    # Global-route envelope stays enabled with the 60/40/30 policy.
-    # These are planning assumptions, not measured vehicle guarantees.
-    speed_long_preview_enabled: true
-    speed_long_preview_distance_m: 80.0
-    speed_plan_deceleration_mps2: 1.5
-    speed_plan_reaction_time_sec: 0.5
-    speed_plan_distance_margin_m: 5.0
-    speed_plan_lateral_accel_mps2: 1.5
-    speed_plan_speed_timeout_sec: 0.2
-    # Limit only upward target changes. Deceleration caps apply immediately.
-    speed_plan_acceleration_mps2: 1.0
-    # Faster target recovery only after sustained nonbinding Local CRUISE.
-    speed_plan_recovery_acceleration_mps2: 2.0
-    speed_plan_recovery_clear_sec: 1.0
-    ego_status_topic: /ego_vehicle_status
-    long_speed_plan_topic: /planning/long_speed_plan
+    # lidar_obstacle_node preserves ordered eight-point groups in PoseArray.
+    obstacle_points_per_cluster: 8
+
+    # Normal baseline stays compatible. s4_sensor_validation.yaml enables this
+    # startup-only gate; cloud and status stamps must share the ROS clock.
+    s4_sensor_validation_enabled: false
+    s4_sensor_status_topic: /perception/lidar_status
+    s4_sensor_timeout_sec: 0.6
+    s4_sensor_max_source_age_sec: 0.6
+    s4_sensor_future_tolerance_sec: 0.05
+
+    # Four independent stages; return is planned after timed safe hold.
+    avoidance_observation_timeout_sec: 0.6
+    avoidance_transition_lengths_m: [12.0, 16.0, 20.0]
+    avoidance_prediction_distance_m: 80.0
+    avoidance_obstacle_margin_m: 0.25
+    avoidance_observation_padding_m: 0.05
+    avoidance_reference_clearance_m: 1.20
+    avoidance_return_margin_m: 0.5
+    avoidance_hold_duration_s: 3.0
+    avoidance_hold_clearance_m: 1.0
+    avoidance_avoid_speed_kmh: 20.0
+    avoidance_deceleration_mps2: 2.0
+    avoidance_reaction_time_s: 0.3
+    avoidance_max_lateral_acceleration_mps2: 1.5
+    avoidance_max_wheel_rate_radps: 0.6
+    avoidance_rollout_seconds: 2.0
+    avoidance_command_delay_s: 0.1
+    avoidance_wheelbase_m: 2.84
+    avoidance_max_wheel_angle_rad: 0.610865
+    avoidance_max_front_steer_normalized: 0.70
+    avoidance_steering_sign: -1.0
+    avoidance_control_rate_hz: 30.0
+    avoidance_lookahead_min_m: 2.5
+    avoidance_lookahead_max_m: 10.0
+    avoidance_lookahead_preview_time_sec: 0.45
+    avoidance_cost_reference: 1.0
+    avoidance_cost_adjacent: 1.5
+    avoidance_cost_curvature: 0.2
+    avoidance_cost_lane_switch: 0.2
+    avoidance_cost_progress: 0.1

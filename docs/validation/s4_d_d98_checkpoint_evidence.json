@@ -1,0 +1,129 @@
+{
+  "scope": "D98 선정1029검사 통과·정지90초 통과·실제 출력 신선도 실패. D 미완료",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "implementation_sha256": "0ef911826e0eaa370a4dcfa208ba353ba44fa1808b737d81469436c4e0ba8828",
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/frozen-runtime-receipt.json",
+      "bytes": 30112,
+      "sha256": "ae554dcd58ed71acf341a01db8a67133f2df99583f22c318a38add80d022fc42"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/focused-tests.xml",
+      "bytes": 6585,
+      "sha256": "b41b4e58f7b224b2a2f26f0047336aa80954f8f3ab493360f2f94afbcd87c7bc"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/selected-regressions.xml",
+      "bytes": 181594,
+      "sha256": "afbc5cc47c8dae75fc03fa81c212f9e364c63126cd820b925d8e59460ebfd99b"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/build.log",
+      "bytes": 192,
+      "sha256": "4b5dbe18c11d0508dd167fd96085b9110c4ec7983faac25a0c74a15d3558b68a"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/preserved-19-pins.json",
+      "bytes": 3619,
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98-active-slack-r1-ready.json",
+      "bytes": 83933,
+      "sha256": "38732ef92907aa21bad481b8026cb6df8d94b06fffab006c0a4c5f971261b499"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98-active-slack-r1-startup-actuator-ack.json",
+      "bytes": 567320,
+      "sha256": "54f0f8c86577d84d2e808f4a784bce3da453d3c8a03faa11fa81edc32428ae94"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98-active-slack-r1-actual-getters-and-diagnostics.json",
+      "bytes": 84913,
+      "sha256": "d3b2a4779f01e83d5c6dbb417590d2cc4da219acda7206872bf64cfe7c4fd0a3"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-minimum-slack-causal-analysis.json",
+      "bytes": 597,
+      "sha256": "5de21daa7525af5ad8f65ab9db1c42718a5ea3c871b616dc661758ad025e007a"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98-active-slack-r1-passive90.json",
+      "bytes": 4987814,
+      "sha256": "d29188e5d4a64e34f1917377f8823ee1020d4e4e4a08f25b18256ff9b7d78667"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/regression-shutdown-cleanup.json",
+      "bytes": 192,
+      "sha256": "46294a61526023cf14ea9dc6f4a18f5d3c5e4583c33f0c03cccb12afa77a873e"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/park-and-scene-after-first-failure.json",
+      "bytes": 3933,
+      "sha256": "fc27a3fde4f7ec5b1e58ff369570db346984367954af480a53a62b06f56f1195"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/owned-stop-after-first-failure.json",
+      "bytes": 6692,
+      "sha256": "f7f0e8b72351aa0aeba93ae98c2554cd709ea18991e379a26c1b3bbe277080a5"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/closed-normal-guard-r2-profile.json",
+      "bytes": 2599,
+      "sha256": "435289d07100dfd03eb00964224754eba7c285daa5bd778ee61d21dcbe188e07"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/closed-normal-guard-r2-2.txt",
+      "bytes": 4174,
+      "sha256": "9fd19657870f9ac605f390dceaf9f17d6c430ae5eee7216101ac7aa40cab2410"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/profile-closed-normal-guard-r2.py",
+      "bytes": 2309,
+      "sha256": "07a4518af4ff1d897291c292d5a5f6bbd8e8e85ac2b9432aa7bdaeba1b102c15"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/summary.json",
+      "bytes": 1021958,
+      "sha256": "c36a79b618059efaff40f4b6812b06ad8be1565aaa378327832004aa720cbe0a"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/dynamic-overtake-audit-d98-first-actual-r1.json",
+      "bytes": 276702,
+      "sha256": "625fce8f6b3f8ffad698f1775c00e67e663147c96ea57c2612b384cd62a17307"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/raw-cdr-source-audit-d98-first-actual-r1.json",
+      "bytes": 463,
+      "sha256": "9621553f75d5fded06cd98cd47811646b4d7d4896859063a2df2d0e6d4fe8ab3"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/whole-view-identity-audit-d98-first-actual-r1.json",
+      "bytes": 30424,
+      "sha256": "5fbc66d9e46f53b3a66f816491084eb4ec3a74bfab3e40aaf7d37b1c918a0a40"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/rear-ray-transport-audit-d98-first-actual-r1.json",
+      "bytes": 549,
+      "sha256": "e0dc91593bc1f0f2b4bc673a39893835102ab6d5abce3890fe211d932c7fefe0"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/final-mission-audit-d98-first-actual-r1.json",
+      "bytes": 4910,
+      "sha256": "95964efccbdfb407508b16084330fa4e37f223229a25fc57c37c6d37c6da5a7e"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/original-imu-transport-audit-d98-first-actual-r1.json",
+      "bytes": 363,
+      "sha256": "1889f97b3850b566ea9f198c3c388f2aa629b8da02b87dfe5e193754e0bdd83f"
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d98_active_slack_r1/d98_native_fixed_start5_npc25_k5_pass20_r1/strict-safety-d98-first-actual-r1.json",
+      "bytes": 278,
+      "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3"
+    }
+  ]
+}

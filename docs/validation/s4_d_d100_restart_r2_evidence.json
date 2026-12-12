@@ -1,0 +1,101 @@
+{
+  "scope": "D100 R2 로그인 복구 대기·실행 전 원시 수신·고정 센서·실패 재분석 증거",
+  "captured_ns": 1795365530145726959,
+  "phase": "D100_RESTART_R2_WAITING_FOR_MORAI_LOGIN_NOT_QUALIFIED",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "base_commit": "ca5e067",
+  "branch": "s4-finish",
+  "production_code_changed": false,
+  "safety_thresholds_changed": false,
+  "sensor_configuration_changed": false,
+  "initial_sensor_export_matches_fixed": true,
+  "raw_preflight_is_historical_before_agent_caused_shutdown": true,
+  "dds_binding_confirmed": false,
+  "actuator_ack_passed": false,
+  "stationary90_run": false,
+  "actual_drive_run": false,
+  "stack_launched_this_resume": false,
+  "agent_caused_launcher_shutdown": true,
+  "current_simulator_running": false,
+  "sdk_available": false,
+  "launcher_login_required": true,
+  "raw_data_deleted": false,
+  "github_push": false,
+  "analysis_tests_passed": 4,
+  "prior_D100_regressions_passed": 1047,
+  "implementation_sha256": "369b504792ad0275cde9ac4220c30225fc91048933f713a46168fce998752056",
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/resume-status.json",
+      "sha256": "48b4eaf0a5663a806484ddcb527519855c834dbd2ce58385856785687295cca9",
+      "bytes": 981
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/raw-preflight.py",
+      "sha256": "b5eff9668c68d4eaf0ebc082929acbc224d73978d84f7ba742370ff3c250c153",
+      "bytes": 1596
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/raw-preflight.json",
+      "sha256": "97299d97fe4d8b35a571908ae86c94148b24a4a168d1a2b3f5c6d9a35180bd51",
+      "bytes": 670212
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/active-sensors-after-restart.json",
+      "sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+      "bytes": 15013
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/host-inspection.json",
+      "sha256": "d61329aef990804e1a35119418dc16833796d4d1e1a71e726cdd4d4349282bd8",
+      "bytes": 20311
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/initial-emergency-stop.json",
+      "sha256": "dc911a2da5a054eee29ddc21f804895aa2975a6a227aaa2b703bca0864a0c513",
+      "bytes": 156894
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/resume-parked-actual-brake-ack.json",
+      "sha256": "c2eb45fb955f67baaf829d219101bf7df4e87533fe0cb1865c2083e669f5ac5d",
+      "bytes": 106720
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/d99-failure-input-receipt-reanalysis.json",
+      "sha256": "03f115dfef447e320795fb1a5fc725cc5731d936ee061fd46e1461a969829679",
+      "bytes": 10949
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/d100-r1-timing-analysis.json",
+      "sha256": "faebb41ba59ef7243dae33c861dc24840d41fb01f62acef48ec0efc9cea34bd0",
+      "bytes": 13620
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/timing-analysis-tests.xml",
+      "sha256": "0020f8b4e4e7b084b67cfd2d6ca18f973432999931450eec7a0babb52879322c",
+      "bytes": 835
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/preserved-19-pins.json",
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/frozen-runtime-receipt.json",
+      "sha256": "3eb444aab942feb87c0c46df260699b3bea135d10906a0ba521880755adc1a7f",
+      "bytes": 2517
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/planning.yaml",
+      "sha256": "7b7d9a47bfc3f8a05311665fb525558e123a19849596307f9d71da6520e13c33",
+      "bytes": 7077
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_resume_after_restart_20261122_r2/launcher-login-pending.png",
+      "sha256": "196035d174d4bdd2ed0bb1171e29d91d6cc3b89be42bf46c88ca2b30826275eb",
+      "bytes": 841148
+    }
+  ]
+}

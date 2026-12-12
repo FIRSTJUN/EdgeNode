@@ -1,0 +1,77 @@
+{
+  "status": "D78_8M_INCOMPLETE_STATIONARY_R2_PASS_ACTUAL_PREARM_FAILED_NO_DEPARTURE",
+  "baseline_commit": "717ac766b1ad27b8b73c601aded91061fbb42c19",
+  "implementation_sha256": "505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839",
+  "host_rmem_max": 8388608,
+  "host_rmem_default": 212992,
+  "profile": "config/s4_d/dds_receive_8m.xml",
+  "default_profile_changed": false,
+  "actual_D_processes_getsockopt_and_diagnostic": 11,
+  "actual_receive_bytes": 16777216,
+  "source_selected_regression": 780,
+  "added_native_auditor_tests": 2,
+  "stationary": [
+    {
+      "file": "d78-8m-r1-passive90.json",
+      "success": false,
+      "sources": 826,
+      "max_gap_s": 0.325,
+      "ready_fraction": 1.0,
+      "new_holds": 1,
+      "reason": "LOCALIZATION_UNAVAILABLE"
+    },
+    {
+      "file": "d78-8m-r2-passive90.json",
+      "success": true,
+      "sources": 802,
+      "max_gap_s": 0.329,
+      "ready_fraction": 1.0,
+      "new_holds": 0
+    }
+  ],
+  "unresolved": "8MiB actual buffers proven; original source and end-to-end availability gaps remain. See D79 follow-up; no D completion.",
+  "actual_case": "d78_8m_fixed_start5_npc25_k5_pass20_r1",
+  "actual_result_pending": false,
+  "evidence_root": "/workspace/local_data/s4_d_fixed_sensor_20261120",
+  "files": {
+    "d78-8m-owned-stop-r1.json": {
+      "sha256": "7019efab0e59564e262be54cd33ee6d2e7991f0f8238e86ad77f249650ac718d",
+      "bytes": 6696
+    },
+    "d78-8m-host-confirmation-and-park-r1.json": {
+      "sha256": "5455206f13c60d1f379061d63980d855bd7c71f7fc6c83c30f551c78c976223b",
+      "bytes": 4023
+    },
+    "d78-8m-r1-actual-getters-and-diagnostics.json": {
+      "sha256": "8085537f6556377667c7d25e65849e67ef737ee7b9e68517e7c8991be35aebd8",
+      "bytes": 66935
+    },
+    "d78-8m-r1-startup-actuator-ack.json": {
+      "sha256": "e70a5bbfdf2a282f6d4f80307cd6252fe32d8499407ee1a2e2dbb722c9a19b9a",
+      "bytes": 546135
+    },
+    "d78-8m-r1-passive90.json": {
+      "sha256": "65b5e5e506a363d242c753e1386b13e8fc8ee5082c8b2374e57b5f20827912ab",
+      "bytes": 5003852
+    },
+    "d78-8m-r2-passive90.json": {
+      "sha256": "49845369a28a9b2e6bded6315e0169caf7d74dd172e1cf9078e10b2818c31fb6",
+      "bytes": 4906965
+    },
+    "d78-8m-getter-tests-r1.xml": {
+      "sha256": "876cb3bd64094bf97fc33097a0104bd079fdc17f9d81d237440b6d6dafd41906",
+      "bytes": 515
+    },
+    "d78-8m-storage-authorization-r1.json": {
+      "sha256": "32e6e4c8f661136d89ade29b5d3934c4ce5f05ee0d79a0d6a512f3ac24c10d53",
+      "bytes": 821
+    },
+    "d78-8m-authorized-failed-storage-r2.json": {
+      "sha256": "a45a24187aae238ec2c72d2a8fd38a22b4a0344e5b9ddf54864acc8ec17da50d",
+      "bytes": 6076
+    }
+  },
+  "actual_departed": false,
+  "actual_restored": true,
+  "actual_result": "PREARM_SOURCE_STALE_0_61937408"
+}

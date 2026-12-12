@@ -1,0 +1,55 @@
+{
+  "scope": "D85_R2_OFFLINE_GUARD_AND_STATIONARY_STARTUP_WIP_NOT_D_COMPLETION",
+  "parent_commit": "7802f393cf2ef03024b88aacbe75f4d796676eb2",
+  "implementation_sha256": "c37bdbed9b26a1c39dbbd20670563e1a0f0521b9e8018c1b21fe7a73c899bc94",
+  "selected_regressions": 857,
+  "selected_seconds": 161.53,
+  "build_packages": 2,
+  "actual_driving_cases": 0,
+  "records": {
+    "local_data/s4_d_fixed_sensor_20261120/d85-frozen-runtime-package-receipt-r2.json": {
+      "sha256": "8039f0b3c2fa9b9bddc752e6cacedf0ba4984e6cde39799b5dda19853184c21b",
+      "bytes": 12035
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-frozen-source-manifest-r2.json": {
+      "sha256": "f051d2134240fa1540c6a633f43f6fce262b1ec1c4f10fefcadc2f6a3b719262",
+      "bytes": 11460
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-build-r2.log": {
+      "sha256": "395f34f0befb5a9b55ddf815e4bb8bec2f051905179ba87d578172d93d067927",
+      "bytes": 192
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-selected-regressions-r4.xml": {
+      "sha256": "a9b1f7103151d4a9331c3d5d64f49c349624c6bb7709dae779e03c9aba84f797",
+      "bytes": 149796
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-selected-regressions-r4-command.json": {
+      "sha256": "7244a27ef154cc5bda39b1bc141a3ea74091681f3b925a768837b538297063a8",
+      "bytes": 9022
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-null-source-reproduction-r1.json": {
+      "sha256": "629c5209193b364caf7cd73d8ad354672f7293a6923d06ba6a8dc975b5d657f1",
+      "bytes": 273
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-owned-stop-before-null-source-guard-r1.json": {
+      "sha256": "e5064389edcaf336309e8a750b8522dfd5adc88fb8d2387d8c93ba2f572d08ea",
+      "bytes": 6682
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-udp8m-r1-ready.json": {
+      "sha256": "643f72680c96d5aad637cb48460037762e0cc0425838b6d6e9d411a8d5eff67f",
+      "bytes": 68638
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-udp8m-r1-startup-actuator-ack.json": {
+      "sha256": "ce53c31bff88d0497f25b5868efd11f3eb4ba7ca1947e9399392d07ce90c4f61",
+      "bytes": 530413
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-prior-transport-comparison-r1.json": {
+      "sha256": "7f4b73d2602ec153336177e86ad82c054523c7a11e6208861933b8e78c2fae9b",
+      "bytes": 5006
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-paused-storage-worker-before-validation-r1.json": {
+      "sha256": "1d4477b85de0f9670ae8a9ff1e63cfdaf8834a977b50acb8c05829f18ef016c5",
+      "bytes": 676
+    }
+  }
+}

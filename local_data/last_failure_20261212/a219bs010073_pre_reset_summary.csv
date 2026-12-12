@@ -1,0 +1,3 @@
+sample,link,progress_m,x_m,y_m,yaw_rad,speed_kmh,global_path_station_m,global_path_error_m,signed_path_error_m,path_heading_rad,heading_error_rad,raw_mgeo_error_m,actual_c3_clearance_m,reference_c3_clearance_m,lidar_solid_clearance_m,required_clearance_m,reason
+failure,A219BS010073,843.060859,59.404179166,1709.801329323,2.536335897,59.203791,843.060859,0.331131958,0.331131958,2.497075419,0.039260478,0.288953163,0.750603054,1.227256016,0.171224259,0.25,NORMAL_BODY_OR_REFERENCE_COLLISION
+stopped,A219BS010073,858.373737,48.746129414,1718.957434159,2.331170991,0.000402,856.976622,1.029367100,1.029367100,2.273994690,0.057176301,0.944747104,,,,,post_stop_pose

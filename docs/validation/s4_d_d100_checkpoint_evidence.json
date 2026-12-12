@@ -1,0 +1,135 @@
+{
+  "phase": "D100_WIP_NOT_COMPLETE",
+  "implementation_sha256": "369b504792ad0275cde9ac4220c30225fc91048933f713a46168fce998752056",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "regressions": {
+    "passed": 1047,
+    "failed": 0,
+    "errors": 0,
+    "time_s": 171.723,
+    "process_exit": 0
+  },
+  "build": {
+    "packages": 2,
+    "time_s": 1.46,
+    "success": true
+  },
+  "stationary90_run": false,
+  "actual_drive_run": false,
+  "network_recovery_complete": false,
+  "source_ready": false,
+  "control_publishers_after_stop": 0,
+  "fixed_sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+  "safety_thresholds_relaxed": false,
+  "gui_coordination_pending": true,
+  "raw_data_deleted_this_checkpoint": false,
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/frozen-runtime-receipt.json",
+      "sha256": "395334094104c6517a3cf4a2ccde0858fdeeb1bf2ae31021e092c06c3fc507b8",
+      "bytes": 31544
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/selected-regressions-command.json",
+      "sha256": "72c206b1a2be39d71bc55dd22c4980c310c9ea952ef0d258c03162e1dd4d62eb",
+      "bytes": 8883
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/selected-regressions.xml",
+      "sha256": "4855a11d5028685684877c91ca88033c053e00d1d24c02042b96ac9769407412",
+      "bytes": 184964
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/selected-regressions-completion.json",
+      "sha256": "2b333a438eaf16e66aba35a783ea539ef9d7601c84ae9032f7c4a2804ff4ea9b",
+      "bytes": 59
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/build.log",
+      "sha256": "b5f9c79936f1c42096403436a17fbb6d565ba79270a1bcff73066bfaae00af87",
+      "bytes": 192
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/preserved-19-pins.json",
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/startup-no-original-new-ip-proof.json",
+      "sha256": "8ef8bd33691f5b0185c8d9d7dd6f2f5d1d341af74dc211db85870f836bfdc60b",
+      "bytes": 1381
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/d100-timing-trace-r1-stationary-sequence.json",
+      "sha256": "dbaae9af06fbe8cd3d9ff690c436c0667ddef6dbaca71908ac150ed48646099a",
+      "bytes": 344
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/d100-timing-trace-r1-startup-actuator-ack.log",
+      "sha256": "d6565f9ecb41fba4e5ee0989ac5479e191785e733afa0afe197c21b931a389a3",
+      "bytes": 357
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/sequence-console.log",
+      "sha256": "e7e28917bd2001244fd5c409749c88d3b6549f38a41ac76054910b9fbf4d0b54",
+      "bytes": 373
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/owned-stop-no-original-sensors-confirmed.json",
+      "sha256": "6a11f876b599b90a0c9cb657ced16f156b93eadd73a68c5e42543271ed533b7c",
+      "bytes": 6927
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/current-stopped-while-gui-coordination-pending.json",
+      "sha256": "d263a87c736a1e7a29dc9e991f48962ee1baf52413ae1edf6567b5c1c66369c1",
+      "bytes": 2319
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/actual-active-sensor-comparison-before-ip-recovery.json",
+      "sha256": "441dc2672f1a030b17506f8d9587bccacfbb0b8dc12dde090e6b7db0093d50f3",
+      "bytes": 553
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/edgenode_d100_fixed_sensors_20261122_before_ip_recovery.json",
+      "sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+      "bytes": 15013
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/sensor-infos-read-only-during-recovery.json",
+      "sha256": "77ec556e74dce41e5efb46d5f257e86a9c479db4c4d0fbaec285122c0a92763f",
+      "bytes": 1196
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/host-sockets-before-reconnect.txt",
+      "sha256": "33e3f455252f446a5f78cc92eeb1d78c01638c7c721631fa34e7370aebdae30e",
+      "bytes": 798
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/timing-trace-startup-summary.json",
+      "sha256": "0bf228a27c7b67652d43cdd7411e76a709192fc1b1e498919219d054da7a3b29",
+      "bytes": 969
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/planning-stage-timing.jsonl",
+      "sha256": "439afb5e922608fb3575bfed1830595cc67836b9268efac063394f973b2d5c49",
+      "bytes": 140682838
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/continuous_source_layers/summary.json",
+      "sha256": "a86abe847f598ce5b8f9c4422ba12fd8c169104cc31a850cb33b682683bafeea",
+      "bytes": 708
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/host-morai-ip-sockets-r3.png",
+      "sha256": "c5abda0c81022f368baba096e713cc418c35f806ccaf7ba21d82b4f8a310847d",
+      "bytes": 1978789
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_timing_trace_r1/morai-ego-and-simulator-disconnected.png",
+      "sha256": "eff59b831f6f5149745e2444921d2057a5642f916942b511ab18e68abfa0e564",
+      "bytes": 1596121
+    }
+  ]
+}

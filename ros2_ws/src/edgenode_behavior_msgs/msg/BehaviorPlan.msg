@@ -1,0 +1,13 @@
+std_msgs/Header header
+string module_id
+uint64 generation
+bool active
+bool valid
+bool common_stop
+bool path_obstacle_detected
+bool handoff_ready
+nav_msgs/Path path
+float32 target_speed_kmh
+float32 target_error
+string control_state
+string reason

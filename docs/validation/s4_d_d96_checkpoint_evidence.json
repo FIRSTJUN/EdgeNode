@@ -1,0 +1,124 @@
+{
+  "scope": "D96 WIP 실제 복귀 중 source HOLD 실패 보존",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "base_commit": "e1e29fb7747a2b60a2041ff2282c9bec24a80831",
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/frozen-runtime-receipt.json",
+      "sha256": "5673c703adeb3a155e8348dae450bde67457d38058eb1a1d1ba5321d360a4a6e",
+      "bytes": 30239
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/before-fix-tests.xml",
+      "sha256": "3505f4f4073dd37b2efd1692c62fd5f1db142364dec447b6ece1aa3293bb8869",
+      "bytes": 9710
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/focused-tests.xml",
+      "sha256": "ecebeef2a9ad191b0f1283712d27f6dc83b61d905cee0ed31a735f5fdbc183d6",
+      "bytes": 4926
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/selected-regressions.xml",
+      "sha256": "fec0137d6841cfd3f1c55f5a1e3e8f9b1c0e3cb49fdffd82bf7b9727e31d4ad0",
+      "bytes": 175777
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/build.log",
+      "sha256": "4a8eb3808ad8cffb35dfaf180f7a61663cad3e8b35b9606d1ff759eb417ea676",
+      "bytes": 192
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/preserved-19-pins.json",
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96-follow-refresh-r1-ready.json",
+      "sha256": "791ac9efe4c50d4e1fbb1a1b11bd3ba6cea65238a2eace90acbd0521d8cee01c",
+      "bytes": 83345
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96-follow-refresh-r1-passive90.json",
+      "sha256": "35f55b7ddb6a82bf33b742b69562efc1ed0eeeb8eada05d50c5b39de29daa577",
+      "bytes": 4982312
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96-follow-refresh-r1-actual-getters-and-diagnostics.json",
+      "sha256": "7bf7cfb0b3efd2288743a06cf0890f0f1b952047f69125ab6b624bd88a76fc05",
+      "bytes": 85437
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96-follow-refresh-r1-startup-actuator-ack.json",
+      "sha256": "29ab92e7a8cc229a88fb8dea492b8c9b95d608f578c27f6938f59c9ac916c9f4",
+      "bytes": 548052
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/actual-source-hold-layer-window-analysis.json",
+      "sha256": "11b59e8929d91086a3778a7212cbe9054fe0e5b312e7a2ce99b9a424c072b17e",
+      "bytes": 284262
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/actual-raw-to-fusion-latency-last2sec.json",
+      "sha256": "b95829b8aab9d2ee0e6fd0e121a9bbb0f7cb8682e92e3562547eaf1538a1ed7d",
+      "bytes": 46627
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/closed-failure-computation-profiles.json",
+      "sha256": "8ab51352a3467ced6ceabe1142d77128e86068ecc76efc21c1f6fbeb588628ad",
+      "bytes": 114437
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/park-and-scene-before-source-analysis.json",
+      "sha256": "4330ec8b8dc670c844a01d252b42b4ed588cf805b5da10505a1e1d58a1168b81",
+      "bytes": 3938
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/owned-stop-after-first-actual.json",
+      "sha256": "49a16691f7285cc4c2a87633146574a1185fad59b3bbfb766c943c6a8a8be14a",
+      "bytes": 6689
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/summary.json",
+      "sha256": "857ca6b51c6a6a312ba273411c747a1fe6dbd9f9fae252f58508178c09d59b89",
+      "bytes": 1014793
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/rear-ray-transport-audit-d96-first-actual-r1.json",
+      "sha256": "2348d374bf24bfc3ce1365501946d3adcecc332d942b01a82afe0eea25e23b7c",
+      "bytes": 1099
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/dynamic-overtake-audit-d96-first-actual-r1.json",
+      "sha256": "65bf2325a59fba8a77047a400afc6c8903a798f7da959b43d49c1b1b1030c97c",
+      "bytes": 432250
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/whole-view-identity-audit-d96-first-actual-r1.json",
+      "sha256": "275f75b6f62fd94826a35a629e82650c8dec81766379f5d3db611d7038e1bcda",
+      "bytes": 51541
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/raw-cdr-source-audit-d96-first-actual-r1.json",
+      "sha256": "d3df9472e93e2405f10c5128c28e7b4edc8690ee469eb965e59d9851825649c3",
+      "bytes": 463
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/original-imu-transport-audit-d96-first-actual-r1.json",
+      "sha256": "3645cd242b7860579688679fb6da9e3078b02e05f32bf4bed003f8d542879788",
+      "bytes": 365
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/final-mission-audit-d96-first-actual-r1.json",
+      "sha256": "8ffe35e863ab1e397605c5a4c867fbe61c0eec474a8ed8c0da4f547588053b03",
+      "bytes": 5208
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d96_follow_geometry_refresh_r1/d96_native_fixed_start5_npc25_k5_pass20_r1/strict-safety-d96-first-actual-r1.json",
+      "sha256": "cf6b1f454e944299ae978d946cd065ecdb8fd244e9a3e65d3b6d483bb9c3835d",
+      "bytes": 597
+    }
+  ]
+}

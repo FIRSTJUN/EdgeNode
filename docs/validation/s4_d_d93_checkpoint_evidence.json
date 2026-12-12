@@ -1,0 +1,148 @@
+{
+  "phase": "D93",
+  "completion": false,
+  "head_before": "6761aeb1b078aa236de0bffbdb172f412d871b04",
+  "implementation_sha256": "b98be9362b4e2bbf729d2b611508b77b4928177c1b1349a15240405f5b7c3c7d",
+  "regression": {
+    "passed": 959,
+    "failed": 0,
+    "seconds": 164.25
+  },
+  "build": {
+    "packages": 2,
+    "seconds": 1.29
+  },
+  "sensors_and_native_pins": 19,
+  "actual": "동일 실제 배치 실패; NORMAL 잔류·새HOLD1·추월0, 실제정지·장면복원·비활성 뒤 소유스택종료·제어0",
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-selected-regressions-r1.xml": {
+      "bytes": 168145,
+      "sha256": "b873f7bb10c34eb65c7f14c3ecf289258d59f56ab7fdbd9b03e40a48f33fe4e1"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-selected-regressions-r1-command.json": {
+      "bytes": 9838,
+      "sha256": "ec151a598406ea0ea1dc11bf30f03c0ca5c3bc829f55502f5b862ee2fee25bed"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-selected-regressions-r1.log": {
+      "bytes": 2134,
+      "sha256": "d5c203320b3ad7fd69772b4feff9592c1e73a5efc9dc9d109c46fe07ce2dde59"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-source-retry-and-native-contracts-r1.xml": {
+      "bytes": 16792,
+      "sha256": "8a3c4687c0205b49482a77f00d6994557dce1ce4b352b1bbb1734492c033cbc0"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-build-r1.log": {
+      "bytes": 192,
+      "sha256": "a7434a115f2cd84226290d9d98691b19e956a1cac11908cc2f6ee4000f061b6b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-frozen-runtime-package-receipt-r1.json": {
+      "bytes": 836,
+      "sha256": "318cc7d5c1271f2ae6da53128b1a5694349867c36447c97846e3f7866e013984"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-frozen-files-r1.json": {
+      "bytes": 11998,
+      "sha256": "3a192b29c5cc417ce611ad2853e4b5b20d7aec51460c9b5cfdd1ac4df1d36ebd"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-preserved-calibration-native-files-r1.json": {
+      "bytes": 3619,
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/launch-d93-retry-r1-disarmed.py": {
+      "bytes": 7592,
+      "sha256": "d08fafeb1c7c89a8058d8b8b4536859cf6fd49067d71c6f8042ff59590a82b7b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d93-retry-r1-startup-actuator-ack.py": {
+      "bytes": 2895,
+      "sha256": "a94fef1b63a09aae5085786367b15475a355da23c23631a734af449140d9fb89"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d93-retry-r1-passive90.py": {
+      "bytes": 5938,
+      "sha256": "4fdbba48653db8aee92b5290499343d9dfec0a193b6cf923c92380fd3138ac9e"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d93-retry-r1-stationary-sequence.py": {
+      "bytes": 2395,
+      "sha256": "3265aa463df31aa028080d4997978ad06141bc24aefcfc9aac54d3dc17b000e6"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d93-retry-first-actual-r1.py": {
+      "bytes": 6005,
+      "sha256": "bfad24fc5021148732847daed5d2077720663c8d8346f59dfba31e6f5a310f77"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-owned-stop-after-actual-r1.json": {
+      "bytes": 6722,
+      "sha256": "d6213ccc9c88b21f7f93657973682e4d235bcd958c3038dd15c7230e23d5cce0"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-current-space-versus-native-preview-range-r1.json": {
+      "bytes": 17177,
+      "sha256": "8f8d446c1561480b61a7bda9a3c0d1985a5665a3cb54992b2a036c8ab9d46707"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-ready.json": {
+      "bytes": 75762,
+      "sha256": "e53f1da56a76823d3f98941bb3ba0ec2905b06999bfab470f1871e6c6235e0e5"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-passive90.json": {
+      "bytes": 5297371,
+      "sha256": "d2b23c5f754763018281c887e0b29254ac3415f152886a7fb1c120aa48c5c65b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-startup-actuator-ack.json": {
+      "bytes": 532534,
+      "sha256": "935d3be1d905fed5b5fdf78933c92c772cceef40c98453f647a88d8e38e8e0c4"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-retry-r1-actual-getters-and-diagnostics.json": {
+      "bytes": 71918,
+      "sha256": "fec47820f8391753b317d7eb8ad105774395fc9d40b4454a8b7a2e5b95d232e6"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-source-alignment-diagnostic-r2-passive90.json": {
+      "bytes": 4878143,
+      "sha256": "f6a1786f9e33153a00a5f50bc5ff90c090df936eec348c6b5316d6097af7ff4f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-post-analysis-stationary-admission-r2.json": {
+      "bytes": 127352,
+      "sha256": "8662399a43de3d971d6ca5ecb3e3d16c139dddd97e3f751c30014d3c45f37d0f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-stationary-source-layer-diagnostic-analysis-r2.json": {
+      "bytes": 3660,
+      "sha256": "990a63e84e6af24238e56354da8e5a1c2ae7d3497022ae807b06f89655562c87"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-original-stop-source-chain-r1.json": {
+      "bytes": 262691,
+      "sha256": "11934a254bc5b547e3e54b25deba43772e9295d6c5197f214261df6511768759"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-original-expired-normal-queued-admission-replay-r1.json": {
+      "bytes": 913,
+      "sha256": "406b9b41244b72607d32680e5a4e076aa6f1120037c85a05a4ee1f0eb8a316ff"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-owned-stop-after-actual-r1.json": {
+      "bytes": 6726,
+      "sha256": "e10a5e6238185675cbe8a096463105b63aa34285fabb3157ce5243e9f71b5564"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93-actual-entry-and-stop-forensics-r1.json": {
+      "bytes": 54620,
+      "sha256": "1e623d0a550bd26254a6c2fc0ab8e3601a5b71a7cd5b5aea61354c6ab3b94083"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93_retry_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "bytes": 934669,
+      "sha256": "9e224b63bb67cc1724890148df416dc67aa044227a45ec4c3b1d7abab6dfc441"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d93_retry_fixed_start5_npc25_k5_pass20_r1/strict-safety-d93-retry-first-r1.json": {
+      "bytes": 597,
+      "sha256": "0829ed01beb9fe46998cd940c1c0a1caf7402fefc74802c2790ad51695255e90"
+    }
+  },
+  "initial_stationary": {
+    "passed": false,
+    "paired": 846,
+    "maximum_gap_s": 0.667,
+    "raw_main_maximum_gap_s": 0.492,
+    "raw_roof_maximum_gap_s": 0.493,
+    "unique_holds": 1,
+    "hold_observations": 1471
+  },
+  "new_stationary_diagnostic": {
+    "passed": true,
+    "paired": 850,
+    "maximum_gap_s": 0.321,
+    "ready_fraction": 1.0,
+    "unique_holds": 0
+  },
+  "source_root_not_declared_fixed": true
+}

@@ -1,0 +1,61 @@
+{
+  "basis_commit": "3a3711b",
+  "status": "COMPLETE",
+  "profiles": {
+    "planning": "config/s4_d/planning_optimized_af.yaml",
+    "tracking": "config/s4_d/tracking_optimized_af.yaml",
+    "dds": "config/s4_d/dds_udp_only_8m.xml"
+  },
+  "baseline": {
+    "result": "BLOCKED",
+    "phases": ["NORMAL", "AVOID_ENTRY", "AVOID_HOLD", "BLOCKED"],
+    "pp_rollout_ms": {"median": 26.969, "p95": 32.990},
+    "admission_total_ms": 141.620,
+    "dynamic_planner_cpu_first_15s_percent": 99.42,
+    "dynamic_planner_rss_first_15s_mib": 301.5,
+    "rates_hz": {"camera": 27.512, "lidar": 9.223, "ego": 36.919, "sensor_state": 52.995}
+  },
+  "optimized_measurement": {
+    "pp_rollout_ms": {
+      "r11": {"median": 19.597, "p95": 24.595},
+      "r12": {"median": 20.024, "p95": 25.270}
+    },
+    "admission_total_ms": {"r11": 204.387, "r12": 208.448},
+    "dynamic_planner_cpu_first_15s_percent": 99.56,
+    "dynamic_planner_rss_first_15s_mib": 301.6,
+    "rates_hz": {"camera": 27.639, "lidar": 9.109, "ego": 36.762, "sensor_state": 52.274},
+    "gpu_measurement": "UNAVAILABLE_NVML_UNKNOWN_ERROR"
+  },
+  "morai_final_runs": [
+    {
+      "name": "optimized_case2_r11_reserve",
+      "success": true,
+      "phases": ["NORMAL", "AVOID_ENTRY", "AVOID_HOLD", "RETURN", "NORMAL"],
+      "selected_offset_m": 0.75,
+      "minimum_live_prediction_gap_m": 0.8223368164346502,
+      "maximum_control_path_error_m": 0.08550764620304108,
+      "peak_speed_kmh": 20.323786536928058,
+      "stop_confirmed": true,
+      "final_stop_confirmed": true,
+      "restored": true
+    },
+    {
+      "name": "optimized_case2_r12_reserve_repeat",
+      "success": true,
+      "phases": ["NORMAL", "AVOID_ENTRY", "AVOID_HOLD", "RETURN", "NORMAL"],
+      "selected_offset_m": 0.75,
+      "minimum_live_prediction_gap_m": 0.5629715157346806,
+      "maximum_control_path_error_m": 0.08696489036083221,
+      "peak_speed_kmh": 20.37623989555958,
+      "stop_confirmed": true,
+      "final_stop_confirmed": true,
+      "restored": true
+    }
+  ],
+  "verification": {
+    "focused_optimization_tests_passed": 90,
+    "selected_abc_common_tests_passed": 142,
+    "package_build": "PASS",
+    "large_sensor_recording_created": false
+  }
+}

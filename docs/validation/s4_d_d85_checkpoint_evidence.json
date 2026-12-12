@@ -1,0 +1,110 @@
+{
+  "scope": "D85_OFFLINE_WIP_CHECKPOINT_NOT_D_COMPLETION_NO_E_F",
+  "parent_commit": "65c6bd09a18c530ed2288c76cc5772d26c82dd05",
+  "d78_user_checkpoint": "717ac766b1ad27b8b73c601aded91061fbb42c19",
+  "implementation_sha256": "f93d7f20d0e1c0cc6d7c0a00ce46f8679484d1fc4388570139c785b66ab8ad20",
+  "selected_regressions": 851,
+  "build_packages": 2,
+  "actual_qualified_d85_pass_return_cases": 0,
+  "fixed_sensors_and_completed_baselines_unchanged": true,
+  "extra_broad_regression": {
+    "interrupted": true,
+    "processed": 1130,
+    "failures": 61,
+    "classification": "UNCHANGED_PLANNING_MOCK_FIXTURE_REPRODUCED_WITHOUT_D85"
+  },
+  "records": {
+    "local_data/s4_d_fixed_sensor_20261120/d85-frozen-runtime-package-receipt-r1.json": {
+      "sha256": "6532e7f2611cdf9805df329226d1ad588850f2391ba1ca414de7f8bf74986a11",
+      "bytes": 12040
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-frozen-source-manifest-r1.json": {
+      "sha256": "54ab48da189f325ac292827b72bc1ed5df66b6f58fd9ac3c53ca0fd680cd12b4",
+      "bytes": 11460
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-preserved-calibration-native-files-r1.json": {
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-selected-regressions-r3.xml": {
+      "sha256": "c8aa02d02c0ed42a6e631c5677fc165c244823eacd2db684bc696e63e834ba7e",
+      "bytes": 148758
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-selected-regressions-r3-command.json": {
+      "sha256": "a81946e93480bc230e0ad73a3754a4f3b17a8526f42d6636229d7c8dc2a6092c",
+      "bytes": 9022
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-final-contracts-r4.xml": {
+      "sha256": "1a4b9c3af9bf629983d43d88cdb3c12bc6da1a72e4e6ae3d06056e08be3e3a95",
+      "bytes": 7337
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-compact-evidence-contract-r2.xml": {
+      "sha256": "cd6e3d107e6f8fb69d2fbf9db321f77fd99ba233e22e4c10a2b323d2dedd2dbe",
+      "bytes": 990
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-build-r1.log": {
+      "sha256": "504f05c4068624969517c82e8150ed2832a7c41ab47601e2d9566ccf1876b79a",
+      "bytes": 192
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-unchanged-planning-fixture-cause-r1.json": {
+      "sha256": "2211f13daa937f6a7198a8f86929f2ed698c005c235d792ddb71e8b51357023d",
+      "bytes": 400
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-unchanged-planning-fixture-baseline-r1.xml": {
+      "sha256": "50ba579c0a6e3d8dbcecd9dce82161e209a0e7a0e00716cff035be69fc850135",
+      "bytes": 22088
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-selected-regressions-r2.xml": {
+      "sha256": "d16590c6622f99624cc768538c1aa1b441132d94181314ae016ce134fed6086f",
+      "bytes": 1526014
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-extra-broad-pytest-interrupt-r1.json": {
+      "sha256": "4e78c54cb4ecb2565141a73607f367463d3297bd8042825e0c622eef6ff1f6e8",
+      "bytes": 746
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-offline-safe-state-r1.json": {
+      "sha256": "502c7613d00797239b5ffd3d6a40f82c8d1b2e50bb827fe7d5553083783de0fe",
+      "bytes": 2285
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-reported-time-source-view-replay-r1.json": {
+      "sha256": "26c96489d93776c453f33e3c070f4d62bb0e9b66b4add652b445164ffb494471",
+      "bytes": 51995
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-d84-common-kinematic-rate-correlation-r2.json": {
+      "sha256": "c5b38325fe835bf830a3ba9e1eeda50fe719c9aa9a7d3f341c363189fe9f74cf",
+      "bytes": 14231
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-d84-ros-only-kinematic-rate-r1.json": {
+      "sha256": "3c84643d5d7ed01c5b57d8d8f8ead2a9f43021d4f0560363836b333a2609d110",
+      "bytes": 36324
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-d84-ancillary-memory-replay-r1.json": {
+      "sha256": "a1a807b63d6314978735a2d0f15409b2a55432b5de5d5992bed86d2ac2cc31c0",
+      "bytes": 138698
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-failed-archive-repack-plan-r1.json": {
+      "sha256": "885b6f5506e196eecdb9eb979fc373f576f1104c8a7d8e66bcbb845b03456bdb",
+      "bytes": 5529
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-repacked-closed-failed-d84-r1.json": {
+      "sha256": "0aefa5429ed2d7020b67475b3094268d101cda7711e27a2d34d3d92e1a5a3041",
+      "bytes": 416
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-native-file-compression-contract-r3/native-bag-byte-verification.json": {
+      "sha256": "13aed61806d062d3e83728ab8f2746f0648727b248587ba27bb5b15900352f8d",
+      "bytes": 5987
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d84_udp8m_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "sha256": "3f2a3088179a10f0045fd88b42e3abe0f254afbce0e1035d4d630ea983a84d39",
+      "bytes": 941089
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d84_udp8m_fixed_start5_npc25_k5_pass20_r1/strict-safety-d84-udp8m-first-r1.json": {
+      "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3",
+      "bytes": 278
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d84_udp8m_fixed_start5_npc25_k5_pass20_r1/dynamic-overtake-audit-d84-udp8m-first-r1.json": {
+      "sha256": "3641947a53b2ef844536972756ac9342e427bcea0a38b24a37d0a08514c48294",
+      "bytes": 396644
+    }
+  }
+}

@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from edgenode_control.dynamic_lookahead import calculate_lookahead_distance
+from edgenode_control.dynamic_lookahead import calculate_lookahead_distance, path_lookahead_distance
 
 
 @pytest.mark.parametrize('speed_kmh, expected_m', [
@@ -62,16 +62,11 @@ def test_equal_bounds_produce_constant_distance():
             speed_kmh, lookahead_min_m=2.5, lookahead_max_m=2.5) == 2.5
 
 
-@pytest.mark.parametrize('speed_kmh', [24.0, 30.0, 40.0, 50.0])
-def test_kcity_minimum_change_preserves_faster_steering_on_same_inputs(speed_kmh):
-    """The low-speed tuning must not alter the 50km/h controller geometry."""
-    from edgenode_control.pure_pursuit import PurePursuit
-    points = [[200.0 * math.sin(s / 200.0),
-               200.0 * (1.0 - math.cos(s / 200.0)), 0.0]
-              for s in [i * 0.5 for i in range(41)]]
-    old = calculate_lookahead_distance(speed_kmh, lookahead_min_m=2.5)
-    new = calculate_lookahead_distance(speed_kmh, lookahead_min_m=3.0)
-    assert old == new
-    planner = PurePursuit()
-    assert planner.compute(points, 0.1, -0.1, 0.002, old) == planner.compute(
-        points, 0.1, -0.1, 0.002, new)
+def test_cross_track_error_shortens_only_the_opted_in_path_preview():
+    path=[(0.,.8,0.),(100.,.8,0.)]
+    common=dict(speed_kmh=54.,points=path,pose=(0.,0.,0.),lookahead_min_m=4.,
+                lookahead_max_m=12.,lookahead_preview_time_sec=.8,heading_budget_rad=1.6)
+    assert path_lookahead_distance(**common) == 12.
+    assert path_lookahead_distance(**common,path_error_reference_m=.2) == pytest.approx(6.)
+    assert path_lookahead_distance(**dict(common,pose=(0.,.6,0.)),
+                                   path_error_reference_m=.2) == pytest.approx(12.)

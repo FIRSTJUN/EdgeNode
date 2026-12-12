@@ -1,0 +1,149 @@
+{
+  "status": "D81_INCOMPLETE_CHECKPOINT_SOURCE_AND_ACTUAL_FAILURE_PRESERVED",
+  "baseline_commit": "3e18bed207587685b29284a72167a522c6c94046",
+  "actual_runtime_implementation_sha256": "3229fbc21320523287ac15d751d492f672ba5cc02a874af34699b0553c9a024e",
+  "runtime_source_parent": "/workspace/local_data/s4_d_fixed_sensor_20261120/d80_serialized_runtime_r1",
+  "profile": "config/s4_d/dds_udp_only_8m.xml",
+  "actual_getsockopt_processes": 11,
+  "actual_linux_receive_bytes": 16777216,
+  "stationary90": {
+    "success": true,
+    "sources": 855,
+    "max_gap_s": 0.347,
+    "ready_fraction": 1.0,
+    "new_holds": 0
+  },
+  "actual_trial": {
+    "name": "d81_udp8m_fixed_start5_npc25_k5_pass20_r1",
+    "success": false,
+    "phases": [
+      "NORMAL",
+      "AVOID_ENTRY"
+    ],
+    "peak_kmh": 21.113529820940183,
+    "error": "live topic freshness failed after latest DDS admission",
+    "restored": true,
+    "stop_confirmed": true,
+    "all_six_safety_zero": true,
+    "current_fingerprint_qualified_overtakes": 0
+  },
+  "tests": 790,
+  "build_packages": 2,
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "files": {
+    "d80-selected-regression-r1.xml": {
+      "sha256": "bb764328c7749432b187c501eb628ea4e47ccd369c1d3653b7ceec340a5e1f39",
+      "bytes": 138142
+    },
+    "d80-selected-regression-command-r1.json": {
+      "sha256": "a4a6b250f8de029b302f30f912492d69b8016f3d2a6ccea59d42eab904090538",
+      "bytes": 5191
+    },
+    "d80-build-r1.log": {
+      "sha256": "bdc84c6d6960d4529fafa8598ae8d7338628b902e4ebc581ae4bb117c074a2a1",
+      "bytes": 192
+    },
+    "d80-input-scheduling-regression-r1.xml": {
+      "sha256": "31a583b13351b026a70135551ec622b043a9880e760931db8ba973ca5e51cb6f",
+      "bytes": 1383
+    },
+    "d80-frozen-source-manifest-r1.json": {
+      "sha256": "ef9ffcef878af9e286e85ff00ba612d9fb600875190585bf95fbd3e7551f4dc5",
+      "bytes": 17420
+    },
+    "d80-frozen-runtime-package-receipt-r1.json": {
+      "sha256": "c50df030ad00f09430b3acd48b3bf3c32aaa7f81c4ba5968ce3e9b969edb22b7",
+      "bytes": 462
+    },
+    "d80-original-successor-availability-in-d79-failure-r1.json": {
+      "sha256": "1df79f4ea69938a24bbeeeb7d9dcce934cfe301b8a5df363f5ae23329d236793",
+      "bytes": 1555
+    },
+    "d80-r3-original-versus-paired-layer-analysis.json": {
+      "sha256": "2710547a520382bc75e19c55414bca1ec38cd11665c40185f0680919aed3fe4c",
+      "bytes": 30756
+    },
+    "d80-r3-independent-original-layer.json": {
+      "sha256": "1ef65367cadfb8ab5c1ece3b98b6d67e3c8aef6912a5a18eb4f716f6b3916775",
+      "bytes": 1897984
+    },
+    "d80-8m-r2-passive90.json": {
+      "sha256": "567ceb9e699f6cbf54939d0897b4b225c670bc0bf32500bf92b88ad4ffc70edc",
+      "bytes": 5323203
+    },
+    "d80-8m-r3-passive90.json": {
+      "sha256": "4c6d47dee698c41ca761fe1f88b39588aea6a327814f7e84c3d4e656db06a4f4",
+      "bytes": 4888753
+    },
+    "d81-udp8m-r1-actual-getters-and-diagnostics.json": {
+      "sha256": "e9645172352592e4a1c20a10b81d7df7d3b985801ab3969c1b2d158c0f36337d",
+      "bytes": 68614
+    },
+    "d81-udp8m-r1-startup-actuator-ack.json": {
+      "sha256": "b0c4b7b72b921fbfe136b14c17a907e16c8433ae8eee7e29f2677fc7f2b3dc0f",
+      "bytes": 563419
+    },
+    "d81-udp8m-r1-ready.json": {
+      "sha256": "ea4f3c4da745631592006e8b0b26e20d28580e60c28d05783e7600fa1d7fd408",
+      "bytes": 64825
+    },
+    "d81-udp8m-r1-passive90.json": {
+      "sha256": "61d7b3d1c21d194e23ce21769492ae77db84da835cef71227990d035042b1d8f",
+      "bytes": 4820899
+    },
+    "d81-udp8m-first-actual-progress-r1.json": {
+      "sha256": "3bd00234e6bce477bce05bfe2a5602c817fb156e45b9ab8d2395fb40d85bd5e1",
+      "bytes": 1190
+    },
+    "d81-first-actual-planning-liveness-analysis-r1.json": {
+      "sha256": "edb0b0ad4897fffc82dbe72ca21651781d4889730c8a16cbc015749838411c97",
+      "bytes": 327540
+    },
+    "d81-owned-stop-before-planning-liveness-r1.json": {
+      "sha256": "932357959d5c0354eefda4d17d03c5b6ded6d5f134a7acab152a70627905d238",
+      "bytes": 6727
+    },
+    "d81-profile-and-fixed-runtime-receipt-r1.json": {
+      "sha256": "5409862ba4f57bf7435aded0446ead02ad17d6d1b4fab33ee629e51daeef66e9",
+      "bytes": 1044
+    },
+    "d81-udp8m-transport-tests-r1.xml": {
+      "sha256": "75e124bcb616cc1101b4c8583b7020d8f61fc92f3e120d6787e3fe6f21212f2c",
+      "bytes": 845
+    },
+    "d82-d81-actual-pipeline-latencies-r2.json": {
+      "sha256": "05bbc1fdc19d0252f23a31384985b7bf0ded4d1e29f496f77493761335ce193b",
+      "bytes": 67309
+    },
+    "d82-d81-terminal-deadline-events-r1.json": {
+      "sha256": "307e5be56a06e847022c7230716d261f26fd6949df35801686abb98b81f8344a",
+      "bytes": 5233
+    },
+    "d81_udp8m_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "sha256": "a2b1b3b39935110bac572edc478dfb2c89da7a72e05a003c98718f0122b48b5e",
+      "bytes": 1002170
+    },
+    "d81_udp8m_fixed_start5_npc25_k5_pass20_r1/strict-safety-d81-udp8m-first-r1.json": {
+      "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3",
+      "bytes": 278
+    },
+    "d81_udp8m_fixed_start5_npc25_k5_pass20_r1/dynamic-overtake-audit-d81-udp8m-first-r1.json": {
+      "sha256": "394bf96a83e18fa7d86cfc6d0b69fdd485d2c3959d648058bf4803144ec8c4a3",
+      "bytes": 114887
+    },
+    "d81_udp8m_fixed_start5_npc25_k5_pass20_r1/whole-view-identity-audit-d81-udp8m-first-r1.json": {
+      "sha256": "4dfd32f4c380e3b5e75d925864ee566f2220be18b5d5dc10e1548c7d2d71346c",
+      "bytes": 11727
+    },
+    "d81_udp8m_fixed_start5_npc25_k5_pass20_r1/lossless-bag-preservation.json": {
+      "sha256": "8913cd45c83a6236363c4382276fa119f692c7ebeadfe33512b466eb720e4474",
+      "bytes": 1049
+    },
+    "d81_udp8m_fixed_start5_npc25_k5_pass20_r1/lossless-ray-source-preservation.json": {
+      "sha256": "1c744ab93b80fd649bfe6946f91f2353787196ce69b8195abdfd87b2350bb728",
+      "bytes": 179820
+    }
+  }
+}

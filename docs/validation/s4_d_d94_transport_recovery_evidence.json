@@ -1,0 +1,43 @@
+{
+  "status": "D 미완료, 현재 MORAI 런처 로그인 필요, 소유 스택 종료, 원본 분석 계속",
+  "source_safety_thresholds_unchanged": true,
+  "algorithm_unchanged_since_d94": true,
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-dds-old-ip-new-interface-proof-r1.json": "99cf5f8b69baf41c1f958aaadb05f0fa88eb385503191bf34e97cac9f3d669ba",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-no-effective-drive-tracker-metadata-analysis-r1.json": "24b2550bd8596e54af7adfb99cc1bfe85d7eb71c0045c655f047d1a4c06e1f60",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-first-trial-source-gap-and-perception-window-r1.json": "31a228f05e81f1bc72a9ab26bafbcb27b7ad47f24c5b96bd25b28c4c2d59255a",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-stationary-source-layers-analysis-r6.json": "7e7015f2d47b668b1d81a21c0ee30c84ea2f0d7cd086c6a0453464e80f5c760d",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-owned-r3-stop-before-native-morai-restart-r1.json": "1aa783a64ed63cb71b7b569c70eee22ae0fc72dc83afc5b3483dcc5f80d1bed3",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-preserved-calibration-native-files-r2.json": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d94-actuator-interface-guard-tests-r2.xml": "d571a8709631e6838d31cb50f2e35ac9e1e13aaeac3cc0d2d99214657b0dbb6d",
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/edgenode_d94_fixed_sensors_20261122_before_ros2_restart.json": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5"
+  },
+  "retirement": {
+    "receipt": {
+      "scope": "사용 완료된 v61 이전 정적 S4 bag 실제 삭제, 미해결 D 및 실행 리소스 제외",
+      "utc_ns": 1795309638731172610,
+      "plan": "local_data/experiment_retirement_20261122/legacy-static-closed-bags-plan-r2.json",
+      "plan_sha256": "c06e40f9aeb4b93e8401f008fc4f8f829c109d40d50f2980847687a4b4dd2d75",
+      "journal": "local_data/experiment_retirement_20261122/legacy-static-closed-bags-deletion-receipt-r2.deleted.jsonl",
+      "deleted_files": 175,
+      "deleted_bags": 175,
+      "logical_bytes_removed": 37657185872,
+      "before_disk": {
+        "total": 509003399168,
+        "used": 370547851264,
+        "free": 112524369920
+      },
+      "after_disk": {
+        "total": 509003399168,
+        "used": 332890701824,
+        "free": 150181519360
+      },
+      "observed_free_bytes_increase": 37657149440,
+      "all_listed_files_absent": true,
+      "final_results_retained": true,
+      "raw_data_available": false
+    },
+    "receipt_sha256": "dd110c80d1743fcbc326ba1f797824443440c19cc0708463e5fc14ab5a761e32",
+    "plan_sha256": "c06e40f9aeb4b93e8401f008fc4f8f829c109d40d50f2980847687a4b4dd2d75"
+  }
+}

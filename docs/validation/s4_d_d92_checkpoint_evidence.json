@@ -1,0 +1,125 @@
+{
+  "phase": "D92",
+  "completion": false,
+  "head_before": "cf447af966b51bc6be19c030aa04d5c1ac4f9ade",
+  "implementation_sha256": "92e35658a3bf0ed25ea8d6b31b6b5548cdf61e25d3c60f12d7b00e2001feb3cc",
+  "regression": {
+    "passed": 954,
+    "failed": 0,
+    "seconds": 165.54
+  },
+  "build": {
+    "packages": 2,
+    "seconds": 1.35
+  },
+  "sensors_and_native_pins": 19,
+  "actual": "동일 실제 배치 NORMAL 잔류·추월0; 약30.4초 Planning 출력 신선도 실패; 독립6종 안전 사건0; 장면복원·정지·비활성 후 소유스택종료·제어0",
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-selected-regressions-r1.xml": {
+      "bytes": 167202,
+      "sha256": "5736db2e0e9eda9999c073068567a0229c21712d38d67973f420f82b7fe4ac96"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-selected-regressions-r1-command.json": {
+      "bytes": 9764,
+      "sha256": "2bfbd518ca495a55ff676a5cb9d5d712316774f5b30f429d988f50c01fb4c7e5"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-selected-regressions-r1.log": {
+      "bytes": 2134,
+      "sha256": "72946fc99410d46090890a55be8699f5a4cfd8b8eac0b6c96b0a148659ebb166"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-epoch-ingress-contracts-r1.xml": {
+      "bytes": 4596,
+      "sha256": "1528f736ad355ab24bdef9803727146e7f2f00c98343b708ba0ed9ed6f4f67dc"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-epoch-ingress-contracts-r2.xml": {
+      "bytes": 2912,
+      "sha256": "d693177f66a87fdf32af70590055681673fcac53bc8dda50907be750b911449f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-epoch-runtime-contracts-r1.xml": {
+      "bytes": 984,
+      "sha256": "4c082e9275114aa5bf423acbab4ab003e0fe3d369701909a76a5fd6d9a5214d9"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-build-r2.log": {
+      "bytes": 192,
+      "sha256": "9d996bfb9cb44e6fb6eba158ffd5d08a0e76255adbac9d77059436f3420c8343"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-frozen-runtime-package-receipt-r1.json": {
+      "bytes": 836,
+      "sha256": "8354f2dee0c75d2d97fc86679d8a40f90aeac459f3f56f442767385b52513723"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-frozen-files-r1.json": {
+      "bytes": 11770,
+      "sha256": "5926fb48ce59c7d6acfc56dd4b363ce2ddfae22ee8f0684907ca4d2631bb4d01"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-preserved-calibration-native-files-r1.json": {
+      "bytes": 3619,
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/launch-d92-epoch-r1-disarmed.py": {
+      "bytes": 7598,
+      "sha256": "34bde83fc2cdc53b4f1a6a77ed11be38d45cf77fedda31622af41efbf5ff0e14"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d92-epoch-r1-startup-actuator-ack.py": {
+      "bytes": 2895,
+      "sha256": "2d8686eca55fc2c5056d18fe72f2175fda8c053dfef6db6647829ba020ceb6df"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/verify-d92-epoch-r1-passive90.py": {
+      "bytes": 5938,
+      "sha256": "a7c9fff990872822cb459bf799d96782026a6581e7f1c74eaa48cba4b68411ff"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d92-epoch-r1-stationary-sequence.py": {
+      "bytes": 2395,
+      "sha256": "1c4cda94fb19d7615e978f1dcafea863f504be18839362e0188746ecaa78f3c5"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/run-d92-epoch-first-actual-r1.py": {
+      "bytes": 5566,
+      "sha256": "fb4fc8ddcc60c04f0447488bddd849a1e0f8227a6e93f89be7c3df385cbac5fe"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d91-source-layer-summary-r1.json": {
+      "bytes": 1230,
+      "sha256": "6a869069a08916dff9b127eff3083ea7175afbc5062ddf4b210451681d244a33"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-epoch-r1-ready.json": {
+      "bytes": 74910,
+      "sha256": "7bcb383f87c1a27ba231333b72d80357d51ae80c0af5dabdf1ac6c474d62be6f"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-epoch-r1-passive90.json": {
+      "bytes": 4796524,
+      "sha256": "511caa0c2f2f4bb69de715d55c033a9908df3cb35864cec12a985ed6bc3abd79"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-epoch-r1-startup-actuator-ack.json": {
+      "bytes": 532519,
+      "sha256": "2986e608bf7fd2a4b66c7964c23e607225ab389be46f0be8ab2e91c4e12a9088"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-epoch-r1-actual-getters-and-diagnostics.json": {
+      "bytes": 71529,
+      "sha256": "dc4b3d00859f56f2dd202843b52b53465d1f9962bd4cbb5cde2f6168f55d640a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-owned-stop-after-actual-r1.json": {
+      "bytes": 6722,
+      "sha256": "d6213ccc9c88b21f7f93657973682e4d235bcd958c3038dd15c7230e23d5cce0"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-actual-entry-and-freshness-forensics-r1.json": {
+      "bytes": 98500,
+      "sha256": "2ed048b5b0916963d44d31939f0ea38d4248a9f531858de14c682658ddd2f182"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92-current-space-versus-native-preview-range-r1.json": {
+      "bytes": 17177,
+      "sha256": "8f8d446c1561480b61a7bda9a3c0d1985a5665a3cb54992b2a036c8ab9d46707"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92_epoch_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "bytes": 951738,
+      "sha256": "90c38a55a85046aeb81a506e82fb50e66b34a70a2202cf4b092f073dd9c01427"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d92_epoch_fixed_start5_npc25_k5_pass20_r1/strict-safety-d92-epoch-first-r1.json": {
+      "bytes": 278,
+      "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3"
+    }
+  },
+  "stationary90": {
+    "paired": 851,
+    "max_gap_s": 0.302,
+    "ready_fraction": 1.0,
+    "holds": 0
+  }
+}

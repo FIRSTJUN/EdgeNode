@@ -1,0 +1,205 @@
+{
+  "scope": "D97 고정 첫 배치 통과·난수 반복 첫 배치 source HOLD 실패. D 미완료",
+  "D_complete": false,
+  "E_started": false,
+  "F_started": false,
+  "base_commit": "33245e1155e84129e13aa9ec55efc6740c0b6462",
+  "implementation_sha256": "924b4023b1702ad590c9bdc0b23e3f4fee6308c223b6b158209d74c60db87871",
+  "files": [
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/frozen-runtime-receipt.json",
+      "sha256": "4dc82a444ad8734d42a72838659bb7a23fde70d3660c296ef71bae24faa7f170",
+      "bytes": 30358
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/focused-tests.xml",
+      "sha256": "a3d58a44948b8c03d4fa91c5a0ea1fcf379fbe5e39758ff1613b94ce9d52bdbb",
+      "bytes": 9422
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/selected-regressions.xml",
+      "sha256": "d46d81d142cd33956ea997c89345881c3e82c7848d343463e9571d167df3d6dc",
+      "bytes": 179300
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/build.log",
+      "sha256": "36e3af09e2f4e5f6090b40f4778c1c881926acf35be60bd56ea4292ec2e743f1",
+      "bytes": 192
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/preserved-19-pins.json",
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/unchanged-shadow-core-reuse.json",
+      "sha256": "52d728c3280b7711f735c64ac3dcafca9b6f2df0a7b0dd37ec3b31dcace22f87",
+      "bytes": 597
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/entry-window-shadow.json",
+      "sha256": "f4a849c56ef9dc3c75fb9313ade40ef28e0537618d0bf20ae99395ef948ae5a7",
+      "bytes": 9607
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/failure-window-shadow.json",
+      "sha256": "b64384a9ed9449f2997fe5ab2d4ccf79ed3ad242477ab194c63b3c683c997dfa",
+      "bytes": 9612
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/selected-regressions.xml",
+      "sha256": "da4ef085961ff87eed81fd96740b3649d93685381238a64e92bbe0352c624360",
+      "bytes": 206085
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r1/prelaunch-regression-blocked-no-driving.json",
+      "sha256": "e8ce5a00133e8a2544c3733c71ace3460fdcbb4d2026eedd06767d2e5479d554",
+      "bytes": 517
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-ready.json",
+      "sha256": "27cd9d19bf815d6f03a7a581ea593c8af83450b7f657d31b2ba0d2ec5d48e130",
+      "bytes": 84426
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-passive90.json",
+      "sha256": "5a82d7d5089d39176b1cded167247af7474f0907609e2d2b273c5d6e48d88263",
+      "bytes": 4919596
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-actual-getters-and-diagnostics.json",
+      "sha256": "fd0f46d7e0219480695601119a28d1e031fb5106a3316ebd8940b6d19e324099",
+      "bytes": 85185
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-ground-neighbors-r2-startup-actuator-ack.json",
+      "sha256": "5b5218ee0d4f6201416e8c1037a01111e19c643ecda82c4930ff8498494042ce",
+      "bytes": 528389
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/first-qualified-speed-and-source-metrics.json",
+      "sha256": "755d4972658424880783608cf18424bb7fa8a822752183b47925e191518ae127",
+      "bytes": 1184
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/summary.json",
+      "sha256": "b1ed1255aa0cee28c1cf040c51a1f146a024b9a81a015563a3bae2eff3f99008",
+      "bytes": 966258
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/original-imu-transport-audit-d97-first-actual-r2.json",
+      "sha256": "0bb49d5037fb6e6a6c70bfc80888e83db2d24594ef6724f85b62a85147545ddc",
+      "bytes": 365
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/raw-cdr-source-audit-d97-first-actual-r2.json",
+      "sha256": "221ac84db09d2a123ea554f29225fcb784d5da69aa0e9452f499bf6b86ad402b",
+      "bytes": 463
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/dynamic-overtake-audit-d97-first-actual-r2.json",
+      "sha256": "97a9a96c2b553be996008d6a900635d6ff2a9d0fa7a9c1e4031292362745bd91",
+      "bytes": 522815
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/rear-ray-transport-audit-d97-first-actual-r2.json",
+      "sha256": "eeacdb417333cb8aa713c6d2c6fd35abf420b355d802b203325ee427a03a064d",
+      "bytes": 550
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/whole-view-identity-audit-d97-first-actual-r2.json",
+      "sha256": "abc4a401fce55e00a941e48a60c5fabbd5dfb06873e169dbac083ab3191f2e97",
+      "bytes": 61957
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/final-mission-audit-d97-first-actual-r2.json",
+      "sha256": "ff0d99cebd3e7ff1a5fd04ac9866a070d98ef3e72abf62fd1b6294f286bf0345",
+      "bytes": 4906
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_native_fixed_start5_npc25_k5_pass20_r2/strict-safety-d97-first-actual-r2.json",
+      "sha256": "c767a9582429299f341fcd9b605472f90755615f74b0742f97fe532d9ee12df3",
+      "bytes": 278
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-hold-layer-window-analysis.json",
+      "sha256": "ac7fa86e493b83cb3f2641dd20c510b97cec450f40659dc9356d54a1b1d49794",
+      "bytes": 201059
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-minimum-slack-causal-analysis.json",
+      "sha256": "5de21daa7525af5ad8f65ab9db1c42718a5ea3c871b616dc661758ad025e007a",
+      "bytes": 597
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-source-scene-memory-profile.json",
+      "sha256": "86ac19160edc427d65d03e46b65f2d272c32c9d01e8c0f8d6ec413f60b4ee566",
+      "bytes": 40119
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/repeat1-source-scene-memory-profile.txt",
+      "sha256": "6485c50c84dc9dd6e4433f3ccc0f9b95f83b5e68929662dd8dddd4289f42f155",
+      "bytes": 4761
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/profile-closed-scene-memory.py",
+      "sha256": "2c887d8450adf628fe71265497d317444f782789b45d68713aeb92f7d7ad5406",
+      "bytes": 2295
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/park-and-scene-after-repeat1-failure.json",
+      "sha256": "806c2be613334f3155175e9abe683983d6b2a9b9873f2824c5d31f376be2e769",
+      "bytes": 3935
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/owned-stop-after-repeat1-failure.json",
+      "sha256": "8718ecfee54d177365b82df59c742b1984e1b1d1dc99e555c509aebf837b28e6",
+      "bytes": 6683
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97-repeat-actual-progress-r2.json",
+      "sha256": "96ad72f80b85adb243415b61cfeb84419e7843522216fbb9c61180ed9023f241",
+      "bytes": 6369
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/summary.json",
+      "sha256": "a10943d8630401a4e79f8b55d1a0c126825af427d67a6c65fec00867fdebc16b",
+      "bytes": 1000633
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/original-imu-transport-audit-d97-repeat-actual-r2.json",
+      "sha256": "168d65dfd2a0058a1ab55b9c7dd579167e876cb3700521b63de5f12914b5f284",
+      "bytes": 365
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/dynamic-overtake-audit-d97-repeat-actual-r2.json",
+      "sha256": "8d4813257853f270e9a7aaa8251530305173cdde541a245837a791d9e00e2ca6",
+      "bytes": 498743
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/raw-cdr-source-audit-d97-repeat-actual-r2.json",
+      "sha256": "ad59f1d2da1f1779da5de1d90b6b596aeef5c91db07faf670880746058dbaa79",
+      "bytes": 463
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/final-mission-audit-d97-repeat-actual-r2.json",
+      "sha256": "72c00e36f009399ef16a1b3b955e3b9bc74e99df6ce7c7a88f0bfe2a5a79c364",
+      "bytes": 5195
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/whole-view-identity-audit-d97-repeat-actual-r2.json",
+      "sha256": "9c55e4ddff315a260770c90980915795288a4e56cb0ceaefd9351f28bb7358dd",
+      "bytes": 60560
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/rear-ray-transport-audit-d97-repeat-actual-r2.json",
+      "sha256": "6ee7589d4bf91434f28317ebe7bf16ee781b05348efa89d01923d21f224e8d4c",
+      "bytes": 542
+    },
+    {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d97_ground_neighbors_r2/d97_seed2026112066_01_k5_pass20_r2/strict-safety-d97-repeat-actual-r2.json",
+      "sha256": "59b3be6232093c224e576b7e952bc8131f8eeabf134ee2b1f8f1919f262ecfb5",
+      "bytes": 597
+    }
+  ]
+}

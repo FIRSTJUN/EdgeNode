@@ -76,6 +76,7 @@ class RouteEditorNode(Node):
             'route_save_dir': '/workspace/local_data/kcity_routes',
             'planning_node_name': '/planning_node',
             'start_link_id': '',
+            'saved_route_start_link_id': '',
             'show_mgeo_nodes': True,
             'show_waypoint_node_ids': False,
             'parameter_timeout_sec': 3.0,
@@ -177,7 +178,7 @@ class RouteEditorNode(Node):
         links.markers.append(clear)
         for index, link_id in enumerate(sorted(self.editor.valid_link_ids)):
             marker = self._marker('mgeo_links', index, Marker.LINE_STRIP,
-                                  (0.6, 0.7, 0.8, 1.0), (0.35, 0.0, 0.0))
+                                  (0.65, 0.72, 0.80, 0.90), (0.14, 0.0, 0.0))
             marker.points = [self._point(p) for p in self.editor.planner.links_by_id[link_id]['points']]
             links.markers.append(marker)
         self.map_pub.publish(links)
@@ -185,7 +186,7 @@ class RouteEditorNode(Node):
         nodes.markers.append(clear)
         if self._value('show_mgeo_nodes'):
             marker = self._marker('mgeo_nodes', 0, Marker.SPHERE_LIST,
-                                  (0.2, 0.65, 1.0, 0.9), (1.0, 1.0, 1.0))
+                                  (0.40, 0.80, 1.0, 1.0), (0.45, 0.45, 0.45))
             marker.points = [self._point(p, 0.3) for p in self.editor.node_points.values()]
             nodes.markers.append(marker)
         self.nodes_pub.publish(nodes)
@@ -308,7 +309,8 @@ class RouteEditorNode(Node):
     def load_callback(self, request, response):
         return self._edit_service(response, lambda: self.editor.load(
             self._value('route_save_dir'), self._value('route_name'),
-            start_link_id=self._start_link_candidate()), 'ROUTE_LOADED')
+            start_link_id=self._value('saved_route_start_link_id') or self._start_link_candidate(),
+            prefer_saved_start=True), 'ROUTE_LOADED')
 
     async def _call_parameter_service(self, client, request):
         future = client.call_async(request)
@@ -363,6 +365,7 @@ class RouteEditorNode(Node):
             # Atomic with drive=false: even a late response or racing enable
             # cannot apply a new route while preserving an armed drive state.
             parameters = [Parameter('enable_drive', value=False),
+                          Parameter('route_start_link_id',value=self.preview_start_link_id),
                           Parameter('route_node_ids', Parameter.Type.STRING_ARRAY, node_ids)]
             result = (await self._call_parameter_service(self.set_parameters_client,
                 SetParametersAtomically.Request(parameters=[p.to_parameter_msg() for p in parameters]))).result

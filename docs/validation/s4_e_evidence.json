@@ -1,0 +1,51 @@
+{
+  "phase": "E",
+  "status": "complete",
+  "scenario": "MORAI bus-stop equivalent stationary vehicle overtake and return",
+  "evidence_profile": "MINIMAL_DEVELOPMENT",
+  "runs": [
+    {
+      "name": "e_bus_equivalent_r30",
+      "start_m": 6.08,
+      "obstacle_m": 36.155,
+      "verification": "MORAI_BUS_STOP_EQUIVALENT_STATIC_OVERTAKE_RETURN",
+      "phases": ["NORMAL", "DETECT", "AVOID_ENTRY", "AVOID_HOLD", "RETURN", "NORMAL"],
+      "return_commits": 1,
+      "normal_resumed_s": 3.0329390260012588,
+      "collision_count": 0,
+      "peak_speed_kmh": 19.805384296123147,
+      "max_control_path_error_m": 0.06574548035860062,
+      "stop_confirmed": true,
+      "final_stop_confirmed": true,
+      "restored": true
+    },
+    {
+      "name": "e_bus_equivalent_r33_variation",
+      "start_m": 5.96,
+      "obstacle_m": 35.8,
+      "verification": "MORAI_BUS_STOP_EQUIVALENT_STATIC_OVERTAKE_RETURN",
+      "phases": ["NORMAL", "DETECT", "AVOID_ENTRY", "AVOID_HOLD", "RETURN", "NORMAL"],
+      "return_commits": 1,
+      "normal_resumed_s": 3.012104798006476,
+      "collision_count": 0,
+      "peak_speed_kmh": 19.808657369301997,
+      "max_control_path_error_m": 0.08259470015764236,
+      "stop_confirmed": true,
+      "final_stop_confirmed": true,
+      "restored": true
+    }
+  ],
+  "focused_tests": {
+    "passed": 42,
+    "failed": 0
+  },
+  "selected_build": {
+    "packages": [
+      "edgenode_dynamic_overtake",
+      "edgenode_static20_experiment",
+      "edgenode_bringup"
+    ],
+    "success": true
+  },
+  "large_raw_recording_created": false
+}

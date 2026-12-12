@@ -1,0 +1,80 @@
+{
+  "scope": "D86_PAIR_EXCEPTION_INSTRUMENTATION_WIP_NOT_D_COMPLETION",
+  "implementation_sha256": "8ccc5e4ed9b0b5d2ec604ae6814b28ec235276c390011b36b65fd1f5194d46a1",
+  "selected_regressions": 875,
+  "selected_seconds": 160.29,
+  "build_packages": 2,
+  "atomic_wire_selected": "json",
+  "diagnostic_never_armed": true,
+  "qualified_actual_pass_return_cases": 0,
+  "records": {
+    "local_data/s4_d_fixed_sensor_20261120/d86-pair-diagnostic-contracts-r1.xml": {
+      "sha256": "8bb251724571312a93f14b3a2922b921179bf7a2e32484f7927f76ace9742906",
+      "bytes": 15722
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-selected-regressions-r1.xml": {
+      "sha256": "73a190bf69490cd05b7e7c0b3640bbe1906e7788ee9796826ef73bb67eaa90a5",
+      "bytes": 153032
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-selected-regressions-r1-command.json": {
+      "sha256": "3d27053d25542ea761936a441ef5fa4f0f1f5f651578d818261cb5bc866d0e39",
+      "bytes": 9248
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-build-r1.log": {
+      "sha256": "241de751f646b21e121781b7fa1c8b3f2e33794c4c6d142dc940f4c4e518b4c5",
+      "bytes": 192
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-frozen-runtime-package-receipt-r1.json": {
+      "sha256": "a79c32216080cb805d0b7113e70d4f75d824971b5460cd0883233cebe46bb79e",
+      "bytes": 12151
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-frozen-source-manifest-r1.json": {
+      "sha256": "839ce1235e7a7e3483729d98fc252711deb157bd6b63400c0026f13a3fcaf988",
+      "bytes": 11656
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-preserved-calibration-native-files-r1.json": {
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-pair-r1-never-arm-guard.json": {
+      "sha256": "b89093ec399f49b5e11e3cbe5d945007674ecbed275aca51f004f68e707b048e",
+      "bytes": 334803
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86_same_placement_disabled_pair_diagnostic_r1/summary.json": {
+      "sha256": "1f507e4157c6b0cbaed2af201527fb3abdb3fbaf0f99bec890621a563a7b38d0",
+      "bytes": 911726
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-owned-stop-after-never-arm-diagnostic-r1.json": {
+      "sha256": "5c7b5ca6d356149dbe7d23421c03014b413b98f76fdf02ef5e59acdc7679f10d",
+      "bytes": 6687
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-pair-r2-ready.json": {
+      "sha256": "727b010c63607e434a49343bc3cd1b3c50bdfb3d0f7fe6eeea1f1c6b2e4d51b7",
+      "bytes": 70005
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-pair-r2-startup-actuator-ack.json": {
+      "sha256": "4d73add08703c6869780d7f1b6069f8fc24868d9e4a53ddf920cba4c402714f7",
+      "bytes": 523078
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-pair-r2-actual-getters-and-diagnostics.json": {
+      "sha256": "e1bc4d36a047f55210cc96540f879090e78842d2e042e1aaa475cff587cc5d51",
+      "bytes": 70607
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d86-pair-r2-passive90.json": {
+      "sha256": "75f3cae0bd0484718972d28efbd315db0e7c9c955e7068c057270406298ff644",
+      "bytes": 4768133
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85_udp8m_fixed_start5_npc25_k5_pass20_r3/summary.json": {
+      "sha256": "fbed4b18101d57af80bb07237da5dbed9f27f0a869cdabebec1cfab50e5532e6",
+      "bytes": 973625
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85_udp8m_fixed_start5_npc25_k5_pass20_r3/strict-safety-d85-udp8m-first-r3.json": {
+      "sha256": "13faaa812cd6efd7fe639fd9ccc1482f354b5d64b5ad682488cda4831be7712d",
+      "bytes": 597
+    },
+    "local_data/s4_d_fixed_sensor_20261120/d85-original-source-layer-forensics-r3.json": {
+      "sha256": "a67dfa0880cae2f30f7c10f29e1b005912d8a3d9ab3337337bd8d78f80627199",
+      "bytes": 2912746
+    }
+  }
+}

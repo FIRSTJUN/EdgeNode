@@ -1,0 +1,74 @@
+{
+  "phase": "F",
+  "status": "complete",
+  "scenario": "MORAI 60 km/h mixed-traffic overtake, return, and NORMAL resume",
+  "evidence_profile": "MINIMAL_DEVELOPMENT",
+  "runs": [
+    {
+      "name": "f_dynamic_mixed_r143_source_sigma_return_handoff",
+      "verification": "MORAI_F_60_MIXED_TRAFFIC_OVERTAKE_RETURN_NORMAL",
+      "phases": ["NORMAL", "AVOID_ENTRY", "AVOID_HOLD", "RETURN", "NORMAL"],
+      "dynamic_completed": 1,
+      "normal_resumed_s": 3.003428891999647,
+      "collision_count": 0,
+      "peak_speed_kmh": 57.06623442076305,
+      "max_control_path_error_m": 0.12460950016975403,
+      "rear_speed_bound_proven": true,
+      "additional_moving_tracks_ready": true,
+      "sensor_unready_or_latched_samples": 0,
+      "stop_confirmed": true,
+      "final_stop_confirmed": true,
+      "restored": true
+    },
+    {
+      "name": "f_dynamic_mixed_r144_return_handoff_observed",
+      "verification": "MORAI_F_60_MIXED_TRAFFIC_OVERTAKE_RETURN_NORMAL",
+      "phases": ["NORMAL", "AVOID_ENTRY", "AVOID_HOLD", "RETURN", "NORMAL"],
+      "dynamic_completed": 1,
+      "normal_resumed_s": 3.0375762829999076,
+      "collision_count": 0,
+      "peak_speed_kmh": 57.55029387820495,
+      "max_control_path_error_m": 0.3955847918987274,
+      "rear_speed_bound_proven": true,
+      "additional_moving_tracks_ready": true,
+      "sensor_unready_or_latched_samples": 0,
+      "return_lead_first_missed_s": 42.206,
+      "return_lead_first_absent_s": 43.265,
+      "return_lead_handoff": {
+        "basis": "COMMITTED_CURRENT_COVARIANCE_ENCLOSED_RETURN_GAP",
+        "passed_lead_id": 1,
+        "committed_gap_m": 23.080257821336758,
+        "required_gap_m": 8.0,
+        "source_age_at_commit_s": 0.207491598,
+        "excluded_prediction_ids": [1],
+        "excluded_proven_alias_ids": [],
+        "current_raw_and_retained_obstacles_preserved": true,
+        "full_live_path_body_pp_and_other_traffic_validation_required": true,
+        "missing_lead_is_not_free_space": true
+      },
+      "stop_confirmed": true,
+      "final_stop_confirmed": true,
+      "restored": true
+    }
+  ],
+  "focused_tests": {
+    "passed": 204,
+    "failed": 0
+  },
+  "selected_build": {
+    "packages": [
+      "edgenode_dynamic_overtake",
+      "edgenode_bringup"
+    ],
+    "success": true
+  },
+  "runtime_transport": {
+    "net_core_rmem_max_bytes": 8388608,
+    "processes": 12,
+    "dds_receive_sockets_16m": 36,
+    "maximum_socket_drops_after_r144": 0,
+    "maximum_queued_receive_bytes_after_r144": 0
+  },
+  "large_raw_recording_created": false,
+  "deferred_issue": "Phase A and current F both stopped on a user-driven basic curved section; investigate whole-route stability separately after F completion."
+}

@@ -1,0 +1,232 @@
+{
+  "status": "CHECKPOINT_WIP_D_INCOMPLETE_WAIT_HOST_RECEIVE_CEILING_E_F_NOT_STARTED",
+  "branch": "s4-finish",
+  "implementation_sha256": "505071200960667566df83c0c833ff5bd1032a0b58d4c97bf6c91e2bb64de839",
+  "last_actual_d77_success": false,
+  "current_d78_driving_trials": 0,
+  "current_fingerprint_qualified_overtakes": 0,
+  "full_selected_regression": {
+    "passed": 780,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 216.569,
+    "scope": "CURRENT_D78_INSTALLED_SOURCE_5050_INCLUDING_BOUNDED_PIPELINE_ROLE_PROFILE_AND_INDEPENDENT_IDENTITY_AUDIT",
+    "xml": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-selected-regression-r1.xml",
+    "command": "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-selected-regression-command-r1.json"
+  },
+  "build_packages": 2,
+  "focused_tests": 135,
+  "stationary_trials": [
+    {
+      "file": "d78-diverse-passive-r3.json",
+      "sources": 758,
+      "max_gap_s": 0.446,
+      "ready_fraction": 1.0,
+      "new_holds": 0,
+      "success": false
+    },
+    {
+      "file": "d78-diverse-passive-r4.json",
+      "sources": 750,
+      "max_gap_s": 0.425,
+      "ready_fraction": 1.0,
+      "new_holds": 0,
+      "success": false
+    }
+  ],
+  "declared_stationary_gap_criterion_s": 0.35,
+  "current": {
+    "enable_drive": false,
+    "actual_speed_kmh": 1.7075172350493406e-05,
+    "accel": 0.0,
+    "brake": 0.65,
+    "ctrl_publishers": 1,
+    "fsm": "READY",
+    "drive_status": "DISABLED",
+    "map_match_status": "MATCHED",
+    "sensor_ready": true,
+    "sensor_source_age_s": 0.138064378,
+    "sensor_latched_reason": "",
+    "prior_disarmed_hold_event_preserved": {
+      "reason": "SENSOR_INPUT_TIMEOUT",
+      "ros_ns": 1795196688281301632,
+      "source_stamp_ns": 1795196687665000000,
+      "source_age_sec": 0.616301632,
+      "receipt_age_sec": 0.548360323,
+      "producer_age_sec": 0.603456977,
+      "status_callback_delay_sec": 0.581560905
+    },
+    "actors": 1,
+    "raw_unique_sources": {
+      "/lidar/points": 39,
+      "/lidar_rear/points": 26,
+      "/Imu": 117,
+      "/gps": 20
+    },
+    "current_profiles": {
+      "profile": "/workspace/config/s4_d/dds_shm64m_udp208k.xml",
+      "profile_sha256": "ec046cdfc52a2ce3f7ab9bba917164a8c3b0475edcedb6a2c70d9b3e6e0b8138",
+      "fallback_profile": "/workspace/config/s4_d/dds_udp_only_208k.xml",
+      "fallback_profile_sha256": "a9bcea449ea50e6d3db464bcdf66638228b195c89f6b9f9dec62b84fc384ddaf",
+      "kernel_rmem_max": 212992,
+      "kernel_rmem_default": 212992
+    }
+  },
+  "sensor_sha256": "d626c84ab53a4991b5a17317abf2b4815f0e3af81c2f857d2dabaabc537eb4f5",
+  "surveyed_map_sha256": "7bead1955dc8adc6c343ed42b902234202c3fbac843e7caa6dda0b28ddfff0e0",
+  "protected_baseline_commits": [
+    "29eef7ed2eb04d592521367b9ca90aaa004763b0",
+    "fc81ffbebbd10b088f0250c96bb410b0db73a96d",
+    "000045f489f5c7045fcd9ce0247e0dde52a45dc6",
+    "0d5437697b1e906b840ce4b3ec54e34816b270fd"
+  ],
+  "protected_paths": [
+    "ros2_ws/src/edgenode_planning",
+    "ros2_ws/src/edgenode_normal_experiment",
+    "ros2_ws/src/edgenode_static20_experiment",
+    "ros2_ws/src/edgenode_dynamic_tracking",
+    "ros2_ws/src/edgenode_control",
+    "ros2_ws/src/edgenode_perception",
+    "config/s4_a",
+    "config/s4_b",
+    "config/s4_c"
+  ],
+  "protected_diff_since_D_checkpoint_empty": true,
+  "source_clocks_or_safety_limits_relaxed": false,
+  "host_kernel_changed": false,
+  "host_rmem_max": 212992,
+  "host_sudo_requires_password": true,
+  "host_action_needed": "sudo sysctl -w net.core.rmem_max=8388608",
+  "automatic_review_rejected_action": "AppArmor-unconfined container sysctl retry; not executed and not bypassed",
+  "artifacts": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-pipeline-source-profile-before-actual.tar.gz": {
+      "bytes": 202711,
+      "sha256": "c2097db6f126577c396924fbe343d54d83932b245bb4ee371c3197e1dca42d89"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-pipeline-focused-regression-r2.xml": {
+      "bytes": 25054,
+      "sha256": "fa5c870849a0bd3d27ed145193d2facaf3a1a4e217bc2739d150d3f83a0d140d"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-pipeline-focused-regression-r2.log": {
+      "bytes": 684,
+      "sha256": "2c7dc12202e84e35315b888f0796fcd9c10963d855d12312c5c4980ba06a17fc"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-build-r2.log": {
+      "bytes": 3346,
+      "sha256": "54a9a393edbd41bdf0f2650dc2c3c84705ed1a335c4f318469ec6f01242c4a90"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-selected-regression-command-r1.json": {
+      "bytes": 3725,
+      "sha256": "e7df2a6a1a0eeb7cbbd0c54162aaa0549f22bef1ccb6caff6eff8849bec35114"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-selected-regression-r1.xml": {
+      "bytes": 136365,
+      "sha256": "841b6210631d1ad4d856aa76189ecfd6595de47f1401633f1bba5ade24042065"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-selected-regression-r1.log": {
+      "bytes": 1811,
+      "sha256": "931d40f4c8fc450ae2e2e2da0cede39cf155a761ed253389336d4c4366dc4f2d"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-original-d77-pipeline-stop-window-r1.json": {
+      "bytes": 633878,
+      "sha256": "131311f1ad50f9074b8637363baac7194030663335646a6237fc8bf9b01aa56d"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-d77-failure-classification-r1.json": {
+      "bytes": 752,
+      "sha256": "762350d638b4c138b4330c1e7a8dd832cb90c20192f9c87be2cddc6f9b3af5ea"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-owned-stop-before-forensics-r1.json": {
+      "bytes": 6758,
+      "sha256": "f09796da48d6bc1e7f1b61ad5eb47d822325dd805217e04e52f49a2750ded88d"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-ultimate-original-scene-parked-r1.json": {
+      "bytes": 8952,
+      "sha256": "669c53ddf8bda9615351393901ea10d89547bbf40dd027e3accf658767fc1d9c"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-released-forensic-duplicate-receipts-r1.json": {
+      "bytes": 575,
+      "sha256": "cc7c31b47af948774e2cad8e59ae8e36b05015ccbbffb18392db588fd0a60e2e"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-startup-actuator-ack-r1.json": {
+      "bytes": 101,
+      "sha256": "c8bdfb8c900b0d53815f80013bcd745748973e0bcece660ba2feef0b6cce402b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-startup-actuator-ack-r3.json": {
+      "bytes": 12036,
+      "sha256": "c5b512d97d3f30b1372688c11f7315999850912caa82d3b1954c053497850e32"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-diverse-passive-r3.json": {
+      "bytes": 4250633,
+      "sha256": "4e8bf36d6bf78f9819113363191a4c6aab6322efe934f7b4b2ab5cf4dd73b4e4"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-diverse-passive-r4.json": {
+      "bytes": 4269877,
+      "sha256": "7e8421a5c3b7113ccbabe34f9d97504fd232865b2870df550d4501cf76810565"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-morai-focus-fps-observation-r1.json": {
+      "bytes": 792,
+      "sha256": "8d70141ebcbc637079ef8460a9ce37c3aa3493f8cba7ac28cdc32df67ccb19ba"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-passive-r3-source-age-diagnostic-r1.json": {
+      "bytes": 474,
+      "sha256": "bdfa99cdabb89202257b5cbf4b6dc0a6ff89d8fc4401ee1ad28ca74d6e888fea"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/host-d78-readonly-sudo-availability-r1.json": {
+      "bytes": 279,
+      "sha256": "5b6dc5262fd222cc22e2c7cc92d436ca7b895eef7b0a1626240796b78f079b93"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-host-buffer-comparison-preparation-r1.json": {
+      "bytes": 2251,
+      "sha256": "8baa02edfbaddea719cb80b8f0300790d310a781558596dc34600bfd1f78795d"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-final-disabled-live-state-r1.json": {
+      "bytes": 93342,
+      "sha256": "399dd4ff3b938b7611f0dc591b5706d0ee6fc14037079a8085f20d214783f19e"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d75-automatic-approval-review-rejection-r1.json": {
+      "bytes": 503,
+      "sha256": "2706893eaf45a5ea43432e854368d54469157ef1e8d267d5bb258c435c0958a2"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/summary.json": {
+      "bytes": 920536,
+      "sha256": "6db9517e1cf2fd6c499f04de47b7c8953f182edd2a4ab43987c060b5df23a2d5"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/strict-safety-d77-campaign-r2.json": {
+      "bytes": 594,
+      "sha256": "92d68cc50ee0cb9bf1950a48d9ad9ddfd997f022747de5059202ec709f6d2985"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/closed-independent-audit-exits-d77-campaign-r2.json": {
+      "bytes": 2356,
+      "sha256": "f4bbe4d29399921ea0fe09588c2d06c2377eaa191697c6747da73bd83e24bb3b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/lossless-bag-preservation.json": {
+      "bytes": 1043,
+      "sha256": "32dfeb4f37037c2220fe9de783a14d4ae7c8913738506ab4b1d3d02bd8f9da5a"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/lossless-ray-source-preservation.json": {
+      "bytes": 108693,
+      "sha256": "d2fc24852c1f36c869efcd4591241a5092705d4c942c2cd94f1fac8282669956"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/raw-cdr-source-audit-d77-campaign-r2.json": {
+      "bytes": 460,
+      "sha256": "8b3163521953ac7c01d7f30fa7d45c1512b75a639d20bb5782dee9f5ebb7148b"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/original-imu-transport-audit-d77-campaign-r2.json": {
+      "bytes": 362,
+      "sha256": "91bac0bb5e16f6276d52d430cdd8384bec01d9e11d88aef51559b4838a171a11"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/tracking-analysis-d77-campaign-r2.json": {
+      "bytes": 8184,
+      "sha256": "5c7a81ea5a138173601ea13425099194747409c4cc186ae8676fba39e0828f3d"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d77_fixed_start5_npc25_k5_pass20_r2/rear-ray-transport-audit-d77-campaign-r2.json": {
+      "bytes": 542,
+      "sha256": "fdc6324b59a3c30a5d08be758b35de38f51156a1af61cae5329484795198a95c"
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d78-all-campaign-supervisors-closed-r1.json": {
+      "bytes": 1709,
+      "sha256": "3295b875c706f80162f1ad3407583c1bf83caa41609c0df03036ff1216f59153"
+    }
+  },
+  "utc_ns": 1795197338705142716
+}

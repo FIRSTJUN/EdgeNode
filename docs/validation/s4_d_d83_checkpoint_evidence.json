@@ -1,0 +1,124 @@
+{
+  "status": "WIP_D83_NOT_COMPLETE_NO_E_OR_F",
+  "parent_checkpoint": "da1d162ccc832c8726ed7602ecf25fcecb0e8781",
+  "D78": "717ac766b1ad27b8b73c601aded91061fbb42c19",
+  "implementation_sha256": "10f224f9dae6cfad2772ba900eb956d4612ebda36e3f7d0d7066bf664abad1c6",
+  "evidence": {
+    "d82-lazy-bounded-ground-fair-benchmark-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d82-lazy-bounded-ground-fair-benchmark-r1.json",
+      "bytes": 16365,
+      "sha256": "e6848396585a0381bcaabd5a053c588633493644a836cfd3ac4e8f7ce3c92516"
+    },
+    "d82-selected-regression-r1.xml": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d82-selected-regression-r1.xml",
+      "bytes": 139190,
+      "sha256": "da9ba52dc72602a291455f4f958821541f2567bc19c12168484d7981759296eb"
+    },
+    "d82-build-r1.log": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d82-build-r1.log",
+      "bytes": 192,
+      "sha256": "d127cadd541a11149da0cdb0696d490314c704fdcbac5a246bad4dbba53dde07"
+    },
+    "d82-udp8m-r2-passive90.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d82-udp8m-r2-passive90.json",
+      "bytes": 4879834,
+      "sha256": "b1268c8e16e777d38c3dfc251f84490cd274f7818c11af657a00bb711dc8c95c"
+    },
+    "d82_udp8m_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d82_udp8m_fixed_start5_npc25_k5_pass20_r1/summary.json",
+      "bytes": 910190,
+      "sha256": "7c0aa3b532ed1ae6662c3264ef8510e54ec91926ccd252df636b58c64c1d7bbf"
+    },
+    "d83-selected-regression-r1.xml": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-selected-regression-r1.xml",
+      "bytes": 140494,
+      "sha256": "77a2468e5ad7e02febfda5f20c5b0b4f36a1372c64af9a78e77ab57bb31f0230"
+    },
+    "d83-build-r1.log": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-build-r1.log",
+      "bytes": 192,
+      "sha256": "c7433ff605ba269d6828750a156dd262ba0e0a916a40704cd3ddef9360e69d70"
+    },
+    "d83-focused-regression-r2.xml": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-focused-regression-r2.xml",
+      "bytes": 22450,
+      "sha256": "53d8c463cc34053e95be432159cfd1535803e50577a0594ff9c246ae28a6b7f3"
+    },
+    "d83-udp8m-r1-actual-getters-and-diagnostics.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-udp8m-r1-actual-getters-and-diagnostics.json",
+      "bytes": 69624,
+      "sha256": "c100d162b2b56df1e2964b7fa1ac534e0e88f7f39a8e7d08231ce44700571b7c"
+    },
+    "d83-udp8m-r1-startup-actuator-ack.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-udp8m-r1-startup-actuator-ack.json",
+      "bytes": 507158,
+      "sha256": "1b397512cd7d99d534a3fbd7cdd699fc657803638d18d93dbcce68b136e4eeac"
+    },
+    "d83-udp8m-r1-passive90.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-udp8m-r1-passive90.json",
+      "bytes": 4832661,
+      "sha256": "a6070f7d57646f5205c53aaa9f7517d1a98b51ae4cc4f3d006b78e3dea0cb6fb"
+    },
+    "d83-udp8m-r2-passive90.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-udp8m-r2-passive90.json",
+      "bytes": 4831957,
+      "sha256": "5485f1f14df7515b4c0549f7ca3e8ad4841abd3eed71144201ad74f73cc04d52"
+    },
+    "d83-r1-worst-gap-original-window.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-r1-worst-gap-original-window.json",
+      "bytes": 41898,
+      "sha256": "346b0ab756c054a09ffc3a5cbc986291d388709ebaef37d467fba3f60b5a3e5e"
+    },
+    "d83-d82-actual-stop-window-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-d82-actual-stop-window-r1.json",
+      "bytes": 169573,
+      "sha256": "caead9ee5ff14f5ce2d9239948aa21fb80896e0d37c778abc7c7486cf9d93346"
+    },
+    "d83-adaptive-ego-original-failure-replay-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-adaptive-ego-original-failure-replay-r1.json",
+      "bytes": 13631,
+      "sha256": "ccbb1ecc20457477a9874ed1e5c66e179f0df1a3d7275f3fd3f2f1d4c338b60b"
+    },
+    "d83-frozen-runtime-package-receipt-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-frozen-runtime-package-receipt-r1.json",
+      "bytes": 457,
+      "sha256": "36992e71b64f8bac25603678a446847f8eabe0564eabd5bfa7f691c323f3d90a"
+    },
+    "d83-preserved-calibration-native-files-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-preserved-calibration-native-files-r1.json",
+      "bytes": 3619,
+      "sha256": "6ad66aee51d033bd2720c5c27c378cdf7d3294a54432912ba7f16ae490b7af5d"
+    },
+    "d83_udp8m_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83_udp8m_fixed_start5_npc25_k5_pass20_r1/summary.json",
+      "bytes": 809377,
+      "sha256": "7e869536b62bbffaa22f5454f6fb53b8a7625fde8eb59eb13e9beac975165de8"
+    },
+    "d83-service-timeout-original-bag-window-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-service-timeout-original-bag-window-r1.json",
+      "bytes": 850,
+      "sha256": "e6861d27189ab01070509ab289fbe797c2a88c149c93f461a67bcb448b41a5fa"
+    },
+    "d83-service-timeout-safety-and-owned-cleanup-r2.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-service-timeout-safety-and-owned-cleanup-r2.json",
+      "bytes": 20648,
+      "sha256": "79ea858aa6d5ddd5314bb7e04c1a4ed583872b4913868e742ffd05252617d22f"
+    },
+    "d83-owned-stop-after-explicit-disabled-ack-r2.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-owned-stop-after-explicit-disabled-ack-r2.json",
+      "bytes": 9378,
+      "sha256": "b30fcc1ada4cd6e8dc43fc60aacd58b359e701b6a9c93d9f9d4b55626492d52d"
+    },
+    "d83-ultimate-original-scene-parked-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-ultimate-original-scene-parked-r1.json",
+      "bytes": 6755,
+      "sha256": "f3658bd597329005d9639a48797fd814aa7479d598b6293c3f9a89da7d6f6f30"
+    },
+    "d83-released-only-verified-forensic-copy-r1.json": {
+      "path": "/workspace/local_data/s4_d_fixed_sensor_20261120/d83-released-only-verified-forensic-copy-r1.json",
+      "bytes": 837,
+      "sha256": "2eabab7728fdba0d2063441fe088ebe15e1fc103d38114ca928681d9acabbd6f"
+    }
+  },
+  "utc_ns": 1795273943029811831
+}

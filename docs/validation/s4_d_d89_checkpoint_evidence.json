@@ -1,0 +1,64 @@
+{
+  "status": "D89_WIP_NOT_ACTUAL_QUALIFIED",
+  "baseline": "33fa3dfde1a4d478b26dcee5a798591767e14f06",
+  "regression": {
+    "tests": 900,
+    "seconds": 161.806
+  },
+  "actual_d88": "FAILED_PREDICTED_TRAFFIC_CONFLICT_DESPITE_RESOLVED_DUPLICATE_ID",
+  "e_f_started": false,
+  "files": {
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-runtime-fingerprint-r1.json": {
+      "sha256": "e445a34edb599555e89ed9e07f13ff74a91a162c188556a7a15053d360d23aed",
+      "bytes": 189
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-frozen-source-manifest-r1.json": {
+      "sha256": "f0985046c8b59032ba9aae141d9542f2459cb49b4bb74cd46e8821d0a421ff10",
+      "bytes": 15637
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-frozen-runtime-package-receipt-r1.json": {
+      "sha256": "f8c29f5512dbe52038cae6f1c0b617fd6651682fd599180798be86688eee6c72",
+      "bytes": 509
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-preserved-calibration-native-files-r1.json": {
+      "sha256": "93a7a9aef0d6c3d3ba4dbb474e582f5d3eae188773d014ba3f8f408e6f4cdbc7",
+      "bytes": 3619
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-selected-regressions-r1.xml": {
+      "sha256": "8d0b5f78b151f5a97e01a63b832af7442f85dc2fc00f7ddb8707a20d9cf6c6e4",
+      "bytes": 157577
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-build-r1.log": {
+      "sha256": "09f3a8536b8c1981b5c3e71b32c638bc052ca468af2da8acfb4a6967303a6058",
+      "bytes": 192
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d89-focused-contracts-r1.xml": {
+      "sha256": "cedc7072f73fd9b92c8ed0429118a20b4975b5df604e2cb60357bd6f94768b3a",
+      "bytes": 16707
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-owned-stop-after-actual-r1.json": {
+      "sha256": "55634301900f678f99b31d129a517f80c22452eb92e2bf6708000d1fce551c26",
+      "bytes": 6727
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-association-r1-passive90.json": {
+      "sha256": "80c8bebfa9460b2f6f705a9e59f3af953198489d3a8fe6f0afacaec417eeb439",
+      "bytes": 4809460
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88-association-r1-actual-getters-and-diagnostics.json": {
+      "sha256": "7b631aa57467670daec036125b81c1f74339043361ddf4e94dee70554a03fbee",
+      "bytes": 70999
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88_association_fixed_start5_npc25_k5_pass20_r1/summary.json": {
+      "sha256": "25ee13795d401f2d4570c7095805031d1a4813faf4d492a481ed55944d18a446",
+      "bytes": 1012785
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88_association_fixed_start5_npc25_k5_pass20_r1/strict-safety-d88-association-first-r1.json": {
+      "sha256": "8a216d0ee7f85a354a1778ab800345277751bbf3aefc699a880eed0ea6bd0f3d",
+      "bytes": 279
+    },
+    "/workspace/local_data/s4_d_fixed_sensor_20261120/d88_association_fixed_start5_npc25_k5_pass20_r1/whole-view-identity-audit-d88-association-first-r1.json": {
+      "sha256": "3a8b43375b027adc03ee1ebb9874e8563907f62d94ab10c600bbf910c79b898a",
+      "bytes": 13885
+    }
+  }
+}

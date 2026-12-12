@@ -1,0 +1,8 @@
+<library path="edgenode_d_capture_zstd">
+  <class name="edgenode_d_zstd" type="edgenode_d_capture::Compressor" base_class_type="rosbag2_compression::BaseCompressorInterface">
+    <description>D file recorder with explicit empty-input EOF frame finalization.</description>
+  </class>
+  <class name="edgenode_d_zstd" type="edgenode_d_capture::Decompressor" base_class_type="rosbag2_compression::BaseDecompressorInterface">
+    <description>Standard zstd decoding for the D recorder's complete frames.</description>
+  </class>
+</library>
