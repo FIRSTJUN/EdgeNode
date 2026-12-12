@@ -8,7 +8,6 @@ from shapely.ops import unary_union
 
 from edgenode_planning.avoidance_geometry import swept_body
 from edgenode_planning.lattice_path import curvatures
-from edgenode_planning.morai_speed_safety import required_deceleration_distance
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
 
 from .path_shifter import ShiftProfile, generate_shifted_path
@@ -171,12 +170,6 @@ class StaticAvoidancePathGenerator:
         return_end_m = return_start_m + transition_m
         if entry_start_m < ego_station_m + cfg.minimum_prepare_m:
             return None
-        required_20_m = required_deceleration_distance(
-            ego_speed_kmh, cfg.avoidance_speed_kmh,
-            deceleration_mps2=cfg.approach_deceleration_mps2,
-            delay_s=cfg.braking_delay_s, margin_m=cfg.braking_margin_m)
-        if entry_start_m - ego_station_m + 1e-9 < required_20_m:
-            return None
         original_length = getattr(
             lane_pair, 'original_length', lane_pair.length)
         if (
@@ -208,12 +201,6 @@ class StaticAvoidancePathGenerator:
             3.6 * math.sqrt(
                 cfg.lateral_acceleration_limit_mps2 / maximum_curvature))
         avoidance_speed_kmh = min(cfg.avoidance_speed_kmh, curve_speed_kmh)
-        required_path_m = required_deceleration_distance(
-            ego_speed_kmh, avoidance_speed_kmh,
-            deceleration_mps2=cfg.approach_deceleration_mps2,
-            delay_s=cfg.braking_delay_s, margin_m=cfg.braking_margin_m)
-        if entry_start_m - ego_station_m + 1e-9 < required_path_m:
-            return None
         obstacle_geometry = self._obstacle_union(validation_obstacles)
         if obstacle_geometry is None:
             return None

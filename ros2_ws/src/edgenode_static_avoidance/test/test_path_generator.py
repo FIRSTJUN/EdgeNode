@@ -291,6 +291,30 @@ def test_pending_approach_speed_stays_before_precomputed_entry():
     assert gate == 0.0
 
 
+def test_candidate_is_prepared_while_approach_is_still_decelerating():
+    generator = StaticAvoidancePathGenerator()
+    plan = generator.plan(
+        {'right': StraightLanePair('right')}, 0.0, 39.7,
+        [box(59.6, 64.6, -1.0, 1.0)], road(), 60.0)
+
+    assert plan is not None
+    assert plan.profile.entry_start_m < 30.0
+    assert plan.target_speed_kmh == 20.0
+
+
+def test_prepared_path_waits_for_avoidance_speed_before_activation():
+    node = object.__new__(StaticAvoidanceNode)
+    plan = StaticAvoidancePlan(
+        side='right', points=(), stations_m=(),
+        profile=ShiftProfile(20.0, 45.0, 60.0, 85.0),
+        target_obstacle_index=0, target_speed_kmh=20.0,
+        minimum_clearance_m=1.0, swept_solids=(), swept_shapes=(),
+    )
+
+    assert node._prepared_speed_compatible(plan, 21.0)
+    assert not node._prepared_speed_compatible(plan, 21.01)
+
+
 def test_quintic_shift_has_fixed_endpoints():
     assert quintic_blend(0.0) == 0.0
     assert quintic_blend(1.0) == 1.0
@@ -493,11 +517,15 @@ def test_overlapping_observations_are_checked_individually():
         box(11.0, 13.0, -1.0, 1.0), observations) is None
 
 
-def test_rejects_candidate_when_actual_speed_cannot_reach_twenty_before_shift():
+def test_fast_candidate_is_prepared_but_cannot_activate_before_deceleration():
     generator = StaticAvoidancePathGenerator()
-    assert generator.plan(
+    plan = generator.plan(
         {'left': StraightLanePair()}, 0.0, 60.0,
-        [box(78.0, 84.0, -1.0, 1.0)], road(), 60.0) is None
+        [box(78.0, 84.0, -1.0, 1.0)], road(), 60.0)
+    node = object.__new__(StaticAvoidanceNode)
+
+    assert plan is not None
+    assert not node._prepared_speed_compatible(plan, 60.0)
 
 
 def test_handoff_requires_clear_original_lane_body_corridor():

@@ -32,7 +32,7 @@ from edgenode_perception.pose_history import PoseHistory
 
 from .high_body_obstacles import HighBodyObstacleDetector
 from .dynamic_static_selection import ExactStaticTargetSelector
-from .planner import StaticAvoidancePathGenerator
+from .planner import StaticAvoidancePathGenerator, StaticAvoidancePlan
 from .reference_path import ReferenceLanePair, reference_slice, resolve_route_index
 
 
@@ -108,6 +108,7 @@ def newest_motion_pair(
 
 class StaticAvoidanceNode(Node):
     _PREPARED_ENTRY_TRACKING_LIMIT_M = 0.15
+    _PREPARED_SPEED_TOLERANCE_KMH = 1.0
 
     """Publish a retained positive-speed candidate, or publish no command."""
 
@@ -953,6 +954,10 @@ class StaticAvoidanceNode(Node):
                 and self._prepared_entry_compatible(
                     prepared.plan, station, pose)
             ):
+                if not self._prepared_speed_compatible(
+                        prepared.plan, self.motion_speed_kmh):
+                    self._publish_approach()
+                    return
                 plan = self.generator.extend_return(
                     prepared.plan, prepared.pair, station, obstacles,
                     self.road, target,
@@ -1131,6 +1136,14 @@ class StaticAvoidanceNode(Node):
             and heading_error <= self._handoff_heading_tolerance_rad
         )
 
+    def _prepared_speed_compatible(self, plan, speed_kmh):
+        return (
+            isinstance(plan, StaticAvoidancePlan)
+            and math.isfinite(speed_kmh)
+            and speed_kmh
+            <= plan.target_speed_kmh + self._PREPARED_SPEED_TOLERANCE_KMH
+        )
+
     @staticmethod
     def _phase(plan, station):
         profile = plan.profile
@@ -1195,9 +1208,17 @@ class StaticAvoidanceNode(Node):
         message.generation = self.generation
         message.path = deepcopy(source.path)
         message.path.header = message.header
+        source_speed = float(source.target_speed_kmh)
+        if (
+            bool(source.path_obstacle_detected)
+            and not bool(source.common_stop)
+            and self.nominal_speed_kmh is not None
+            and math.isfinite(float(self.nominal_speed_kmh))
+            and float(self.nominal_speed_kmh) > 0.0
+        ):
+            source_speed = float(self.nominal_speed_kmh)
         message.target_speed_kmh = min(
-            float(source.target_speed_kmh),
-            float(self.generator.config.avoidance_speed_kmh))
+            source_speed, float(self.generator.config.avoidance_speed_kmh))
         if self.prepared is not None:
             station = self.prepared.pair.original_index.project(
                 self.motion_pose[:2])

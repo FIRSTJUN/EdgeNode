@@ -90,15 +90,24 @@ class BehaviorManagerNode(Node):
             target_speed_kmh=float(message.target_speed_kmh),
             received_ns=self._now_ns(),
             handoff_ready=bool(message.handoff_ready),
+            motion_ready=message.control_state in (
+                'STATIC_CLASSIFICATION_APPROACH', 'STATIC_AVOIDANCE'),
         ))
-        if selected == STATIC and approach and bool(message.valid):
-            if selected != before:
-                self._publish_selection(message.reason or 'STATIC_SELECTED')
-            # The approach candidate is A's current path with only a positive
-            # obstacle speed cap.  Its copied zero target must remain able to
-            # carry A's path-specific stop while C finishes classification.
-            if not self._normal_common_stop or message.target_speed_kmh <= 0.05:
+        if approach:
+            # A path-obstacle stop must not terminate a static-avoidance
+            # acquisition run.  Common sensor/drive/goal stops still retain
+            # priority while B keeps the copied path at approach speed.
+            if (
+                selected == STATIC
+                and bool(message.valid)
+                and (not self._normal_common_stop
+                     or message.target_speed_kmh <= 0.05)
+            ):
+                if selected != before:
+                    self._publish_selection(
+                        message.reason or 'STATIC_APPROACH_SELECTED')
                 self.plan_pub.publish(message)
+            return
         elif selected == STATIC and bool(message.active) and bool(message.valid):
             if selected != before:
                 self._publish_selection(message.reason or 'STATIC_SELECTED')
