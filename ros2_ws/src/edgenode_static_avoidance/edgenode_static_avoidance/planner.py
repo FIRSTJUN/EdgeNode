@@ -10,7 +10,7 @@ from edgenode_planning.avoidance_geometry import swept_body
 from edgenode_planning.lattice_path import curvatures
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
 
-from .path_shifter import ShiftProfile, generate_shifted_path
+from .path_shifter import ShiftedPath, ShiftProfile, generate_shifted_path
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,7 @@ class StaticAvoidanceConfig:
     avoidance_speed_kmh: float = 20.0
     approach_deceleration_mps2: float = 4.0
     lateral_acceleration_limit_mps2: float = 1.2
+    tracking_lateral_acceleration_limit_mps2: float = 3.0
     braking_delay_s: float = 1.6
     braking_margin_m: float = 2.0
     max_wheel_angle_rad: float = 0.610865
@@ -52,6 +53,7 @@ class StaticAvoidancePlan:
     minimum_clearance_m: float
     swept_solids: tuple
     swept_shapes: tuple
+    lane_hops: int = 1
 
 
 class StaticAvoidancePathGenerator:
@@ -64,6 +66,17 @@ class StaticAvoidancePathGenerator:
         self.body = body or morai_sonata_collision_envelope()
 
     def plan(
+        self, lane_pairs, ego_station_m, ego_speed_kmh, obstacles,
+        drivable_area, nominal_target_speed_kmh, boundary_reason=None,
+        target_obstacles=None,
+    ):
+        candidates = self.plan_candidates(
+            lane_pairs, ego_station_m, ego_speed_kmh, obstacles,
+            drivable_area, nominal_target_speed_kmh, boundary_reason,
+            target_obstacles)
+        return candidates[0] if candidates else None
+
+    def plan_candidates(
         self, lane_pairs, ego_station_m, ego_speed_kmh, obstacles,
         drivable_area, nominal_target_speed_kmh, boundary_reason=None,
         target_obstacles=None,
@@ -95,23 +108,29 @@ class StaticAvoidancePathGenerator:
             target_index, obstacle_start_m, obstacle_end_m,
             target_occupancies,
         ) = target
+        validation_obstacles = tuple(obstacles) + tuple(target_occupancies)
+        obstacle_geometry = self._obstacle_union(validation_obstacles)
+        if obstacle_geometry is None:
+            return None
 
         candidates = []
         for side, lane_pair in lane_pairs.items():
-            candidate = self._candidate(
-                side, lane_pair, ego_station_m, ego_speed_kmh, obstacles,
-                drivable_area, nominal_target_speed_kmh,
-                target_index, obstacle_start_m, obstacle_end_m,
-                boundary_reason, target_occupancies)
-            if candidate is not None:
-                candidates.append(candidate)
+            profiles = self._lattice_profiles(
+                lane_pair, ego_station_m, ego_speed_kmh,
+                obstacle_start_m, obstacle_end_m,
+                validation_obstacles)
+            for profile in profiles:
+                candidate = self._validated_profile(
+                    side, lane_pair, profile, ego_station_m,
+                    validation_obstacles, obstacle_geometry,
+                    drivable_area, nominal_target_speed_kmh,
+                    target_index, boundary_reason)
+                if candidate is not None:
+                    candidates.append(candidate)
         if not candidates:
             return None
-        return max(
-            candidates,
-            key=lambda plan: (plan.minimum_clearance_m, -abs(
-                plan.profile.entry_end_m - plan.profile.entry_start_m),
-                plan.side == 'left'))
+        return tuple(sorted(
+            candidates, key=self._initial_candidate_rank, reverse=True))
 
     def _nearest_path_obstacle(self, lane_pair, ego_station_m, targets):
         cfg = self.config
@@ -147,42 +166,178 @@ class StaticAvoidancePathGenerator:
             matches, key=lambda row: (row[0], row[1], row[2]))
         return index, obstacle_start_m, obstacle_end_m, occupancy
 
-    def _candidate(
-        self, side, lane_pair, ego_station_m, ego_speed_kmh, obstacles,
-        drivable_area, nominal_target_speed_kmh,
-        target_index, obstacle_start_m, obstacle_end_m,
-        boundary_reason, target_occupancies,
+    def _lattice_profiles(
+        self, lane_pair, ego_station_m, ego_speed_kmh,
+        obstacle_start_m, obstacle_end_m, obstacles,
     ):
         cfg = self.config
-        validation_obstacles = tuple(obstacles) + tuple(target_occupancies)
         row = lane_pair.at(0.5 * (obstacle_start_m + obstacle_end_m))
         if row is None:
-            return None
+            return ()
         shift_m = abs(float(row['separation']))
         if not math.isfinite(shift_m) or shift_m <= self.body.width_m * 0.5:
-            return None
-
-        transition_m = self._transition_distance(shift_m)
+            return ()
         entry_end_m = (
-            obstacle_start_m - self._front_extent_m - cfg.longitudinal_margin_m)
-        entry_start_m = entry_end_m - transition_m
-        return_start_m = self._return_start(obstacle_end_m)
-        return_end_m = return_start_m + transition_m
-        if entry_start_m < ego_station_m + cfg.minimum_prepare_m:
-            return None
+            obstacle_start_m - self._front_extent_m
+            - cfg.longitudinal_margin_m)
+        entry_lengths = self._transition_lengths(
+            shift_m, ego_speed_kmh, include_comfort=True)
+        return_pairs = self._return_pairs(
+            lane_pair, ego_station_m, obstacle_end_m,
+            shift_m, obstacles)
+        profiles = []
+        seen = set()
+        for entry_length_m in entry_lengths:
+            entry_start_m = entry_end_m - entry_length_m
+            if entry_start_m < ego_station_m + cfg.minimum_prepare_m:
+                continue
+            for return_start_m, return_end_m in return_pairs:
+                key = (
+                    round(entry_start_m, 6), round(entry_end_m, 6),
+                    round(return_start_m, 6), round(return_end_m, 6))
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    profiles.append(ShiftProfile(
+                        entry_start_m, entry_end_m,
+                        return_start_m, return_end_m))
+                except ValueError:
+                    continue
+        return tuple(profiles)
+
+    def _transition_lengths(
+        self, shift_m, current_speed_kmh, *, include_comfort,
+    ):
+        cfg = self.config
+        steering_limit = math.tan(
+            cfg.max_wheel_angle_rad * cfg.max_front_steer_normalized
+        ) / self.body.wheelbase_m
+        steering_m = math.sqrt(
+            self._QUINTIC_SECOND_DERIVATIVE_MAX * shift_m
+            / steering_limit)
+        current_mps = max(0.0, current_speed_kmh) / 3.6
+        tracking_m = current_mps * math.sqrt(
+            self._QUINTIC_SECOND_DERIVATIVE_MAX * shift_m
+            / cfg.tracking_lateral_acceleration_limit_mps2)
+        spacing = cfg.path_spacing_m
+        physical_m = spacing * math.ceil(
+            max(steering_m, tracking_m, spacing) / spacing - 1e-9)
+        lengths = {physical_m}
+        if include_comfort:
+            lengths.add(self._transition_distance(shift_m))
+        return tuple(sorted(lengths, reverse=True))
+
+    def _obstacle_intervals(
+        self, lane_pair, ego_station_m, obstacles,
+    ):
+        cfg = self.config
+        horizon = min(
+            getattr(lane_pair, 'original_length', lane_pair.length),
+            ego_station_m + cfg.detection_horizon_m)
+        padding = self.body.width_m * 0.5 + cfg.obstacle_margin_m
+        intervals = []
+        for obstacle in obstacles:
+            center = obstacle.centroid
+            station = lane_pair.original_index.project(center.coords[0])
+            row = lane_pair.at(min(max(0.0, station), lane_pair.length))
+            if row is None:
+                continue
+            original, tangent = row['original']
+            lateral = (
+                tangent[0] * (center.y - original[1])
+                - tangent[1] * (center.x - original[0]))
+            separation = float(row['separation'])
+            low = min(0.0, separation) - padding
+            high = max(0.0, separation) + padding
+            if lateral < low or lateral > high:
+                continue
+            stations = [
+                lane_pair.original_index.project(point)
+                for point in obstacle.exterior.coords
+            ]
+            if not stations or not all(math.isfinite(value) for value in stations):
+                continue
+            start_m = max(ego_station_m, min(stations))
+            end_m = min(horizon, max(stations))
+            if end_m >= ego_station_m and end_m >= start_m:
+                intervals.append((start_m, end_m))
+        merged = []
+        for start_m, end_m in sorted(intervals):
+            if merged and start_m <= merged[-1][1] + cfg.path_spacing_m:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end_m))
+            else:
+                merged.append((start_m, end_m))
+        return tuple(merged)
+
+    def _return_pairs(
+        self, lane_pair, ego_station_m, target_end_m,
+        shift_m, obstacles,
+    ):
+        cfg = self.config
+        spacing = cfg.path_spacing_m
+        natural_m = self._transition_distance(shift_m)
+        minimum_m = self._transition_lengths(
+            shift_m, 0.0, include_comfort=False)[0]
+        intervals = self._obstacle_intervals(
+            lane_pair, ego_station_m, obstacles)
+        starts = {
+            spacing * math.ceil(target_end_m / spacing - 1e-9),
+            self._return_start(target_end_m),
+        }
+        for _, end_m in intervals:
+            if end_m > target_end_m + spacing:
+                starts.add(spacing * math.ceil(end_m / spacing - 1e-9))
+                starts.add(self._return_start(end_m))
+        pairs = set()
         original_length = getattr(
             lane_pair, 'original_length', lane_pair.length)
-        if (
-            return_end_m > lane_pair.length
-            or return_end_m + cfg.post_return_m > original_length
-        ):
-            return None
+        for start_m in sorted(starts):
+            if start_m <= ego_station_m or start_m > lane_pair.length:
+                continue
+            ends = {start_m + natural_m}
+            for obstacle_start_m, _ in intervals:
+                deadline_m = spacing * math.floor(
+                    (obstacle_start_m - self._front_extent_m
+                     - cfg.obstacle_margin_m) / spacing + 1e-9)
+                if start_m + minimum_m <= deadline_m < start_m + natural_m:
+                    ends.add(deadline_m)
+            for end_m in ends:
+                if (
+                    end_m <= lane_pair.length + 1e-9
+                    and end_m + cfg.post_return_m
+                    <= original_length + 1e-9
+                ):
+                    pairs.add((start_m, end_m))
+        return tuple(sorted(pairs))
 
-        profile = ShiftProfile(
-            entry_start_m, entry_end_m, return_start_m, return_end_m)
-        path = generate_shifted_path(
-            lane_pair, profile, max(0.0, ego_station_m - 2.0),
-            return_end_m + cfg.post_return_m, cfg.path_spacing_m)
+    def _validated_profile(
+        self, side, lane_pair, profile, ego_station_m,
+        obstacles, obstacle_geometry, drivable_area,
+        nominal_target_speed_kmh, target_index,
+        boundary_reason,
+    ):
+        cfg = self.config
+        try:
+            path = generate_shifted_path(
+                lane_pair, profile, max(0.0, ego_station_m - 2.0),
+                profile.return_end_m + cfg.post_return_m,
+                cfg.path_spacing_m)
+        except ValueError:
+            return None
+        return self._validated_path(
+            side, lane_pair, profile, path, ego_station_m,
+            obstacle_geometry, drivable_area,
+            nominal_target_speed_kmh, target_index,
+            boundary_reason)
+
+    def _validated_path(
+        self, side, lane_pair, profile, path, ego_station_m,
+        obstacle_geometry, drivable_area,
+        nominal_target_speed_kmh, target_index,
+        boundary_reason,
+    ):
+        cfg = self.config
         path_poses = self._poses(path.points)
         if path_poses is None:
             return None
@@ -201,8 +356,7 @@ class StaticAvoidancePathGenerator:
             3.6 * math.sqrt(
                 cfg.lateral_acceleration_limit_mps2 / maximum_curvature))
         avoidance_speed_kmh = min(cfg.avoidance_speed_kmh, curve_speed_kmh)
-        obstacle_geometry = self._obstacle_union(validation_obstacles)
-        if obstacle_geometry is None:
+        if avoidance_speed_kmh <= 0.0:
             return None
         validated = self._validate_candidate_sweeps(
             path_poses, obstacle_geometry, drivable_area, boundary_reason)
@@ -210,8 +364,8 @@ class StaticAvoidancePathGenerator:
             return None
         swept_solids, swept_shapes, clearance = validated
         target_speed = self._target_speed(
-            ego_station_m, entry_start_m, nominal_target_speed_kmh,
-            avoidance_speed_kmh)
+            ego_station_m, profile.entry_start_m,
+            nominal_target_speed_kmh, avoidance_speed_kmh)
         if target_speed <= 0.0:
             return None
         return StaticAvoidancePlan(
@@ -224,6 +378,17 @@ class StaticAvoidancePathGenerator:
             minimum_clearance_m=clearance,
             swept_solids=tuple(swept_solids),
             swept_shapes=tuple(swept_shapes),
+            lane_hops=max(1, int(getattr(lane_pair, 'hops', 1))),
+        )
+
+    @staticmethod
+    def _initial_candidate_rank(plan):
+        return (
+            -plan.lane_hops,
+            plan.target_speed_kmh,
+            plan.minimum_clearance_m,
+            -plan.profile.return_end_m,
+            plan.side.startswith('left'),
         )
 
     def extend_return(
@@ -314,7 +479,336 @@ class StaticAvoidancePathGenerator:
             minimum_clearance_m=clearance,
             swept_solids=tuple(swept_solids),
             swept_shapes=tuple(swept_shapes),
+            lane_hops=plan.lane_hops,
         )
+
+    def replan_returns(
+        self, plan, lane_pair, ego_station_m, ego_speed_kmh,
+        obstacles, drivable_area, nominal_target_speed_kmh,
+        target=None, boundary_reason=None,
+    ):
+        """Rebuild return nodes from the latest occupancy without changing entry."""
+        if (
+            not isinstance(plan, StaticAvoidancePlan)
+            or lane_pair is None
+            or not all(math.isfinite(value) for value in (
+                ego_station_m, ego_speed_kmh, nominal_target_speed_kmh))
+            or not self._valid_obstacles(tuple(obstacles))
+        ):
+            return ()
+        occupancies = ()
+        target_end_m = plan.profile.return_start_m
+        if target is not None:
+            records = self._target_records((target,))
+            if not records:
+                return ()
+            _, occupancies = records[0]
+            target_stations = [
+                lane_pair.original_index.project(point)
+                for obstacle in occupancies
+                for point in obstacle.exterior.coords
+            ]
+            if not target_stations or not all(
+                    math.isfinite(value) for value in target_stations):
+                return ()
+            target_end_m = max(target_stations)
+        validation_obstacles = tuple(obstacles) + tuple(occupancies)
+        obstacle_geometry = self._obstacle_union(validation_obstacles)
+        if obstacle_geometry is None:
+            return ()
+        sample_station = min(
+            lane_pair.length,
+            max(0.0, 0.5 * (
+                plan.profile.entry_end_m + plan.profile.return_start_m)))
+        row = lane_pair.at(sample_station)
+        if row is None:
+            return ()
+        shift_m = abs(float(row['separation']))
+        pairs = self._return_pairs(
+            lane_pair, ego_station_m, target_end_m,
+            shift_m, validation_obstacles)
+        pairs = tuple(sorted(set(pairs + ((
+            plan.profile.return_start_m,
+            plan.profile.return_end_m),))))
+        candidates = []
+        for return_start_m, return_end_m in pairs:
+            if return_start_m <= ego_station_m + self.config.path_spacing_m:
+                continue
+            try:
+                profile = ShiftProfile(
+                    plan.profile.entry_start_m,
+                    plan.profile.entry_end_m,
+                    return_start_m, return_end_m)
+            except ValueError:
+                continue
+            candidate = self._validated_profile(
+                plan.side, lane_pair, profile, ego_station_m,
+                validation_obstacles, obstacle_geometry,
+                drivable_area, nominal_target_speed_kmh,
+                plan.target_obstacle_index, boundary_reason)
+            if candidate is not None:
+                candidates.append(candidate)
+        return tuple(sorted(
+            candidates,
+            key=lambda candidate: (
+                candidate.minimum_clearance_m,
+                candidate.target_speed_kmh,
+                -candidate.profile.return_end_m),
+            reverse=True))
+
+    def replan_from_pose(
+        self, plan, lane_pair, pose, ego_station_m, ego_speed_kmh,
+        obstacles, drivable_area, nominal_target_speed_kmh,
+        target=None, boundary_reason=None, side=None,
+    ):
+        """Build a new legal-lane entry beginning at the measured ego pose."""
+        if (
+            not isinstance(plan, StaticAvoidancePlan)
+            or lane_pair is None
+            or len(pose) < 3
+            or not all(math.isfinite(value) for value in (
+                pose[0], pose[1], pose[2], ego_station_m,
+                ego_speed_kmh, nominal_target_speed_kmh))
+            or ego_speed_kmh < 0.0
+            or not self._valid_obstacles(tuple(obstacles))
+        ):
+            return ()
+
+        if target is None:
+            records = self._target_records(tuple(obstacles))
+            nearest = self._nearest_path_obstacle(
+                lane_pair, ego_station_m, records)
+            if nearest is None:
+                return ()
+            _, target_start_m, target_end_m, occupancies = nearest
+        else:
+            records = self._target_records((target,))
+            if not records:
+                return ()
+            _, occupancies = records[0]
+            target_stations = [
+                lane_pair.original_index.project(point)
+                for obstacle in occupancies
+                for point in obstacle.exterior.coords
+            ]
+            if not target_stations or not all(
+                    math.isfinite(value) for value in target_stations):
+                return ()
+            target_start_m = min(target_stations)
+            target_end_m = max(target_stations)
+
+        validation_obstacles = tuple(obstacles) + tuple(occupancies)
+        obstacle_geometry = self._obstacle_union(validation_obstacles)
+        row = lane_pair.at(ego_station_m)
+        if obstacle_geometry is None or row is None:
+            return ()
+        full_shift_m = abs(float(row['separation']))
+        target_point, target_tangent = row['adjacent']
+        remaining_shift_m = math.dist(pose[:2], target_point[:2])
+        if not all(math.isfinite(value) for value in (
+                full_shift_m, remaining_shift_m)) or full_shift_m <= 0.0:
+            return ()
+
+        cfg = self.config
+        spacing = cfg.path_spacing_m
+        entry_deadline_m = (
+            target_start_m - self._front_extent_m
+            - cfg.longitudinal_margin_m)
+        available_m = entry_deadline_m - ego_station_m
+        if available_m < spacing:
+            return ()
+        speed_mps = ego_speed_kmh / 3.6
+        steering_limit = math.tan(
+            cfg.max_wheel_angle_rad * cfg.max_front_steer_normalized
+        ) / self.body.wheelbase_m
+        tracking_limit = (
+            math.inf if speed_mps <= 1e-9 else
+            cfg.tracking_lateral_acceleration_limit_mps2
+            / (speed_mps * speed_mps))
+        curvature_limit = min(steering_limit, tracking_limit)
+        target_heading = math.atan2(target_tangent[1], target_tangent[0])
+        heading_error = abs(math.atan2(
+            math.sin(target_heading - pose[2]),
+            math.cos(target_heading - pose[2])))
+        heading_distance_m = (
+            0.0 if heading_error <= 1e-9 else
+            heading_error / max(curvature_limit, 1e-9))
+        lengths = {
+            spacing * math.ceil(
+                max(length, heading_distance_m, spacing) / spacing - 1e-9)
+            for length in self._transition_lengths(
+                max(remaining_shift_m, spacing * 0.1),
+                ego_speed_kmh, include_comfort=True)
+        }
+        lengths.add(spacing * math.floor(available_m / spacing + 1e-9))
+
+        return_pairs = self._return_pairs(
+            lane_pair, ego_station_m, target_end_m,
+            full_shift_m, validation_obstacles)
+        selected_side = plan.side if side is None else side
+        candidates = []
+        for entry_length_m in sorted(lengths, reverse=True):
+            entry_end_m = ego_station_m + entry_length_m
+            if entry_end_m > entry_deadline_m + 1e-9:
+                continue
+            length_candidates = []
+            for return_start_m, return_end_m in return_pairs:
+                try:
+                    profile = ShiftProfile(
+                        ego_station_m, entry_end_m,
+                        return_start_m, return_end_m)
+                    path = self._pose_anchored_path(
+                        lane_pair, profile, pose)
+                except ValueError:
+                    continue
+                candidate = self._validated_path(
+                    selected_side, lane_pair, profile, path,
+                    ego_station_m, obstacle_geometry, drivable_area,
+                    nominal_target_speed_kmh,
+                    plan.target_obstacle_index, boundary_reason)
+                if candidate is not None:
+                    length_candidates.append(candidate)
+            if length_candidates:
+                candidates.extend(length_candidates)
+                break
+        return tuple(sorted(
+            candidates,
+            key=lambda candidate: (
+                candidate.minimum_clearance_m,
+                candidate.target_speed_kmh,
+                -candidate.lane_hops,
+                -candidate.profile.return_end_m),
+            reverse=True))
+
+    def _pose_anchored_path(self, lane_pair, profile, pose):
+        cfg = self.config
+        path = generate_shifted_path(
+            lane_pair, profile, profile.entry_start_m,
+            profile.return_end_m + cfg.post_return_m,
+            cfg.path_spacing_m)
+        end_row = lane_pair.at(profile.entry_end_m)
+        if end_row is None:
+            raise ValueError('adjacent lane unavailable at entry end')
+        end_point, end_tangent = end_row['adjacent']
+        length_m = profile.entry_end_m - profile.entry_start_m
+        start_derivative = (
+            length_m * math.cos(pose[2]),
+            length_m * math.sin(pose[2]))
+        end_derivative = (
+            length_m * end_tangent[0],
+            length_m * end_tangent[1])
+        points = list(path.points)
+        for index, station_m in enumerate(path.stations_m):
+            if station_m > profile.entry_end_m + 1e-9:
+                break
+            fraction = (
+                (station_m - profile.entry_start_m) / length_m)
+            x, y = self._quintic_hermite_xy(
+                pose[:2], end_point[:2],
+                start_derivative, end_derivative, fraction)
+            base = points[index]
+            points[index] = (x, y) + tuple(base[2:])
+        return ShiftedPath(
+            tuple(points), path.stations_m, path.fractions)
+
+    @staticmethod
+    def _quintic_hermite_xy(start, end, start_derivative,
+                            end_derivative, fraction):
+        t = min(1.0, max(0.0, float(fraction)))
+        values = []
+        for p0, p1, d0, d1 in zip(
+                start, end, start_derivative, end_derivative):
+            delta = p1 - p0
+            a3 = 10.0 * delta - 6.0 * d0 - 4.0 * d1
+            a4 = -15.0 * delta + 8.0 * d0 + 7.0 * d1
+            a5 = 6.0 * delta - 3.0 * d0 - 3.0 * d1
+            values.append(
+                p0 + t * (d0 + t * t * (a3 + t * (a4 + t * a5))))
+        return tuple(values)
+
+    def revalidate_retained(
+        self, plan, obstacles, drivable_area, target=None,
+        boundary_reason=None,
+    ):
+        """Revalidate an unchanged alternate against the latest full geometry."""
+        if (
+            not isinstance(plan, StaticAvoidancePlan)
+            or not self._valid_obstacles(tuple(obstacles))
+        ):
+            return None
+        occupancies = ()
+        if target is not None:
+            records = self._target_records((target,))
+            if not records:
+                return None
+            _, occupancies = records[0]
+        obstacle_geometry = self._obstacle_union(
+            tuple(obstacles) + tuple(occupancies))
+        path_poses = self._poses(plan.points)
+        if obstacle_geometry is None or path_poses is None:
+            return None
+        validated = self._validate_candidate_sweeps(
+            path_poses, obstacle_geometry, drivable_area,
+            boundary_reason)
+        if validated is None:
+            return None
+        swept_solids, swept_shapes, clearance = validated
+        return StaticAvoidancePlan(
+            side=plan.side,
+            points=plan.points,
+            stations_m=plan.stations_m,
+            profile=plan.profile,
+            target_obstacle_index=plan.target_obstacle_index,
+            target_speed_kmh=plan.target_speed_kmh,
+            minimum_clearance_m=clearance,
+            swept_solids=tuple(swept_solids),
+            swept_shapes=tuple(swept_shapes),
+            lane_hops=plan.lane_hops,
+        )
+
+    def can_decelerate_before_return(
+        self, plan, ego_station_m, ego_speed_kmh,
+    ):
+        """Require the variant's curvature speed before its return begins."""
+        if (
+            not isinstance(plan, StaticAvoidancePlan)
+            or not all(math.isfinite(value) for value in (
+                ego_station_m, ego_speed_kmh,
+            ))
+            or ego_speed_kmh < 0.0
+            or ego_station_m >= plan.profile.return_start_m
+        ):
+            return False
+        cfg = self.config
+        current_mps = ego_speed_kmh / 3.6
+        target_mps = plan.target_speed_kmh / 3.6
+        braking_m = max(
+            0.0,
+            (current_mps * current_mps - target_mps * target_mps)
+            / (2.0 * cfg.approach_deceleration_mps2))
+        required_m = (
+            current_mps * cfg.braking_delay_s
+            + braking_m
+            + cfg.braking_margin_m)
+        return plan.profile.return_start_m - ego_station_m >= required_m
+
+    def tracking_acceleration_safe(self, plan, speed_kmh):
+        """Check the whole alternate at the measured switch speed."""
+        if (
+            not isinstance(plan, StaticAvoidancePlan)
+            or not math.isfinite(speed_kmh)
+            or speed_kmh < 0.0
+        ):
+            return False
+        try:
+            maximum_curvature = max(
+                map(abs, curvatures(plan.points)), default=0.0)
+        except ValueError:
+            return False
+        speed_mps = speed_kmh / 3.6
+        return (
+            speed_mps * speed_mps * maximum_curvature
+            <= self.config.tracking_lateral_acceleration_limit_mps2 + 1e-9)
 
     def target_speed(self, plan, ego_station_m, nominal_target_speed_kmh):
         """Positive speed envelope; it never creates a stop target."""
@@ -367,21 +861,30 @@ class StaticAvoidancePathGenerator:
 
     def remaining_path_clear(self, plan, ego_station_m, obstacles):
         """Validate the retained path against the newest complete footprint frame."""
+        return self.remaining_path_conflict(
+            plan, ego_station_m, obstacles) is None
+
+    def remaining_path_conflict(self, plan, ego_station_m, obstacles):
+        """Return the first measured polygon intersecting the retained sweep."""
         if not isinstance(plan, StaticAvoidancePlan) or not math.isfinite(ego_station_m):
-            return False
+            return ('INVALID_PLAN',)
         obstacles = tuple(obstacles)
         if not self._valid_obstacles(obstacles):
-            return False
-        obstacle_geometry = self._obstacle_union(obstacles)
-        if obstacle_geometry is None:
-            return False
+            return ('INVALID_OBSTACLE_FRAME',)
         start_m = ego_station_m - self._rear_extent_m
-        for end_m, shape in zip(plan.stations_m[1:], plan.swept_shapes):
+        for segment, (end_m, shape) in enumerate(zip(
+                plan.stations_m[1:], plan.swept_shapes)):
             if end_m < start_m:
                 continue
-            if self._geometry_clearance(shape, obstacle_geometry) is None:
-                return False
-        return True
+            for obstacle_index, obstacle in enumerate(obstacles):
+                if self._geometry_clearance(shape, obstacle) is None:
+                    return (
+                        'SWEEP_INTERSECTION', segment, float(end_m),
+                        obstacle_index,
+                        tuple(round(value, 3) for value in shape.bounds),
+                        tuple(round(value, 3) for value in obstacle.bounds),
+                    )
+        return None
 
     def handoff_path_clear(
         self, lane_pair, ego_station_m, obstacles, drivable_area,

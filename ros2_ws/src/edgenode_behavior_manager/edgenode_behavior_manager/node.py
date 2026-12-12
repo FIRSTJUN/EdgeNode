@@ -32,6 +32,7 @@ class BehaviorManagerNode(Node):
 
         self._normal = None
         self._normal_common_stop = False
+        self._approach_override_active = False
         self._awaiting_normal_after_handoff = False
         self.create_subscription(
             BehaviorPlan, '/behavior/normal/plan', self._normal_plan, 10)
@@ -71,6 +72,13 @@ class BehaviorManagerNode(Node):
             if message.common_stop and message.target_speed_kmh <= 0.05:
                 self.plan_pub.publish(message)
             return
+        if self._approach_override_active:
+            # Keep A selected so it refreshes and checks its normal path.
+            # A's collision/common zero target keeps immediate authority;
+            # only positive A output is replaced by B's lower approach cap.
+            if message.target_speed_kmh <= 0.05:
+                self.plan_pub.publish(message)
+            return
         if self._awaiting_normal_after_handoff:
             if message.common_stop:
                 self.plan_pub.publish(message)
@@ -90,25 +98,29 @@ class BehaviorManagerNode(Node):
             target_speed_kmh=float(message.target_speed_kmh),
             received_ns=self._now_ns(),
             handoff_ready=bool(message.handoff_ready),
-            motion_ready=message.control_state in (
-                'STATIC_CLASSIFICATION_APPROACH', 'STATIC_AVOIDANCE'),
+            motion_ready=message.control_state == 'STATIC_AVOIDANCE',
         ))
         if approach:
-            # A path-obstacle stop must not terminate a static-avoidance
-            # acquisition run.  Common sensor/drive/goal stops still retain
-            # priority while B keeps the copied path at approach speed.
-            if (
-                selected == STATIC
+            # Approach is an A-path speed override, not a B-path handoff.
+            # Keeping A selected prevents its live path/safety refresh from
+            # freezing while classification and candidate planning finish.
+            usable = (
+                bool(message.active)
                 and bool(message.valid)
-                and (not self._normal_common_stop
-                     or message.target_speed_kmh <= 0.05)
-            ):
-                if selected != before:
-                    self._publish_selection(
-                        message.reason or 'STATIC_APPROACH_SELECTED')
+                and len(message.path.poses) >= 2
+                and math.isfinite(float(message.target_speed_kmh))
+                and float(message.target_speed_kmh) > 0.05
+            )
+            if usable:
+                self._approach_override_active = True
+            normal_stop = bool(
+                self._normal is not None
+                and float(self._normal[0].target_speed_kmh) <= 0.05)
+            if usable and not normal_stop:
                 self.plan_pub.publish(message)
             return
-        elif selected == STATIC and bool(message.active) and bool(message.valid):
+        self._approach_override_active = False
+        if selected == STATIC and bool(message.active) and bool(message.valid):
             if selected != before:
                 self._publish_selection(message.reason or 'STATIC_SELECTED')
             # A's existing common stop authority has priority until a newer
