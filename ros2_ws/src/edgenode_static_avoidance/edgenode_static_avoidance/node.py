@@ -927,7 +927,9 @@ class StaticAvoidanceNode(Node):
                 self._classification_hold_until_ns = max(
                     self._classification_hold_until_ns,
                     steady_ns + 2 * self._timeout_ns)
-            if self.active is None and not classified_targets:
+            if self.active is None and self.prepared is not None:
+                classified_targets = ()
+            elif self.active is None and not classified_targets:
                 status = self.sensor.matched[0]
                 classification_state = self._dynamic_selector.classification_state(
                     now_ns, time.monotonic_ns(), status['source_stamp_ns'],
@@ -989,10 +991,6 @@ class StaticAvoidanceNode(Node):
             entry_compatible = self._prepared_entry_compatible(
                 prepared.plan, station, pose)
             if entry_compatible:
-                if not self._prepared_speed_compatible(
-                        prepared.plan, self.motion_speed_kmh):
-                    self._publish_approach()
-                    return
                 if target is None:
                     plan = self.generator.revalidate_retained(
                         prepared.plan, obstacles, self.road,
@@ -1393,14 +1391,6 @@ class StaticAvoidanceNode(Node):
         message.target_speed_kmh = min(
             float(source.target_speed_kmh),
             float(self.generator.config.avoidance_speed_kmh))
-        if self.prepared is not None:
-            station = self.prepared.pair.original_index.project(
-                self.motion_pose[:2])
-            pending_speed = self.generator.pending_approach_speed(
-                self.prepared.plan, station, message.target_speed_kmh)
-            if pending_speed is not None:
-                message.target_speed_kmh = min(
-                    message.target_speed_kmh, pending_speed)
         message.active = bool(
             message.target_speed_kmh > 0.05
             and len(message.path.poses) >= 2)

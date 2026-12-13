@@ -354,7 +354,8 @@ class StaticAvoidancePathGenerator:
         curve_speed_kmh = (
             math.inf if maximum_curvature <= 1e-9 else
             3.6 * math.sqrt(
-                cfg.lateral_acceleration_limit_mps2 / maximum_curvature))
+                cfg.tracking_lateral_acceleration_limit_mps2
+                / maximum_curvature))
         avoidance_speed_kmh = min(cfg.avoidance_speed_kmh, curve_speed_kmh)
         if avoidance_speed_kmh <= 0.0:
             return None
