@@ -4900,6 +4900,17 @@ class DynamicPlanner(Static20Planner):
                 current_raw_collision_safety_preserved=True)
             if (self.dynamic is None and self.state in
                     ('AVOID_ENTRY','AVOID_HOLD','RETURN')):
+                if (getattr(self,'_fixed_scenario_active',None) is not None
+                        and kwargs.get('observation_valid',False)):
+                    # The recorded static maneuver consumes fresh raw LiDAR
+                    # directly. A gap in the dynamic traffic tracker must not
+                    # replace that already committed B path with a 0 km/h D
+                    # hold; stale raw perception still follows the unchanged
+                    # safety-stop branch below.
+                    static_kwargs=dict(kwargs)
+                    static_kwargs.pop('tracker_session_id',None)
+                    return self._run_static_plan(reference,groups,pose,value,
+                        route_waypoints,static_kwargs)
                 return self._hold_committed_static_tracking_gap(
                     reference,groups,pose,value,route_waypoints,kwargs,age)
             if self.dynamic is None and self.state=='NORMAL':
@@ -4924,6 +4935,46 @@ class DynamicPlanner(Static20Planner):
         kwargs['tracker_session_id']=value.get('tracker_session_id')
         static_kwargs=dict(kwargs)
         static_kwargs.pop('tracker_session_id',None)
+        # A configured fixed-demo static maneuver owns its recorded approach,
+        # path and return.  Do this before UNKNOWN/MOVING classification can
+        # route the same parked actor into dynamic FOLLOW warmup.  B still
+        # receives every live raw group and reruns its unchanged body, map,
+        # boundary and Phase-A normal-safety checks on every cycle.
+        fixed_status=(self.fixed_scenario_status(
+            static_kwargs.get('global_reference'),pose,
+            static_kwargs.get('speed_kmh',0.))
+            if self.dynamic is None else None)
+        if (fixed_status is not None and not fixed_status['active'] and
+                not fixed_status['ready']):
+            result=self._follow(reference,groups,pose,kwargs,
+                reason='D_FIXED_STATIC_APPROACH',normal_clear=True)
+            if result.get('blocked'):return result
+            cap=result.get('speed_cap_kmh')
+            result.update(active=True,
+                speed_cap_kmh=(fixed_status['target_speed_kmh']
+                    if cap is None else min(cap,
+                        fixed_status['target_speed_kmh'])),
+                fixed_static_scenario=dict(name=fixed_status['name'],
+                    phase='APPROACH',path_error_m=fixed_status['path_error_m'],
+                    approach_distance_m=fixed_status['approach_distance_m'],
+                    target_speed_kmh=fixed_status['target_speed_kmh']))
+            self.dynamic_debug=dict(result.get('dynamic_debug',{}))
+            self.dynamic_debug['fixed_static_scenario_owner']='APPROACH_A'
+            result['dynamic_debug']=self.dynamic_debug
+            return result
+        if fixed_status is not None:
+            result=self._run_static_plan(reference,groups,pose,value,
+                route_waypoints,static_kwargs)
+            self.dynamic_debug=dict(result.get('dynamic_debug',{}))
+            self.dynamic_debug['fixed_static_scenario_owner']='MANEUVER_B'
+            self.dynamic_debug['normal_scene_memory_timing_ms']=dict(
+                getattr(self.normal_guard.occupancy,'timing_ms',{}))
+            self.dynamic_debug['normal_safety_timing_ms']=dict(
+                getattr(self.normal_guard,'timing_ms',{}))
+            self.dynamic_debug['mapped_filter_timing_ms']=dict(
+                getattr(self,'_last_mapped_filter_timing_ms',{}))
+            result['dynamic_debug']=self.dynamic_debug
+            return result
         if self.dynamic is not None:self.dynamic_debug['admitted_rear_sources']=rear_sources
         # A missing/expired moving track is uncertainty, never a static target.
         # Phase E additionally prevents a one-frame far-face fragment of one
@@ -5186,6 +5237,12 @@ class DynamicPlanner(Static20Planner):
                             if ahead else 'D_TRAFFIC_BEHIND_KEEP_NATIVE'),
                         native_clear=not ahead,
                         normal_clear=normal_clear)
+                if self._fixed_scenarios:
+                    # Fixed-demo mode has no generic B search between the
+                    # recorded static windows. Keep the verified A path and
+                    # let D resume only when a real traffic target appears.
+                    return self._follow(reference,groups,pose,kwargs,
+                        reason='D_FIXED_DEMO_NORMAL_A',normal_clear=True)
                 result=self._run_static_plan(reference,groups,pose,value,
                     route_waypoints,static_kwargs)
                 self.dynamic_debug=dict(result.get('dynamic_debug',{}))

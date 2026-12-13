@@ -34,6 +34,10 @@ def generate_launch_description():
             default_value='/workspace/config/s4_d/planning_optimized_af.yaml'),
         DeclareLaunchArgument('tracking_profile_file',
             default_value='/workspace/config/s4_d/tracking_optimized_af.yaml'),
+        DeclareLaunchArgument('phase_b_normal_tracking_clearance_enabled',
+            default_value='true'),
+        DeclareLaunchArgument('fixed_static_scenario_manifest',
+            default_value=''),
         DeclareLaunchArgument('cruise_speed_kmh', default_value='60.0'),
         DeclareLaunchArgument('sharp_curve_speed_kmh', default_value='30.0'),
         DeclareLaunchArgument('avoidance_speed_kmh', default_value='20.0'),
@@ -112,6 +116,8 @@ def generate_launch_description():
     ]
     names = (
         'enable_drive', 'planning_profile_file', 'tracking_profile_file',
+        'phase_b_normal_tracking_clearance_enabled',
+        'fixed_static_scenario_manifest',
         'cruise_speed_kmh', 'sharp_curve_speed_kmh',
         'avoidance_speed_kmh', 'dynamic_avoidance_speed_kmh',
         'entry_speed_kmh', 'entry_command_speed_kmh',

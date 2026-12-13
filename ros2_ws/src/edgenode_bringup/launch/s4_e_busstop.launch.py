@@ -15,6 +15,10 @@ def generate_launch_description():
             default_value='/workspace/config/s4_d/planning_optimized_af.yaml'),
         DeclareLaunchArgument('tracking_profile_file',
             default_value='/workspace/config/s4_e/tracking_busstop_optimized.yaml'),
+        DeclareLaunchArgument('phase_b_normal_tracking_clearance_enabled',
+            default_value='true'),
+        DeclareLaunchArgument('fixed_static_scenario_manifest',
+            default_value=''),
         DeclareLaunchArgument('use_source_gps_velocity', default_value='true'),
         DeclareLaunchArgument('localization_trace_file', default_value=''),
         DeclareLaunchArgument('planning_callback_scheduling',
@@ -68,6 +72,8 @@ def generate_launch_description():
     ]
     forwarded = {name: LaunchConfiguration(name) for name in (
         'enable_drive', 'planning_profile_file', 'tracking_profile_file',
+        'phase_b_normal_tracking_clearance_enabled',
+        'fixed_static_scenario_manifest',
         'use_source_gps_velocity', 'localization_trace_file',
         'planning_callback_scheduling', 'planning_cpu_affinity',
         'obstacle_worker_cpu_isolation',

@@ -64,6 +64,7 @@ class TaggedPublisher:
             value['kinematic_time']=self.kinematic_time_provider(value.get('source_stamp_ns'))
         if self.body_parts_enabled:add_source_body_parts(value)
         if self.pair_fault_provider is not None:value['d_last_pair_failure']=self.pair_fault_provider()
+        message.data=json.dumps(value,allow_nan=False,separators=(',',':'));self.publisher.publish(message)
         if self.health_publisher is not None:
             frame=self.frame_provider()
             health={k:value.get(k) for k in ('source_stamp_ns','tracker_session_id','published_ns','ready','reason','implementation_sha256')}
@@ -85,7 +86,6 @@ class TaggedPublisher:
                     joined=pair_frame(frame,value)
                     self.atomic_publisher.publish(String(data=json.dumps(joined,allow_nan=False,separators=(',',':'))))
                     self.atomic_identity=identity
-        message.data=json.dumps(value,allow_nan=False,separators=(',',':'));self.publisher.publish(message)
 
 class RoadTrackingNode(DynamicTrackingNode):
     def __init__(self):
@@ -121,7 +121,7 @@ class RoadTrackingNode(DynamicTrackingNode):
         if body_parts not in ('disabled',BODY_PARTS_BASIS):raise ValueError('Unsupported D source body ownership')
         velocity_basis=self.get_parameter('d_relative_ego_velocity_basis').value
         if velocity_basis not in ('RAW_EGO_POSITION_SOURCE_DISPLACEMENT_0_3S',ADAPTIVE_EGO_BASIS):raise ValueError('Unsupported D relative Ego velocity source')
-        self._d_ego_drained=0;self._d_localization_drained=0;self._d_ego_ingress={}
+        self._d_ego_drained=0;self._d_ego_ingress={}
         self._d_reported_ego_time_enabled=time_basis==KINEMATIC_TIME_BASIS
         source_velocity=self.source_velocity
         self._d_ego_upper_deadline=None
@@ -161,7 +161,13 @@ class RoadTrackingNode(DynamicTrackingNode):
         atomic=self.create_publisher(String,'/dynamic_overtake/tracked_main_frame',1)
         self.atomic_pub=OrderedAtomicPublisher(ExactSnapshotPublisher(atomic)if wire_format==WIRE_BASIS else atomic)
         self.scene={};original_update=self.tracker.update
-        def update(envelope,ego):
+        def update(envelope,ego,high_body=None):
+            # Completed C always supplies its optional high-body argument.
+            # The preserved D/F profile carries the same physical evidence in
+            # the exact roof-front/rear source frames instead, so only the
+            # expected ``None`` compatibility value is accepted here.
+            if high_body is not None:
+                raise ValueError('D fused tracker does not accept an independent high-body frame')
             roof=envelope.get('d_roof_source_frame');rear=envelope.get('d_rear_source_frame');main_source=envelope['status']['source_stamp_ns'];roof_source=roof['status']['source_stamp_ns'] if roof is not None else None
             if roof is None or rear is None:raise ValueError('D fused tracker requires three original fixed sensor views')
             if abs(roof_source-main_source)>20_000_000:raise ValueError('D sensor source pair exceeds20ms')
@@ -208,8 +214,6 @@ class RoadTrackingNode(DynamicTrackingNode):
         self._d_ego_drained+=drained
         rows=self.raw_ego_positions.rows
         diagnostic.update(drained_this_lookup=drained,total_drained=self._d_ego_drained,
-                          localization_total_drained=getattr(
-                              self,'_d_localization_drained',0),
                           history_rows=len(rows),latest_source_ns=rows[-1][0]if rows else None,
                           interpolation_max_gap_ns=self.raw_ego_positions.max_gap_ns,
                           original_ego_single_subscription=True,
@@ -227,26 +231,6 @@ class RoadTrackingNode(DynamicTrackingNode):
         self._d_ego_ingress=diagnostic
         return sample
     def process(self):
-        # Geometry work can delay executor callbacks even though their samples
-        # are already waiting in DDS.  Consume only these node-owned bounded
-        # queues before judging the LiDAR epoch.  EgoHistory's unchanged
-        # 250 ms interpolation and the 0.6 s source admission below still
-        # reject a real gap; this does not extrapolate or reuse stale state.
-        if self.pending is not None:
-            try:
-                raw_sub=getattr(self,'raw_ego_position_sub',None)
-                if raw_sub is not None:
-                    self._d_ego_drained+=drain_original_ego(
-                        raw_sub,self.original_ego_state)
-                odom_sub=getattr(self,'odom_sub',None)
-                if odom_sub is not None:
-                    self._d_localization_drained+=drain_original_ego(
-                        odom_sub,self._record_odom)
-            except Exception as error:
-                self._d_ego_ingress=dict(error=repr(error),ready_sample=False,
-                    source_clock_unchanged=True)
-                self.reason='SOURCE_EGO_INGRESS_ERROR';self.errors+=1
-                return
         # Complete both Ego causal joins before committing this LiDAR epoch.
         # The original raw status and localization odometry subscriptions can
         # be delivered in either order.  Waiting for only the raw-status upper
@@ -256,7 +240,10 @@ class RoadTrackingNode(DynamicTrackingNode):
         # bracket still falls through to the existing fail-closed rejection.
         # The previous tracking source also still expires at the D admission
         # age, so this wait never grants motion from stale evidence.
-        pending=self.pending
+        # Completed C now retains a bounded deque of source frames.  The D/F
+        # causal join inspects the oldest frame that the inherited processor
+        # will consume; no frame, timestamp, or freshness bound is changed.
+        pending=self.pending[0][0] if self.pending else None
         rows=self.raw_ego_positions.rows
         deadline=self._d_ego_upper_deadline
         if pending is not None and rows:
@@ -286,18 +273,9 @@ class RoadTrackingNode(DynamicTrackingNode):
                     upper_limits=None
             wait_ns=(None if not upper_limits else
                 min(*upper_limits,previous_source+500_000_000)-now_ns)
-            velocity_basis=self.get_parameter(
-                'd_relative_ego_velocity_basis').value
-            if velocity_basis==ADAPTIVE_EGO_BASIS:
-                past_velocity_endpoint=any(
-                    150_000_000<=stamp-ns<=450_000_000
-                    for ns,_,_ in rows)
-            else:
-                past_velocity_endpoint=(self.raw_ego_positions.sample(
-                    stamp-300_000_000) is not None)
             awaiting_upper=(wait_ns is not None and wait_ns>0
                 and -50_000_000<=now_ns-stamp<=600_000_000
-                and past_velocity_endpoint)
+                and self.raw_ego_positions.sample(stamp-300_000_000) is not None)
             if awaiting_upper:
                 now=time.monotonic_ns()
                 if deadline is None:

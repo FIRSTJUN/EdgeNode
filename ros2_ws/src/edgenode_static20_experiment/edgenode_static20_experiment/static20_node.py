@@ -20,6 +20,12 @@ class Static20PlanningNode(PlanningNode):
         old=self.avoidance_planner;old.close()
         budget=self._entry_search.budget_s;self._entry_search.close();self._entry_search=EntrySearch(budget_s=budget)
         self.avoidance_planner=Static20Planner(old.network,config=old.config,weights=old.weights,body=old.body,route_provider=lambda:self._route_result)
+        self.declare_parameter('fixed_static_scenario_manifest','')
+        self._fixed_static_scenario_manifest=self.get_parameter(
+            'fixed_static_scenario_manifest').value
+        if self._fixed_static_scenario_manifest:
+            self.avoidance_planner.load_fixed_scenarios(
+                self._fixed_static_scenario_manifest)
         self.declare_parameter('phase_b_normal_tracking_clearance_enabled',True)
         self._phase_b_normal_clearance=[]
         if self.get_parameter('phase_b_normal_tracking_clearance_enabled').value:

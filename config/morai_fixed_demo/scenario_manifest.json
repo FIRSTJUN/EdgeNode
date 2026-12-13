@@ -1,0 +1,2583 @@
+{
+  "baseline": {
+    "control_preservation_commit": "534dd5f5439be39fde49ee56c0c775452cc14bc3",
+    "last_restore_commit": "953b0a1cf2335d2f273bd68365b2c3142cb4ae53",
+    "source_commit": "bfb23a1b592f306f85920bd5f73328e7254774ca",
+    "tree": "e88fc34b1073ef7d8351de6fb5648fd321420276"
+  },
+  "dynamic_return_required_gap_m": 8.0,
+  "ego_start": {
+    "link": "A219BS010380",
+    "station_m": 0.5,
+    "transform": {
+      "location": {
+        "x": -24.167548854524064,
+        "y": 1023.097306426337,
+        "z": -0.2779001459018079
+      },
+      "rotation": {
+        "z": 77.58532711162196
+      }
+    }
+  },
+  "final_combined_demo": {
+    "dynamic_scenario": "f_dynamic_mixed_r144_return_handoff_observed",
+    "excluded_static_actor": {
+      "name": "static_4",
+      "reason": "Its A219BS010301:50 placement is 5 m from the recorded Phase F additional-NPC staging point A219BS010312:80. It remains in the standalone static scenario and is not moved or approximated."
+    },
+    "goal_node_id": "A119BS010184",
+    "phase_f_deployment_gap_m": 90.0,
+    "route_start_link_id": "A219BS010380",
+    "route_waypoint_node_ids": [
+      "A119BS010174",
+      "A119BS010164",
+      "A119BS010702",
+      "A119BS010283",
+      "A119BS010227",
+      "A119BS010191",
+      "A119BS010147",
+      "A119BS010752",
+      "A119BS010142",
+      "A119BS010145",
+      "A119BS010206",
+      "A119BS010299",
+      "A119BS010312",
+      "A119BS010263",
+      "A119BS010341",
+      "A119BS010328",
+      "A119BS010260",
+      "A119BS010184"
+    ],
+    "static_actor_names": [
+      "static_1",
+      "static_2",
+      "static_3"
+    ]
+  },
+  "global_path_file": "global_path.json",
+  "mode": "FIXED_RECORDED_MORAI_DEMO",
+  "native_morai_scenario": {
+    "reproduction_source": "This manifest plus tools/morai_fixed_demo.py",
+    "sdk_available_operation": "morai_sim_api.scenario.Scenario.LoadMoraiScenario",
+    "sdk_save_supported": false
+  },
+  "phase_b_successes": {
+    "cases": [
+      {
+        "audit": {
+          "armed_sensor_hold_events": [],
+          "collision_messages": 0,
+          "forbidden_boundary_contact_samples": {},
+          "physical_c3_contact_samples": {},
+          "road_containment_unproven_frames": 0,
+          "unexpected_empty_path_messages": 0
+        },
+        "directory": "/workspace/local_data/s4_b_static20_20261119/b_v12_lane_10",
+        "entry_commits": 1,
+        "execution_argv": [
+          "/workspace/tools/s4_morai_generalized_trial.py",
+          "--link",
+          "A219BS010301",
+          "--start",
+          "5",
+          "--obstacle",
+          "85",
+          "--approach-speed-kmh",
+          "60",
+          "--minimum-progress-m",
+          "200",
+          "--seconds",
+          "220",
+          "--prepare-before-spawn",
+          "--record-bag",
+          "--output",
+          "/workspace/local_data/s4_b_static20_20261119/b_v12_lane_10"
+        ],
+        "minimum_actual_actor_clearance_m": 1.6709225212655832,
+        "name": "b_v12_lane_10",
+        "natural_rejoins": 0,
+        "return_commits": 1,
+        "selected_speed_timeline": [
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 10.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 0.06035397
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 10.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "DETECT",
+            "t_receipt_s": 5.120117908
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 10.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 9.370879839
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 10.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 18.747690436
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 10.0,
+            "return_commits": 1,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "RETURN",
+            "t_receipt_s": 28.32144372
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 10.0,
+            "return_commits": 1,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 33.770775411
+          }
+        ],
+        "summary_sha256": "e1357e218caddbde60b33b130f54ca8cf42d3d3e80236ca3f8d819eea3c80b32"
+      },
+      {
+        "audit": {
+          "armed_sensor_hold_events": [],
+          "collision_messages": 0,
+          "forbidden_boundary_contact_samples": {},
+          "physical_c3_contact_samples": {},
+          "road_containment_unproven_frames": 0,
+          "unexpected_empty_path_messages": 0
+        },
+        "directory": "/workspace/local_data/s4_b_static20_20261119/b_v12_lane_15",
+        "entry_commits": 1,
+        "execution_argv": [
+          "/workspace/tools/s4_morai_generalized_trial.py",
+          "--link",
+          "A219BS010301",
+          "--start",
+          "5",
+          "--obstacle",
+          "85",
+          "--approach-speed-kmh",
+          "60",
+          "--minimum-progress-m",
+          "200",
+          "--seconds",
+          "220",
+          "--prepare-before-spawn",
+          "--record-bag",
+          "--output",
+          "/workspace/local_data/s4_b_static20_20261119/b_v12_lane_15"
+        ],
+        "minimum_actual_actor_clearance_m": 1.671674564846042,
+        "name": "b_v12_lane_15",
+        "natural_rejoins": 0,
+        "return_commits": 1,
+        "selected_speed_timeline": [
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 15.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 0.048921678
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 15.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "DETECT",
+            "t_receipt_s": 4.760416374
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 15.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 8.679290475
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 15.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 15.983733997
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 15.0,
+            "return_commits": 1,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "RETURN",
+            "t_receipt_s": 22.71948949
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 15.0,
+            "return_commits": 1,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 28.060589838
+          }
+        ],
+        "summary_sha256": "32faf4bccd9a4fa625e6576b99fda3c5a501bef32fa82ebea42b98449ccbea19"
+      },
+      {
+        "audit": {
+          "armed_sensor_hold_events": [],
+          "collision_messages": 0,
+          "forbidden_boundary_contact_samples": {},
+          "physical_c3_contact_samples": {},
+          "road_containment_unproven_frames": 0,
+          "unexpected_empty_path_messages": 0
+        },
+        "directory": "/workspace/local_data/s4_b_static20_20261119/b_v12_lane_20",
+        "entry_commits": 1,
+        "execution_argv": [
+          "/workspace/tools/s4_morai_generalized_trial.py",
+          "--link",
+          "A219BS010301",
+          "--start",
+          "5",
+          "--obstacle",
+          "85",
+          "--approach-speed-kmh",
+          "60",
+          "--minimum-progress-m",
+          "200",
+          "--seconds",
+          "220",
+          "--prepare-before-spawn",
+          "--record-bag",
+          "--output",
+          "/workspace/local_data/s4_b_static20_20261119/b_v12_lane_20"
+        ],
+        "minimum_actual_actor_clearance_m": 1.6643705212897257,
+        "name": "b_v12_lane_20",
+        "natural_rejoins": 0,
+        "return_commits": 1,
+        "selected_speed_timeline": [
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 0.015148721
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "DETECT",
+            "t_receipt_s": 4.308518727
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 10.546265009
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 18.67646712
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "RETURN",
+            "t_receipt_s": 20.880047745
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 26.209962192
+          }
+        ],
+        "summary_sha256": "2a338393759cfd0e90b5e8229f983c54ea6b48776768f676f379a734eca036c3"
+      },
+      {
+        "audit": {
+          "armed_sensor_hold_events": [],
+          "collision_messages": 0,
+          "forbidden_boundary_contact_samples": {},
+          "physical_c3_contact_samples": {},
+          "road_containment_unproven_frames": 0,
+          "unexpected_empty_path_messages": 0
+        },
+        "directory": "/workspace/local_data/s4_b_static20_20261119/b_v12_natural_20_retry_02",
+        "entry_commits": 1,
+        "execution_argv": [
+          "/workspace/tools/s4_morai_generalized_trial.py",
+          "--link",
+          "A219BS010301",
+          "--start",
+          "5",
+          "--obstacle",
+          "85",
+          "--approach-speed-kmh",
+          "60",
+          "--minimum-progress-m",
+          "240",
+          "--seconds",
+          "220",
+          "--prepare-before-spawn",
+          "--alternate-goal-node",
+          "A119BS010184",
+          "--record-bag",
+          "--output",
+          "/workspace/local_data/s4_b_static20_20261119/b_v12_natural_20_retry_02"
+        ],
+        "minimum_actual_actor_clearance_m": 1.6717093164639205,
+        "name": "b_v12_natural_20_retry_02",
+        "natural_rejoins": 1,
+        "return_commits": 0,
+        "selected_speed_timeline": [
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 0.093338101
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "DETECT",
+            "t_receipt_s": 4.302234484
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 8.545927802
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 16.270814389
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 1,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 37.631269255
+          }
+        ],
+        "summary_sha256": "ce34014d5b5b08e8159b734c393255037da77718ab08fd2bf5854af7ef94a92f"
+      },
+      {
+        "audit": {
+          "armed_sensor_hold_events": [],
+          "collision_messages": 0,
+          "forbidden_boundary_contact_samples": {},
+          "physical_c3_contact_samples": {},
+          "road_containment_unproven_frames": 0,
+          "unexpected_empty_path_messages": 0
+        },
+        "directory": "/workspace/local_data/s4_b_static20_20261119/b_v12_offset_20",
+        "entry_commits": 1,
+        "execution_argv": [
+          "/workspace/tools/s4_morai_generalized_trial.py",
+          "--link",
+          "A219BS010395",
+          "--start",
+          "10",
+          "--obstacle-link",
+          "A219BS010656",
+          "--obstacle",
+          "16",
+          "--obstacle-yaw-deg",
+          "9",
+          "--obstacle-scale",
+          ".55",
+          "--approach-speed-kmh",
+          "30",
+          "--seconds",
+          "180",
+          "--prepare-before-spawn",
+          "--record-bag",
+          "--output",
+          "/workspace/local_data/s4_b_static20_20261119/b_v12_offset_20"
+        ],
+        "minimum_actual_actor_clearance_m": 0.951400102746922,
+        "name": "b_v12_offset_20",
+        "natural_rejoins": 0,
+        "return_commits": 1,
+        "selected_speed_timeline": [
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "DETECT",
+            "t_receipt_s": 0.164157308
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 8.775381461
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 17.70183627
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "RETURN",
+            "t_receipt_s": 19.311562484
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 23.922885932
+          }
+        ],
+        "summary_sha256": "ebee65d434da3fb56070663c7618865d68025dbecd72279a5fca65fe3f81adfd"
+      },
+      {
+        "audit": {
+          "armed_sensor_hold_events": [],
+          "collision_messages": 0,
+          "forbidden_boundary_contact_samples": {},
+          "physical_c3_contact_samples": {},
+          "road_containment_unproven_frames": 0,
+          "unexpected_empty_path_messages": 0
+        },
+        "directory": "/workspace/local_data/s4_b_static20_20261119/b_v12_next_adjacent_20",
+        "entry_commits": 1,
+        "execution_argv": [
+          "/workspace/tools/s4_morai_generalized_trial.py",
+          "--link",
+          "A219BS010301",
+          "--start",
+          "5",
+          "--obstacle",
+          "60",
+          "--additional-obstacle",
+          "A219BS010302:110:0",
+          "--approach-speed-kmh",
+          "60",
+          "--minimum-progress-m",
+          "165",
+          "--seconds",
+          "220",
+          "--prepare-before-spawn",
+          "--record-bag",
+          "--output",
+          "/workspace/local_data/s4_b_static20_20261119/b_v12_next_adjacent_20"
+        ],
+        "minimum_actual_actor_clearance_m": 0.6734413751808808,
+        "name": "b_v12_next_adjacent_20",
+        "natural_rejoins": 0,
+        "return_commits": 1,
+        "selected_speed_timeline": [
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 0.127242073
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "DETECT",
+            "t_receipt_s": 2.180272263
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 9.304935934
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "RETURN",
+            "t_receipt_s": 18.834690503
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 23.424758791
+          }
+        ],
+        "summary_sha256": "e2444bc3d6aeb57c7d1625e880d17f4ae9f1a828bb31ae5a2b4abc76eb3cddc4"
+      },
+      {
+        "audit": {
+          "armed_sensor_hold_events": [],
+          "collision_messages": 0,
+          "forbidden_boundary_contact_samples": {},
+          "physical_c3_contact_samples": {},
+          "road_containment_unproven_frames": 0,
+          "unexpected_empty_path_messages": 0
+        },
+        "directory": "/workspace/local_data/s4_b_static20_20261119/b_v12_full_static_20",
+        "entry_commits": 4,
+        "execution_argv": [
+          "/workspace/tools/s4_morai_generalized_trial.py",
+          "--link",
+          "A219BS010380",
+          "--start",
+          ".5",
+          "--autonomous-goal",
+          "--approach-speed-kmh",
+          "60",
+          "--seconds",
+          "900",
+          "--obstacle-link",
+          "A219BS010656",
+          "--obstacle",
+          "16",
+          "--obstacle-yaw-deg",
+          "9",
+          "--obstacle-scale",
+          ".55",
+          "--additional-obstacle",
+          "A219BS010404:53.666:19.154:-0.288:1.069",
+          "--additional-obstacle",
+          "A219BS010632:42:0",
+          "--additional-obstacle",
+          "A219BS010301:50:0",
+          "--record-bag",
+          "--output",
+          "/workspace/local_data/s4_b_static20_20261119/b_v12_full_static_20"
+        ],
+        "minimum_actual_actor_clearance_m": 0.3669292384536989,
+        "name": "b_v12_full_static_20",
+        "natural_rejoins": 0,
+        "return_commits": 4,
+        "selected_speed_timeline": [
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 0.035372081
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 0,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "NORMAL",
+            "stage": "DETECT",
+            "t_receipt_s": 24.871072975
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 36.32430029
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 0,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 45.141152877
+          },
+          {
+            "effective_avoidance_kmh": 10.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "RETURN",
+            "t_receipt_s": 45.475813678
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 50.667048407
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 1,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "DETECT",
+            "t_receipt_s": 68.356675659
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 2,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 77.458211354
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 2,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 1,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 85.103711257
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 2,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 2,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "RETURN",
+            "t_receipt_s": 90.035113264
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 2,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 2,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 95.060040937
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 2,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 2,
+            "selected_strategy": "LANE_STATIC",
+            "stage": "DETECT",
+            "t_receipt_s": 105.863433523
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 3,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 2,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 114.638898173
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 3,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 2,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "AVOID_HOLD",
+            "t_receipt_s": 122.034614936
+          },
+          {
+            "effective_avoidance_kmh": 15.0,
+            "entry_commits": 3,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 3,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "RETURN",
+            "t_receipt_s": 122.335635582
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 3,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 3,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 127.070145395
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 3,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 3,
+            "selected_strategy": "OFFSET_STATIC",
+            "stage": "DETECT",
+            "t_receipt_s": 247.759365193
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 4,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 3,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "AVOID_ENTRY",
+            "t_receipt_s": 253.089440394
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 4,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 4,
+            "selected_strategy": "LANE_CANDIDATES",
+            "stage": "RETURN",
+            "t_receipt_s": 260.043098992
+          },
+          {
+            "effective_avoidance_kmh": 20.0,
+            "entry_commits": 4,
+            "natural_rejoins": 0,
+            "requested_avoidance_kmh": 20.0,
+            "return_commits": 4,
+            "selected_strategy": "NORMAL",
+            "stage": "NORMAL",
+            "t_receipt_s": 264.975684789
+          }
+        ],
+        "summary_sha256": "c1ffa063bc38f2cec74d2e06054299b42db1415f6c3f76078f655f036af58ae0"
+      }
+    ],
+    "source_evidence": "docs/validation/s4_b_evidence.json",
+    "source_evidence_sha256": "597bb6a6c616bd01c2bc454d40888fadd085c167f6499a532ca58b92a0253997"
+  },
+  "phase_d_successes": [
+    {
+      "execution_argv": [
+        "/workspace/tools/s4_d_morai_overtake_trial.py",
+        "--link",
+        "A219BS010311",
+        "--start",
+        "6.384",
+        "--obstacle",
+        "37.554",
+        "--obstacle-yaw-deg",
+        "-2.834",
+        "--output",
+        "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/case1_r18_light_20261128_r11",
+        "--obstacle-link",
+        "A219BS010311",
+        "--obstacle-lateral-m",
+        "0.087",
+        "--obstacle-scale",
+        "1.0",
+        "--obstacle-height-scale",
+        "1.0",
+        "--alternate-goal-node",
+        "A119BS010317",
+        "--tracking-only-seconds",
+        "150.0",
+        "--actor-motion-kmh",
+        "9.035",
+        "--npc-model",
+        "2015_Kia_K5",
+        "--tracking-ego-drive",
+        "--approach-speed-kmh",
+        "20.0",
+        "--seconds",
+        "170.0",
+        "--verify-actual-actuator",
+        "--minimal-evidence",
+        "--normal-resume-seconds",
+        "3.0",
+        "--normal-speed-floor-kmh",
+        "18.0",
+        "--prepare-before-spawn",
+        "--autonomous-goal"
+      ],
+      "max_control_path_error_m": 0.4573555290699005,
+      "name": "d_case_1",
+      "obstacle_target": {
+        "location": {
+          "x": 204.84676555483372,
+          "y": 1730.3340199571144,
+          "z": -0.1439913083264704
+        },
+        "rotation": {
+          "z": -92.50309531742515
+        }
+      },
+      "peak_speed_kmh": 20.44070612792203,
+      "phases": [
+        "NORMAL",
+        "AVOID_ENTRY",
+        "AVOID_HOLD",
+        "RETURN",
+        "NORMAL"
+      ],
+      "selected_path_file": "paths/d_case_1.json",
+      "selected_path_id": "8e6533247634abae78fbc9fb7d3b125d11cb93f1d3aa911c4e48a6f4ed1f5952",
+      "source_commit": "3a3711b074049cb3751d82a648c1adb31ae55d26",
+      "source_summary": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/case1_r18_light_20261128_r11/summary.json",
+      "source_summary_sha256": "acb54d2c949d1f720717b601be8e5344eaed73f350383ff3898d0d875fcde403",
+      "success": true,
+      "target": {
+        "location": {
+          "x": 204.60734493182264,
+          "y": 1761.50311036902,
+          "z": -0.14400024443269555
+        },
+        "rotation": {
+          "z": -89.57358572664278
+        }
+      },
+      "trial_spec": {
+        "actor_motion_kmh": 9.035,
+        "additional_motion_kmh": [],
+        "additional_obstacles": [],
+        "alternate_goal_node": "A119BS010317",
+        "approach_speed_kmh": 20.0,
+        "autonomous_goal": true,
+        "expect_follow": false,
+        "expect_safe_stop": false,
+        "follow_distance_m": null,
+        "interrupt_perception": false,
+        "link": "A219BS010311",
+        "minimum_progress_m": 0.0,
+        "normal_resume_seconds": 3.0,
+        "normal_speed_floor_kmh": 18.0,
+        "npc_model": "2015_Kia_K5",
+        "obstacle_height_scale": 1.0,
+        "obstacle_lateral_m": 0.087,
+        "obstacle_link": "A219BS010311",
+        "obstacle_m": 37.554,
+        "obstacle_scale": 1.0,
+        "obstacle_yaw_deg": -2.834,
+        "occlusion_at_s": null,
+        "occlusion_duration_s": 0.7,
+        "prepare_before_spawn": true,
+        "seconds": 170.0,
+        "start_m": 6.384,
+        "stationary_npc": false,
+        "tracking_ego_drive": true,
+        "tracking_only_seconds": 150.0
+      }
+    },
+    {
+      "execution_argv": [
+        "/workspace/tools/s4_d_morai_overtake_trial.py",
+        "--tracking-ego-drive",
+        "--autonomous-goal",
+        "--verify-actual-actuator",
+        "--prepare-before-spawn",
+        "--minimal-evidence",
+        "--stationary-startup-validation-seconds",
+        "3",
+        "--normal-resume-seconds",
+        "3",
+        "--normal-speed-floor-kmh",
+        "18",
+        "--output",
+        "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/case2_r18_light_20261128_r6",
+        "--link",
+        "A219BS010310",
+        "--start",
+        "6.08",
+        "--obstacle",
+        "36.155",
+        "--obstacle-yaw-deg",
+        "2.341",
+        "--obstacle-lateral-m",
+        "-0.013",
+        "--actor-motion-kmh",
+        "8.758",
+        "--npc-model",
+        "2015_Kia_K5",
+        "--approach-speed-kmh",
+        "20.0",
+        "--tracking-only-seconds",
+        "90.0",
+        "--seconds",
+        "110.0",
+        "--alternate-goal-node",
+        "A119BS010263"
+      ],
+      "max_control_path_error_m": 0.09487470239400864,
+      "name": "d_case_2",
+      "obstacle_target": {
+        "location": {
+          "x": 201.11654817547114,
+          "y": 1731.717551868341,
+          "z": -0.17600193516154417
+        },
+        "rotation": {
+          "z": -87.4349999782748
+        }
+      },
+      "peak_speed_kmh": 20.477555807609313,
+      "phases": [
+        "NORMAL",
+        "AVOID_ENTRY",
+        "AVOID_HOLD",
+        "RETURN",
+        "NORMAL"
+      ],
+      "selected_path_file": "paths/d_case_2.json",
+      "selected_path_id": "b87ea299956469c6d1559437737d84d6b244647b84cd16088bcde880fe4c7022",
+      "source_commit": "3a3711b074049cb3751d82a648c1adb31ae55d26",
+      "source_summary": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/case2_r18_light_20261128_r6/summary.json",
+      "source_summary_sha256": "da60cdc42fb1dbeba663e106616758a0812deff6e7874c345c2dea7efebe7f8f",
+      "success": true,
+      "target": {
+        "location": {
+          "x": 200.97427101717844,
+          "y": 1761.7921760122897,
+          "z": -0.17050599081738194
+        },
+        "rotation": {
+          "z": -89.46418303055356
+        }
+      },
+      "trial_spec": {
+        "actor_motion_kmh": 8.758,
+        "additional_motion_kmh": [],
+        "additional_obstacles": [],
+        "alternate_goal_node": "A119BS010263",
+        "approach_speed_kmh": 20.0,
+        "autonomous_goal": true,
+        "expect_follow": false,
+        "expect_safe_stop": false,
+        "follow_distance_m": null,
+        "interrupt_perception": false,
+        "link": "A219BS010310",
+        "minimum_progress_m": 0.0,
+        "normal_resume_seconds": 3.0,
+        "normal_speed_floor_kmh": 18.0,
+        "npc_model": "2015_Kia_K5",
+        "obstacle_height_scale": 1.0,
+        "obstacle_lateral_m": -0.013,
+        "obstacle_link": "A219BS010310",
+        "obstacle_m": 36.155,
+        "obstacle_scale": 1.0,
+        "obstacle_yaw_deg": 2.341,
+        "occlusion_at_s": null,
+        "occlusion_duration_s": 0.7,
+        "prepare_before_spawn": true,
+        "seconds": 110.0,
+        "start_m": 6.08,
+        "stationary_npc": false,
+        "tracking_ego_drive": true,
+        "tracking_only_seconds": 90.0
+      }
+    },
+    {
+      "execution_argv": [
+        "/workspace/tools/s4_d_morai_overtake_trial.py",
+        "--tracking-ego-drive",
+        "--autonomous-goal",
+        "--verify-actual-actuator",
+        "--prepare-before-spawn",
+        "--minimal-evidence",
+        "--stationary-startup-validation-seconds",
+        "3",
+        "--normal-resume-seconds",
+        "3",
+        "--normal-speed-floor-kmh",
+        "18",
+        "--output",
+        "/workspace/local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/case3_r18_light_20261128_r8",
+        "--link",
+        "A219BS010312",
+        "--start",
+        "5.497",
+        "--obstacle",
+        "34.976",
+        "--obstacle-yaw-deg",
+        "1.231",
+        "--obstacle-lateral-m",
+        "-0.136",
+        "--actor-motion-kmh",
+        "8.647",
+        "--npc-model",
+        "2015_Kia_K5",
+        "--approach-speed-kmh",
+        "20.0",
+        "--tracking-only-seconds",
+        "90.0",
+        "--seconds",
+        "110.0",
+        "--alternate-goal-node",
+        "A119BS010316"
+      ],
+      "max_control_path_error_m": 0.07718895375728607,
+      "name": "d_case_3",
+      "obstacle_target": {
+        "location": {
+          "x": 208.07639541245868,
+          "y": 1732.9258788264408,
+          "z": -0.11097028321230246
+        },
+        "rotation": {
+          "z": -88.66709824934237
+        }
+      },
+      "peak_speed_kmh": 20.419404733585807,
+      "phases": [
+        "NORMAL",
+        "AVOID_ENTRY",
+        "AVOID_HOLD",
+        "RETURN",
+        "NORMAL"
+      ],
+      "selected_path_file": "paths/d_case_3.json",
+      "selected_path_id": "d5386eb1fff0ea40c075619dcb19208d2e72262b58cb21bbbad43cbec0272a71",
+      "source_commit": "3a3711b074049cb3751d82a648c1adb31ae55d26",
+      "source_summary": "local_data/s4_d_fixed_sensor_20261120/d100_shared_endpoint_motion_20261123_r31/verification_20261124/failure_cause_continuation_20261124/bounded_past_pose_r20_20261124/case3_r18_light_20261128_r8/summary.json",
+      "source_summary_sha256": "1d456c28cbb36c8d23a2f4b9d6323a8177c3443bc58e411ccf25ece6c87f44d9",
+      "success": true,
+      "target": {
+        "location": {
+          "x": 208.13903902997487,
+          "y": 1762.405024991303,
+          "z": -0.1277203484676585
+        },
+        "rotation": {
+          "z": -89.83153891208657
+        }
+      },
+      "trial_spec": {
+        "actor_motion_kmh": 8.647,
+        "additional_motion_kmh": [],
+        "additional_obstacles": [],
+        "alternate_goal_node": "A119BS010316",
+        "approach_speed_kmh": 20.0,
+        "autonomous_goal": true,
+        "expect_follow": false,
+        "expect_safe_stop": false,
+        "follow_distance_m": null,
+        "interrupt_perception": false,
+        "link": "A219BS010312",
+        "minimum_progress_m": 0.0,
+        "normal_resume_seconds": 3.0,
+        "normal_speed_floor_kmh": 18.0,
+        "npc_model": "2015_Kia_K5",
+        "obstacle_height_scale": 1.0,
+        "obstacle_lateral_m": -0.136,
+        "obstacle_link": "A219BS010312",
+        "obstacle_m": 34.976,
+        "obstacle_scale": 1.0,
+        "obstacle_yaw_deg": 1.231,
+        "occlusion_at_s": null,
+        "occlusion_duration_s": 0.7,
+        "prepare_before_spawn": true,
+        "seconds": 110.0,
+        "start_m": 5.497,
+        "stationary_npc": false,
+        "tracking_ego_drive": true,
+        "tracking_only_seconds": 90.0
+      }
+    }
+  ],
+  "phase_e_successes": {
+    "runs": [
+      {
+        "collision_count": 0,
+        "final_stop_confirmed": true,
+        "max_control_path_error_m": 0.06574548035860062,
+        "name": "e_bus_equivalent_r30",
+        "normal_resumed_s": 3.0329390260012588,
+        "obstacle_m": 36.155,
+        "peak_speed_kmh": 19.805384296123147,
+        "phases": [
+          "NORMAL",
+          "DETECT",
+          "AVOID_ENTRY",
+          "AVOID_HOLD",
+          "RETURN",
+          "NORMAL"
+        ],
+        "restored": true,
+        "return_commits": 1,
+        "start_m": 6.08,
+        "stop_confirmed": true,
+        "verification": "MORAI_BUS_STOP_EQUIVALENT_STATIC_OVERTAKE_RETURN"
+      },
+      {
+        "collision_count": 0,
+        "final_stop_confirmed": true,
+        "max_control_path_error_m": 0.08259470015764236,
+        "name": "e_bus_equivalent_r33_variation",
+        "normal_resumed_s": 3.012104798006476,
+        "obstacle_m": 35.8,
+        "peak_speed_kmh": 19.808657369301997,
+        "phases": [
+          "NORMAL",
+          "DETECT",
+          "AVOID_ENTRY",
+          "AVOID_HOLD",
+          "RETURN",
+          "NORMAL"
+        ],
+        "restored": true,
+        "return_commits": 1,
+        "start_m": 5.96,
+        "stop_confirmed": true,
+        "verification": "MORAI_BUS_STOP_EQUIVALENT_STATIC_OVERTAKE_RETURN"
+      }
+    ],
+    "source_commit": "9c71682b8ea16fe228d84df2a5b11cd1f49e8983",
+    "source_evidence": "docs/validation/s4_e_evidence.json",
+    "source_evidence_sha256": "abaaf458816bce83c6c26a25ac68b66e619b56ba29ea97453db12050f207b5a6",
+    "unrecorded_fields": [
+      "link",
+      "npc_model",
+      "yaw_offset_deg",
+      "lateral_offset_m",
+      "scale",
+      "selected_path"
+    ]
+  },
+  "phase_f_successes": [
+    {
+      "additional_obstacles": [
+        {
+          "deployment_target": {
+            "location": {
+              "x": 208.51108782903347,
+              "y": 1687.9032151995086,
+              "z": -0.1300902410715012
+            },
+            "rotation": {
+              "z": -89.54916461980022
+            }
+          },
+          "placement_scale_verification": {
+            "expected_extent": {
+              "x": 1.0359598398208618,
+              "y": 2.4848129749298096,
+              "z": 0.7420638203620911
+            },
+            "measured_extent": {
+              "x": 1.0359598398208618,
+              "y": 2.4848129749298096,
+              "z": 0.7420638203620911
+            },
+            "scale_axes": "MORAI model X width, Y height, Z length; measured box X width, Y length, Z height",
+            "scale_reply": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            },
+            "unit_scale_reset": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            },
+            "verified": true
+          },
+          "spawn_identity_verification": {
+            "actual": {
+              "id": {
+                "value": "s4_additional_1795964879079558558"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "actual_state": {
+              "acceleration": {},
+              "actor_info": {
+                "id": {
+                  "value": "s4_additional_1795964879079558558"
+                },
+                "object_type": "OBJECT_TYPE_VEHICLE"
+              },
+              "angular_velocity": {},
+              "bounding_box": {
+                "extent": {
+                  "x": 1.0359598398208618,
+                  "y": 2.4848129749298096,
+                  "z": 0.7420638203620911
+                },
+                "location": {
+                  "x": 202.42483520507812,
+                  "y": 1455.5699462890625,
+                  "z": 0.3348379135131836
+                },
+                "rotation": {
+                  "z": -88.40135192871094
+                }
+              },
+              "global_velocity": {},
+              "transform": {
+                "location": {
+                  "x": 202.41648864746094,
+                  "y": 1456.89990234375,
+                  "z": -0.05522596836090088
+                },
+                "rotation": {
+                  "z": -88.40135192871094
+                }
+              },
+              "vehicle_state": {
+                "current_link_info": {
+                  "id": {
+                    "value": "A219BS010122"
+                  },
+                  "waypoint_idx": 90
+                },
+                "gear_mode": "GEAR_MODE_D",
+                "remaining_distance": -1.0,
+                "tl_color": "TL_COLOR_NOT_DETECTED",
+                "tl_id": {
+                  "value": "Not Detected"
+                }
+              },
+              "velocity": {}
+            },
+            "pooled_identity_reused": false,
+            "requested": {
+              "id": {
+                "value": "s4_additional_1795964879079558558"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "verified": true
+          },
+          "specification": "A219BS010312:80:0:0:1",
+          "staging_target": {
+            "location": {
+              "x": 202.41649269422447,
+              "y": 1456.8998896683036,
+              "z": -0.1857507428622166
+            },
+            "rotation": {
+              "z": -89.74867186933803
+            }
+          },
+          "state": {
+            "acceleration": {},
+            "actor_info": {
+              "id": {
+                "value": "s4_additional_1795964879079558558"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "angular_velocity": {},
+            "bounding_box": {
+              "extent": {
+                "x": 1.0359598398208618,
+                "y": 2.4848129749298096,
+                "z": 0.7420638203620911
+              },
+              "location": {
+                "x": 202.42486572265625,
+                "y": 1455.568359375,
+                "z": 0.3298354148864746
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "global_velocity": {},
+            "transform": {
+              "location": {
+                "x": 202.41648864746094,
+                "y": 1456.89990234375,
+                "z": -0.05522596836090088
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "vehicle_state": {
+              "current_link_info": {
+                "id": {
+                  "value": "A219BS010301"
+                },
+                "waypoint_idx": 90
+              },
+              "gear_mode": "GEAR_MODE_D",
+              "is_pass_des_pos": true,
+              "remaining_distance": -1.0,
+              "tl_color": "TL_COLOR_NOT_DETECTED",
+              "tl_id": {
+                "value": "Not Detected"
+              }
+            },
+            "velocity": {}
+          },
+          "unscaled_state": {
+            "acceleration": {},
+            "actor_info": {
+              "id": {
+                "value": "s4_additional_1795964879079558558"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "angular_velocity": {},
+            "bounding_box": {
+              "extent": {
+                "x": 1.0359598398208618,
+                "y": 2.4848129749298096,
+                "z": 0.7420638203620911
+              },
+              "location": {
+                "x": 202.42486572265625,
+                "y": 1455.568359375,
+                "z": 0.3298354148864746
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "global_velocity": {},
+            "transform": {
+              "location": {
+                "x": 202.41648864746094,
+                "y": 1456.89990234375,
+                "z": -0.05522596836090088
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "vehicle_state": {
+              "current_link_info": {
+                "id": {
+                  "value": "A219BS010301"
+                },
+                "waypoint_idx": 90
+              },
+              "gear_mode": "GEAR_MODE_D",
+              "is_pass_des_pos": true,
+              "remaining_distance": -1.0,
+              "tl_color": "TL_COLOR_NOT_DETECTED",
+              "tl_id": {
+                "value": "Not Detected"
+              }
+            },
+            "velocity": {}
+          }
+        }
+      ],
+      "execution_argv": [
+        "tools/s4_d_morai_overtake_trial.py",
+        "--link",
+        "A219BS010306",
+        "--start",
+        "2",
+        "--obstacle",
+        "55",
+        "--obstacle-link",
+        "A219BS010310",
+        "--obstacle-yaw-deg",
+        "2.341",
+        "--obstacle-lateral-m",
+        "-0.013",
+        "--npc-model",
+        "2015_Kia_K5",
+        "--actor-motion-kmh",
+        "5",
+        "--additional-obstacle",
+        "A219BS010312:80:0:0:1",
+        "--additional-motion-kmh",
+        "15",
+        "--phase-f-mixed-traffic",
+        "--phase-f-primary-staging",
+        "A219BS010301:25:0",
+        "--tracking-ego-drive",
+        "--tracking-only-seconds",
+        "100",
+        "--approach-speed-kmh",
+        "60",
+        "--seconds",
+        "100",
+        "--normal-resume-seconds",
+        "3",
+        "--normal-speed-floor-kmh",
+        "18",
+        "--alternate-goal-node",
+        "A119BS010263",
+        "--prepare-before-spawn",
+        "--verify-actual-actuator",
+        "--minimal-evidence",
+        "--output",
+        "/workspace/local_data/s4_f_mixed_traffic_20261129/f_dynamic_mixed_r143_source_sigma_return_handoff"
+      ],
+      "max_control_path_error_m": 0.12460950016975403,
+      "name": "f_dynamic_mixed_r143_source_sigma_return_handoff",
+      "obstacle_target": {
+        "location": {
+          "x": 201.21322302788144,
+          "y": 1712.8727906314757,
+          "z": -0.17813031360699816
+        },
+        "rotation": {
+          "z": -87.37693467995204
+        }
+      },
+      "peak_speed_kmh": 57.06623442076305,
+      "phase_f_primary_deployment": {
+        "additional_unpause": [
+          {
+            "actor": {
+              "id": {
+                "value": "s4_additional_1795964879079558558"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "position_error_m": 1.7769450497123616e-05,
+            "reply": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            },
+            "state": {
+              "acceleration": {},
+              "actor_info": {
+                "id": {
+                  "value": "s4_additional_1795964879079558558"
+                },
+                "object_type": "OBJECT_TYPE_VEHICLE"
+              },
+              "angular_velocity": {},
+              "bounding_box": {
+                "extent": {
+                  "x": 1.0359598398208618,
+                  "y": 2.4848129749298096,
+                  "z": 0.7420638203620911
+                },
+                "location": {
+                  "x": 208.5240936279297,
+                  "y": 1686.5733642578125,
+                  "z": 0.2673509418964386
+                },
+                "rotation": {
+                  "z": -88.20185852050781
+                }
+              },
+              "global_velocity": {},
+              "transform": {
+                "location": {
+                  "x": 208.51109313964844,
+                  "y": 1687.9031982421875,
+                  "z": -0.12271282076835632
+                },
+                "rotation": {
+                  "z": -88.20185852050781
+                }
+              },
+              "vehicle_state": {
+                "current_link_info": {
+                  "id": {
+                    "value": "A219BS010301"
+                  },
+                  "waypoint_idx": 90
+                },
+                "gear_mode": "GEAR_MODE_D",
+                "is_pass_des_pos": true,
+                "remaining_distance": -1.0,
+                "tl_color": "TL_COLOR_NOT_DETECTED",
+                "tl_id": {
+                  "value": "Not Detected"
+                }
+              },
+              "velocity": {}
+            },
+            "transform": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            }
+          }
+        ],
+        "ego_route_station_m": 63.233704589952026,
+        "ego_speed_kmh": 55.37520780248776,
+        "position_error_m": 1.254222533206668e-05,
+        "primary_route_station_m": 143.92970687432472,
+        "route_gap_m": 80.6960022843727,
+        "state": {
+          "acceleration": {},
+          "actor_info": {
+            "id": {
+              "value": "s4_generalized_1795964878686207611"
+            },
+            "object_type": "OBJECT_TYPE_VEHICLE"
+          },
+          "angular_velocity": {},
+          "bounding_box": {
+            "extent": {
+              "x": 1.0863735675811768,
+              "y": 2.422778606414795,
+              "z": 0.7281855344772339
+            },
+            "location": {
+              "x": 201.31582641601562,
+              "y": 1711.5382080078125,
+              "z": 0.19916468858718872
+            },
+            "rotation": {
+              "z": -86.02964782714844
+            }
+          },
+          "global_velocity": {},
+          "transform": {
+            "location": {
+              "x": 201.21322631835938,
+              "y": 1712.872802734375,
+              "z": -0.19802218675613403
+            },
+            "rotation": {
+              "z": -86.02964782714844
+            }
+          },
+          "vehicle_state": {
+            "current_link_info": {
+              "id": {
+                "value": "A219BS010301"
+              },
+              "waypoint_idx": 50
+            },
+            "gear_mode": "GEAR_MODE_D",
+            "is_pass_des_pos": true,
+            "remaining_distance": -1.0,
+            "tl_color": "TL_COLOR_NOT_DETECTED",
+            "tl_id": {
+              "value": "Not Detected"
+            }
+          },
+          "velocity": {}
+        },
+        "t_s": 8.899955582000075,
+        "transform": {
+          "description": "Success",
+          "status": "STATUS_CODE_SUCCESS"
+        },
+        "unpause": {
+          "description": "Success",
+          "status": "STATUS_CODE_SUCCESS"
+        }
+      },
+      "phase_f_primary_staging_target": {
+        "location": {
+          "x": 202.3090748957693,
+          "y": 1476.899582101259,
+          "z": -0.18688119949715476
+        },
+        "rotation": {
+          "z": -89.72461265813895
+        }
+      },
+      "phase_f_proof": {
+        "additional_moving_track_sources": {
+          "s4_additional_1795964879079558558": 216
+        },
+        "additional_moving_tracks_ready": true,
+        "configured_cruise_speed_kmh": 60.0,
+        "configured_dynamic_overtake_speed_kmh": 30.0,
+        "high_speed_first_s": 8.899955582000075,
+        "high_speed_normal_seen": true,
+        "minimum_decelerated_speed_kmh": 2.6253434004518796,
+        "peak_before_deceleration_kmh": 57.06623442076305,
+        "rear_speed_bound_proven": true,
+        "rear_traffic_speed_bound_kmh": 60.0,
+        "situation_deceleration_seen": true
+      },
+      "phases": [
+        "NORMAL",
+        "AVOID_ENTRY",
+        "AVOID_HOLD",
+        "RETURN",
+        "NORMAL"
+      ],
+      "selected_path_file": "paths/f_dynamic_mixed_r143_source_sigma_return_handoff.json",
+      "selected_path_id": "b0638a4d47e05a6ab3bdfef4271f463106778291a539754e45123bcd3875db97",
+      "source_commit": "29a218d524d7684d65c542f37ae9f692c00bb79c",
+      "source_summary": "local_data/s4_f_mixed_traffic_20261129/f_dynamic_mixed_r143_source_sigma_return_handoff/summary.json",
+      "source_summary_sha256": "4e251c43e8d28ebf9336ee2e1d11b9e1ca21a835e9c6c2b70cd353ad771e8ea1",
+      "success": true,
+      "target": {
+        "location": {
+          "x": 199.55163127345782,
+          "y": 1854.747377468582,
+          "z": -0.21230459632745713
+        },
+        "rotation": {
+          "z": -80.88940762820876
+        }
+      },
+      "trial_spec": {
+        "actor_motion_kmh": 5.0,
+        "additional_motion_kmh": [
+          15.0
+        ],
+        "additional_obstacles": [
+          "A219BS010312:80:0:0:1"
+        ],
+        "alternate_goal_node": "A119BS010263",
+        "approach_speed_kmh": 60.0,
+        "autonomous_goal": false,
+        "bus_stop_trial": false,
+        "expect_follow": false,
+        "expect_safe_stop": false,
+        "follow_distance_m": null,
+        "interrupt_perception": false,
+        "link": "A219BS010306",
+        "minimum_progress_m": 0.0,
+        "normal_resume_seconds": 3.0,
+        "normal_speed_floor_kmh": 18.0,
+        "npc_model": "2015_Kia_K5",
+        "obstacle_height_scale": 1.0,
+        "obstacle_lateral_m": -0.013,
+        "obstacle_link": "A219BS010310",
+        "obstacle_m": 55.0,
+        "obstacle_scale": 1.0,
+        "obstacle_yaw_deg": 2.341,
+        "occlusion_at_s": null,
+        "occlusion_duration_s": 0.7,
+        "phase_f_mixed_traffic": true,
+        "phase_f_primary_staging": "A219BS010301:25:0",
+        "prepare_before_spawn": true,
+        "seconds": 100.0,
+        "start_m": 2.0,
+        "stationary_npc": false,
+        "tracking_ego_drive": true,
+        "tracking_only_seconds": 100.0
+      }
+    },
+    {
+      "additional_obstacles": [
+        {
+          "deployment_target": {
+            "location": {
+              "x": 208.51108782903347,
+              "y": 1687.9032151995086,
+              "z": -0.1300902410715012
+            },
+            "rotation": {
+              "z": -89.54916461980022
+            }
+          },
+          "placement_scale_verification": {
+            "expected_extent": {
+              "x": 1.0359598398208618,
+              "y": 2.4848129749298096,
+              "z": 0.7420638203620911
+            },
+            "measured_extent": {
+              "x": 1.0359598398208618,
+              "y": 2.4848129749298096,
+              "z": 0.7420638203620911
+            },
+            "scale_axes": "MORAI model X width, Y height, Z length; measured box X width, Y length, Z height",
+            "scale_reply": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            },
+            "unit_scale_reset": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            },
+            "verified": true
+          },
+          "spawn_identity_verification": {
+            "actual": {
+              "id": {
+                "value": "s4_additional_1795965350672583355"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "actual_state": {
+              "acceleration": {},
+              "actor_info": {
+                "id": {
+                  "value": "s4_additional_1795965350672583355"
+                },
+                "object_type": "OBJECT_TYPE_VEHICLE"
+              },
+              "angular_velocity": {},
+              "bounding_box": {
+                "extent": {
+                  "x": 1.0359598398208618,
+                  "y": 2.4848129749298096,
+                  "z": 0.7420638203620911
+                },
+                "location": {
+                  "x": 202.42483520507812,
+                  "y": 1455.5699462890625,
+                  "z": 0.3348379135131836
+                },
+                "rotation": {
+                  "z": -88.40135192871094
+                }
+              },
+              "global_velocity": {},
+              "transform": {
+                "location": {
+                  "x": 202.41648864746094,
+                  "y": 1456.89990234375,
+                  "z": -0.05522596836090088
+                },
+                "rotation": {
+                  "z": -88.40135192871094
+                }
+              },
+              "vehicle_state": {
+                "current_link_info": {
+                  "id": {
+                    "value": "A219BS010316"
+                  },
+                  "waypoint_idx": 90
+                },
+                "gear_mode": "GEAR_MODE_D",
+                "remaining_distance": -1.0,
+                "tl_color": "TL_COLOR_NOT_DETECTED",
+                "tl_id": {
+                  "value": "Not Detected"
+                }
+              },
+              "velocity": {}
+            },
+            "pooled_identity_reused": false,
+            "requested": {
+              "id": {
+                "value": "s4_additional_1795965350672583355"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "verified": true
+          },
+          "specification": "A219BS010312:80:0:0:1",
+          "staging_target": {
+            "location": {
+              "x": 202.41649269422447,
+              "y": 1456.8998896683036,
+              "z": -0.1857507428622166
+            },
+            "rotation": {
+              "z": -89.74867186933803
+            }
+          },
+          "state": {
+            "acceleration": {},
+            "actor_info": {
+              "id": {
+                "value": "s4_additional_1795965350672583355"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "angular_velocity": {},
+            "bounding_box": {
+              "extent": {
+                "x": 1.0359598398208618,
+                "y": 2.4848129749298096,
+                "z": 0.7420638203620911
+              },
+              "location": {
+                "x": 202.42486572265625,
+                "y": 1455.568359375,
+                "z": 0.3298354148864746
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "global_velocity": {},
+            "transform": {
+              "location": {
+                "x": 202.41648864746094,
+                "y": 1456.89990234375,
+                "z": -0.05522596836090088
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "vehicle_state": {
+              "current_link_info": {
+                "id": {
+                  "value": "A219BS010301"
+                },
+                "waypoint_idx": 90
+              },
+              "gear_mode": "GEAR_MODE_D",
+              "is_pass_des_pos": true,
+              "remaining_distance": -1.0,
+              "tl_color": "TL_COLOR_NOT_DETECTED",
+              "tl_id": {
+                "value": "Not Detected"
+              }
+            },
+            "velocity": {}
+          },
+          "unscaled_state": {
+            "acceleration": {},
+            "actor_info": {
+              "id": {
+                "value": "s4_additional_1795965350672583355"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "angular_velocity": {},
+            "bounding_box": {
+              "extent": {
+                "x": 1.0359598398208618,
+                "y": 2.4848129749298096,
+                "z": 0.7420638203620911
+              },
+              "location": {
+                "x": 202.42486572265625,
+                "y": 1455.568359375,
+                "z": 0.3298354148864746
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "global_velocity": {},
+            "transform": {
+              "location": {
+                "x": 202.41648864746094,
+                "y": 1456.89990234375,
+                "z": -0.05522596836090088
+              },
+              "rotation": {
+                "y": 0.21538881957530975,
+                "z": -88.40138244628906
+              }
+            },
+            "vehicle_state": {
+              "current_link_info": {
+                "id": {
+                  "value": "A219BS010301"
+                },
+                "waypoint_idx": 90
+              },
+              "gear_mode": "GEAR_MODE_D",
+              "is_pass_des_pos": true,
+              "remaining_distance": -1.0,
+              "tl_color": "TL_COLOR_NOT_DETECTED",
+              "tl_id": {
+                "value": "Not Detected"
+              }
+            },
+            "velocity": {}
+          }
+        }
+      ],
+      "execution_argv": [
+        "tools/s4_d_morai_overtake_trial.py",
+        "--link",
+        "A219BS010306",
+        "--start",
+        "2",
+        "--obstacle",
+        "55",
+        "--obstacle-link",
+        "A219BS010310",
+        "--obstacle-yaw-deg",
+        "2.341",
+        "--obstacle-lateral-m",
+        "-0.013",
+        "--npc-model",
+        "2015_Kia_K5",
+        "--actor-motion-kmh",
+        "5",
+        "--additional-obstacle",
+        "A219BS010312:80:0:0:1",
+        "--additional-motion-kmh",
+        "15",
+        "--phase-f-mixed-traffic",
+        "--phase-f-primary-staging",
+        "A219BS010301:25:0",
+        "--tracking-ego-drive",
+        "--tracking-only-seconds",
+        "100",
+        "--approach-speed-kmh",
+        "60",
+        "--seconds",
+        "100",
+        "--normal-resume-seconds",
+        "3",
+        "--normal-speed-floor-kmh",
+        "18",
+        "--alternate-goal-node",
+        "A119BS010263",
+        "--prepare-before-spawn",
+        "--verify-actual-actuator",
+        "--minimal-evidence",
+        "--output",
+        "/workspace/local_data/s4_f_mixed_traffic_20261129/f_dynamic_mixed_r144_return_handoff_observed"
+      ],
+      "max_control_path_error_m": 0.3955847918987274,
+      "name": "f_dynamic_mixed_r144_return_handoff_observed",
+      "obstacle_target": {
+        "location": {
+          "x": 201.21322302788144,
+          "y": 1712.8727906314757,
+          "z": -0.17813031360699816
+        },
+        "rotation": {
+          "z": -87.37693467995204
+        }
+      },
+      "peak_speed_kmh": 57.55029387820495,
+      "phase_f_primary_deployment": {
+        "additional_unpause": [
+          {
+            "actor": {
+              "id": {
+                "value": "s4_additional_1795965350672583355"
+              },
+              "object_type": "OBJECT_TYPE_VEHICLE"
+            },
+            "position_error_m": 1.7769450497123616e-05,
+            "reply": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            },
+            "state": {
+              "acceleration": {},
+              "actor_info": {
+                "id": {
+                  "value": "s4_additional_1795965350672583355"
+                },
+                "object_type": "OBJECT_TYPE_VEHICLE"
+              },
+              "angular_velocity": {},
+              "bounding_box": {
+                "extent": {
+                  "x": 1.0359598398208618,
+                  "y": 2.4848129749298096,
+                  "z": 0.7420638203620911
+                },
+                "location": {
+                  "x": 208.5240936279297,
+                  "y": 1686.5733642578125,
+                  "z": 0.2673509418964386
+                },
+                "rotation": {
+                  "z": -88.20185852050781
+                }
+              },
+              "global_velocity": {},
+              "transform": {
+                "location": {
+                  "x": 208.51109313964844,
+                  "y": 1687.9031982421875,
+                  "z": -0.12271282076835632
+                },
+                "rotation": {
+                  "z": -88.20185852050781
+                }
+              },
+              "vehicle_state": {
+                "current_link_info": {
+                  "id": {
+                    "value": "A219BS010301"
+                  },
+                  "waypoint_idx": 90
+                },
+                "gear_mode": "GEAR_MODE_D",
+                "is_pass_des_pos": true,
+                "remaining_distance": -1.0,
+                "tl_color": "TL_COLOR_NOT_DETECTED",
+                "tl_id": {
+                  "value": "Not Detected"
+                }
+              },
+              "velocity": {}
+            },
+            "transform": {
+              "description": "Success",
+              "status": "STATUS_CODE_SUCCESS"
+            }
+          }
+        ],
+        "ego_route_station_m": 57.79929521848555,
+        "ego_speed_kmh": 55.16351353524595,
+        "position_error_m": 1.254222533206668e-05,
+        "primary_route_station_m": 143.92970687432472,
+        "route_gap_m": 86.13041165583917,
+        "state": {
+          "acceleration": {},
+          "actor_info": {
+            "id": {
+              "value": "s4_generalized_1795965350303791124"
+            },
+            "object_type": "OBJECT_TYPE_VEHICLE"
+          },
+          "angular_velocity": {},
+          "bounding_box": {
+            "extent": {
+              "x": 1.0863735675811768,
+              "y": 2.422778606414795,
+              "z": 0.7281855344772339
+            },
+            "location": {
+              "x": 201.31582641601562,
+              "y": 1711.5382080078125,
+              "z": 0.19916468858718872
+            },
+            "rotation": {
+              "z": -86.02964782714844
+            }
+          },
+          "global_velocity": {},
+          "transform": {
+            "location": {
+              "x": 201.21322631835938,
+              "y": 1712.872802734375,
+              "z": -0.19802218675613403
+            },
+            "rotation": {
+              "z": -86.02964782714844
+            }
+          },
+          "vehicle_state": {
+            "current_link_info": {
+              "id": {
+                "value": "A219BS010301"
+              },
+              "waypoint_idx": 50
+            },
+            "gear_mode": "GEAR_MODE_D",
+            "is_pass_des_pos": true,
+            "remaining_distance": -1.0,
+            "tl_color": "TL_COLOR_NOT_DETECTED",
+            "tl_id": {
+              "value": "Not Detected"
+            }
+          },
+          "velocity": {}
+        },
+        "t_s": 7.871344591999332,
+        "transform": {
+          "description": "Success",
+          "status": "STATUS_CODE_SUCCESS"
+        },
+        "unpause": {
+          "description": "Success",
+          "status": "STATUS_CODE_SUCCESS"
+        }
+      },
+      "phase_f_primary_staging_target": {
+        "location": {
+          "x": 202.3090748957693,
+          "y": 1476.899582101259,
+          "z": -0.18688119949715476
+        },
+        "rotation": {
+          "z": -89.72461265813895
+        }
+      },
+      "phase_f_proof": {
+        "additional_moving_track_sources": {
+          "s4_additional_1795965350672583355": 168
+        },
+        "additional_moving_tracks_ready": true,
+        "configured_cruise_speed_kmh": 60.0,
+        "configured_dynamic_overtake_speed_kmh": 30.0,
+        "high_speed_first_s": 7.871344591999332,
+        "high_speed_normal_seen": true,
+        "minimum_decelerated_speed_kmh": 1.1987525525454081,
+        "peak_before_deceleration_kmh": 57.55029387820495,
+        "rear_speed_bound_proven": true,
+        "rear_traffic_speed_bound_kmh": 60.0,
+        "situation_deceleration_seen": true
+      },
+      "phases": [
+        "NORMAL",
+        "AVOID_ENTRY",
+        "AVOID_HOLD",
+        "RETURN",
+        "NORMAL"
+      ],
+      "selected_path_file": "paths/f_dynamic_mixed_r144_return_handoff_observed.json",
+      "selected_path_id": "d5ecb2659f73862da224e2a3336f7cc5317036b31d4ac3addebd06a9985a52ec",
+      "source_commit": "29a218d524d7684d65c542f37ae9f692c00bb79c",
+      "source_summary": "local_data/s4_f_mixed_traffic_20261129/f_dynamic_mixed_r144_return_handoff_observed/summary.json",
+      "source_summary_sha256": "a1c9e75dffcc32174b6edf75c1ac61389faf5339d9ae4159bb0367e44bc22815",
+      "success": true,
+      "target": {
+        "location": {
+          "x": 199.55163127345782,
+          "y": 1854.747377468582,
+          "z": -0.21230459632745713
+        },
+        "rotation": {
+          "z": -80.88940762820876
+        }
+      },
+      "trial_spec": {
+        "actor_motion_kmh": 5.0,
+        "additional_motion_kmh": [
+          15.0
+        ],
+        "additional_obstacles": [
+          "A219BS010312:80:0:0:1"
+        ],
+        "alternate_goal_node": "A119BS010263",
+        "approach_speed_kmh": 60.0,
+        "autonomous_goal": false,
+        "bus_stop_trial": false,
+        "expect_follow": false,
+        "expect_safe_stop": false,
+        "follow_distance_m": null,
+        "interrupt_perception": false,
+        "link": "A219BS010306",
+        "minimum_progress_m": 0.0,
+        "normal_resume_seconds": 3.0,
+        "normal_speed_floor_kmh": 18.0,
+        "npc_model": "2015_Kia_K5",
+        "obstacle_height_scale": 1.0,
+        "obstacle_lateral_m": -0.013,
+        "obstacle_link": "A219BS010310",
+        "obstacle_m": 55.0,
+        "obstacle_scale": 1.0,
+        "obstacle_yaw_deg": 2.341,
+        "occlusion_at_s": null,
+        "occlusion_duration_s": 0.7,
+        "phase_f_mixed_traffic": true,
+        "phase_f_primary_staging": "A219BS010301:25:0",
+        "prepare_before_spawn": true,
+        "seconds": 100.0,
+        "start_m": 2.0,
+        "stationary_npc": false,
+        "tracking_ego_drive": true,
+        "tracking_only_seconds": 100.0
+      }
+    }
+  ],
+  "schema_version": 1,
+  "approach_longitudinal_policy": {
+    "deceleration_mps2": 2.0,
+    "reaction_time_s": 0.6,
+    "source": "config/s4_d/planning_optimized_af.yaml"
+  },
+  "speed_policy_kmh": {
+    "dynamic_overtake": 30.0,
+    "normal": 60.0,
+    "rear_traffic_maximum": 60.0,
+    "sharp_curve": 30.0,
+    "static_avoidance": 20.0
+  },
+  "static_full_v61": {
+    "execution_profile": {
+      "command_delay_s": 0.1,
+      "control_horizon_m": 20.0,
+      "source": "config/s4_v61/planning_10.yaml@29eef7ed"
+    },
+    "actors": [
+      {
+        "lateral_offset_m": 0.0,
+        "link": "A219BS010656",
+        "model": "2014_Kia_K7",
+        "name": "static_1",
+        "scale": 0.55,
+        "speed_kmh": 0.0,
+        "station_m": 16.0,
+        "transform": {
+          "location": {
+            "x": 111.32421606798405,
+            "y": 1174.0026392824227,
+            "z": -0.19550729670288625
+          },
+          "rotation": {
+            "z": 69.91754926068913
+          }
+        },
+        "yaw_offset_deg": 9.0
+      },
+      {
+        "lateral_offset_m": -0.288,
+        "link": "A219BS010404",
+        "model": "2014_Kia_K7",
+        "name": "static_2",
+        "scale": 1.069,
+        "speed_kmh": 0.0,
+        "station_m": 53.666,
+        "transform": {
+          "location": {
+            "x": 131.76972697086478,
+            "y": 1321.5782114448793,
+            "z": -0.14990583902672583
+          },
+          "rotation": {
+            "z": 91.38137875650999
+          }
+        },
+        "yaw_offset_deg": 19.154
+      },
+      {
+        "lateral_offset_m": 0.0,
+        "link": "A219BS010632",
+        "model": "2014_Kia_K7",
+        "name": "static_3",
+        "scale": 1.0,
+        "speed_kmh": 0.0,
+        "station_m": 42.0,
+        "transform": {
+          "location": {
+            "x": 140.44075881500072,
+            "y": 1501.4589650307485,
+            "z": -0.21700022852630985
+          },
+          "rotation": {
+            "z": 90.07645041350665
+          }
+        },
+        "yaw_offset_deg": 0.0
+      },
+      {
+        "lateral_offset_m": 0.0,
+        "link": "A219BS010301",
+        "model": "2014_Kia_K7",
+        "name": "static_4",
+        "scale": 1.0,
+        "speed_kmh": 0.0,
+        "station_m": 50.0,
+        "transform": {
+          "location": {
+            "x": 202.44632771167662,
+            "y": 1451.8999850166792,
+            "z": -0.17476921543026158
+          },
+          "rotation": {
+            "z": -89.54877918776627
+          }
+        },
+        "yaw_offset_deg": 0.0
+      }
+    ],
+    "demo_target_speed_kmh": 20.0,
+    "maneuvers": [
+      {
+        "actor_name": "static_1",
+        "phase_positions": {
+          "avoidance_entry": {
+            "link": "A219BS010395",
+            "reason": "",
+            "speed_kmh": 1.6964622308545687,
+            "stage": "AVOID_ENTRY",
+            "t_s": 35.91837612100062,
+            "target_speed_kmh": 10.0,
+            "x": 96.41853332519531,
+            "y": 1147.240478515625
+          },
+          "deceleration_start": {
+            "link": "A219BS010663",
+            "reason": "OBSTACLE_DETECTED",
+            "speed_kmh": 14.33523499365669,
+            "stage": "DETECT",
+            "t_s": 27.090020431991434,
+            "target_speed_kmh": 10.0,
+            "x": 82.51654052734375,
+            "y": 1135.7532958984375
+          },
+          "normal_reacceleration": {
+            "link": "A219BS010661",
+            "reason": "",
+            "speed_kmh": 10.025212977325547,
+            "stage": "NORMAL",
+            "t_s": 52.31817349800258,
+            "target_speed_kmh": 22.879966735839844,
+            "x": 117.03814697265625,
+            "y": 1184.308837890625
+          },
+          "return_start": {
+            "link": "A219BS010658",
+            "reason": "PREVALIDATED_OFFSET_RETURN",
+            "speed_kmh": 10.326060440913935,
+            "stage": "RETURN",
+            "t_s": 47.16147666599136,
+            "target_speed_kmh": 10.0,
+            "x": 107.64971923828125,
+            "y": 1174.18310546875
+          }
+        },
+        "selected_path_file": "paths/static_1.json",
+        "selected_path_id": "0714644cb04bdb32c1ac7c8dea236137b33d1b3e47c32785d4d7c6a345dcc6b6"
+      },
+      {
+        "actor_name": "static_2",
+        "phase_positions": {
+          "avoidance_entry": {
+            "link": "A219BS010404",
+            "reason": "",
+            "speed_kmh": 5.825376252529435,
+            "stage": "AVOID_ENTRY",
+            "t_s": 75.83191269599774,
+            "target_speed_kmh": 10.0,
+            "x": 113.45674133300781,
+            "y": 1279.5269775390625
+          },
+          "deceleration_start": {
+            "link": "A219BS010402",
+            "reason": "OBSTACLE_DETECTED",
+            "speed_kmh": 41.19555665258407,
+            "stage": "DETECT",
+            "t_s": 72.08602823599358,
+            "target_speed_kmh": 10.0,
+            "x": 106.62716674804688,
+            "y": 1266.6295166015625
+          },
+          "normal_reacceleration": {
+            "link": "A219BS010404",
+            "reason": "",
+            "speed_kmh": 9.989238114376768,
+            "stage": "NORMAL",
+            "t_s": 100.22854047999135,
+            "target_speed_kmh": 19.125207901000977,
+            "x": 135.9302215576172,
+            "y": 1341.7803955078125
+          },
+          "return_start": {
+            "link": "A219BS010403",
+            "reason": "PREVALIDATED_LANE_RETURN",
+            "speed_kmh": 9.910320068854157,
+            "stage": "RETURN",
+            "t_s": 95.02060424200317,
+            "target_speed_kmh": 10.0,
+            "x": 130.09881591796875,
+            "y": 1329.392578125
+          }
+        },
+        "selected_path_file": "paths/static_2.json",
+        "selected_path_id": "0b7f59a6553838ea70f5362e3a3aeba912ecec82d74e3e014bdeb2c6256ba34f"
+      },
+      {
+        "actor_name": "static_3",
+        "phase_positions": {
+          "avoidance_entry": {
+            "link": "A219BS010632",
+            "reason": "",
+            "speed_kmh": 4.624853860262598,
+            "stage": "AVOID_ENTRY",
+            "t_s": 116.88560476299608,
+            "target_speed_kmh": 4.28144645690918,
+            "x": 140.47384643554688,
+            "y": 1471.3050537109375
+          },
+          "deceleration_start": {
+            "link": "A219BS010419",
+            "reason": "OBSTACLE_DETECTED",
+            "speed_kmh": 59.16404447058326,
+            "stage": "DETECT",
+            "t_s": 112.67859724299342,
+            "target_speed_kmh": 52.03594207763672,
+            "x": 140.5336456298828,
+            "y": 1451.9337158203125
+          },
+          "normal_reacceleration": {
+            "link": "A219BS010428",
+            "reason": "",
+            "speed_kmh": 10.071300344339035,
+            "stage": "NORMAL",
+            "t_s": 134.69830641700537,
+            "target_speed_kmh": 22.53311538696289,
+            "x": 140.4149169921875,
+            "y": 1518.08935546875
+          },
+          "return_start": {
+            "link": "A219BS010629",
+            "reason": "PREVALIDATED_OFFSET_RETURN",
+            "speed_kmh": 9.962278872988364,
+            "stage": "RETURN",
+            "t_s": 129.45883429299283,
+            "target_speed_kmh": 10.0,
+            "x": 137.29550170898438,
+            "y": 1504.2138671875
+          }
+        },
+        "selected_path_file": "paths/static_3.json",
+        "selected_path_id": "0909cdff6ac9cf258832bd977b39aacd08d30a5573e608b0ef53add1976af16c"
+      },
+      {
+        "actor_name": "static_4",
+        "phase_positions": {
+          "avoidance_entry": {
+            "link": "A219BS010301",
+            "reason": "",
+            "speed_kmh": 5.0539549770066134,
+            "stage": "AVOID_ENTRY",
+            "t_s": 266.70029761899787,
+            "target_speed_kmh": 10.0,
+            "x": 202.27090454101562,
+            "y": 1480.452392578125
+          },
+          "deceleration_start": {
+            "link": "A219BS010314",
+            "reason": "DECELERATING",
+            "speed_kmh": 59.60877567082002,
+            "stage": "DETECT",
+            "t_s": 262.54477887100074,
+            "target_speed_kmh": 10.0,
+            "x": 202.0928497314453,
+            "y": 1500.7730712890625
+          },
+          "normal_reacceleration": {
+            "link": "A219BS010301",
+            "reason": "",
+            "speed_kmh": 10.020346106129796,
+            "stage": "NORMAL",
+            "t_s": 284.75881151200156,
+            "target_speed_kmh": 23.721477508544922,
+            "x": 202.53073120117188,
+            "y": 1432.652587890625
+          },
+          "return_start": {
+            "link": "A219BS010302",
+            "reason": "PREVALIDATED_LANE_RETURN",
+            "speed_kmh": 10.302343458219298,
+            "stage": "RETURN",
+            "t_s": 279.0539331070031,
+            "target_speed_kmh": 10.0,
+            "x": 206.22528076171875,
+            "y": 1446.124755859375
+          }
+        },
+        "selected_path_file": "paths/static_4.json",
+        "selected_path_id": "2b52c7043935ce3a33623797531ded0c25c998b7372dcd5d34cf3efc3f7d1195"
+      }
+    ],
+    "recorded_run_file": "source_records/v61_static_run.json",
+    "recorded_selected_paths_available": true,
+    "recorded_speed_kmh": 10.0,
+    "source_commit": "29eef7ed2eb04d592521367b9ca90aaa004763b0",
+    "source_evidence": "docs/validation/s4_v61_evidence.json"
+  }
+}

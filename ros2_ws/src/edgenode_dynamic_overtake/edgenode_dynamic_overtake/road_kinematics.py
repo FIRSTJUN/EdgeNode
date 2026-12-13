@@ -71,7 +71,16 @@ class RoadObstacleTracking:
         heading=self.heading_provider(track.state[:2])
         if heading is None:return
         forward=np.array((math.cos(heading),math.sin(heading)))
-        candidates=[np.asarray(axis) for axis in axes if float(np.asarray(axis)@forward)>math.cos(.05)]
+        candidates=[]
+        for axis in axes:
+            axis=np.asarray(axis)
+            alignment=float(axis@forward)
+            if abs(alignment)>math.cos(.05):
+                # A measured line axis has no physical sign.  Normalize it
+                # to the native road direction before accumulating motion;
+                # otherwise the same face is discarded solely because its
+                # polygon vertices arrived in the opposite winding order.
+                candidates.append(axis if alignment>=0. else -axis)
         if not candidates:return
         observed=candidates[0];record=self.axis_histories.get(track.identifier)
         if record is None or float(record['axis']@observed)<math.cos(.05):

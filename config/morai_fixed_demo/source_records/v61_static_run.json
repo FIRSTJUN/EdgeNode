@@ -1,0 +1,290 @@
+{
+  "autonomous_goal": {
+    "heading_error_rad": 0.023849388219826073,
+    "hold_s": 7.200002193450928,
+    "measured_speed_kmh": 0.0,
+    "observed_before_supervisor_stop": true,
+    "phase": "GOAL_REACHED",
+    "position_error_m": 0.40838434796619694,
+    "reached": true,
+    "remaining_m": 0.3578328578678338,
+    "speed_cap_kmh": 0.0,
+    "stopping_required_m": 0.0,
+    "verified_hold_s": 5.05175570800202
+  },
+  "collision_messages": 0,
+  "execution_argv_without_rosbag": [
+    "/tmp/edgenode_v61_success/tools/s4_morai_generalized_trial.py",
+    "--link",
+    "A219BS010380",
+    "--start",
+    "0.5",
+    "--autonomous-goal",
+    "--approach-speed-kmh",
+    "60",
+    "--seconds",
+    "900",
+    "--output",
+    "/tmp/fixed_v61_exact_reset_20261213",
+    "--obstacle-link",
+    "A219BS010656",
+    "--obstacle",
+    "16",
+    "--obstacle-yaw-deg",
+    "9",
+    "--obstacle-scale",
+    "0.55",
+    "--additional-obstacle",
+    "A219BS010404:53.666:19.154:-0.288:1.069",
+    "--additional-obstacle",
+    "A219BS010632:42:0",
+    "--additional-obstacle",
+    "A219BS010301:50:0"
+  ],
+  "maneuvers": [
+    {
+      "actor_name": "static_1",
+      "phase_positions": {
+        "avoidance_entry": {
+          "link": "A219BS010395",
+          "reason": "",
+          "speed_kmh": 1.6964622308545687,
+          "stage": "AVOID_ENTRY",
+          "t_s": 35.91837612100062,
+          "target_speed_kmh": 10.0,
+          "x": 96.41853332519531,
+          "y": 1147.240478515625
+        },
+        "deceleration_start": {
+          "link": "A219BS010663",
+          "reason": "OBSTACLE_DETECTED",
+          "speed_kmh": 14.33523499365669,
+          "stage": "DETECT",
+          "t_s": 27.090020431991434,
+          "target_speed_kmh": 10.0,
+          "x": 82.51654052734375,
+          "y": 1135.7532958984375
+        },
+        "normal_reacceleration": {
+          "link": "A219BS010661",
+          "reason": "",
+          "speed_kmh": 10.025212977325547,
+          "stage": "NORMAL",
+          "t_s": 52.31817349800258,
+          "target_speed_kmh": 22.879966735839844,
+          "x": 117.03814697265625,
+          "y": 1184.308837890625
+        },
+        "return_start": {
+          "link": "A219BS010658",
+          "reason": "PREVALIDATED_OFFSET_RETURN",
+          "speed_kmh": 10.326060440913935,
+          "stage": "RETURN",
+          "t_s": 47.16147666599136,
+          "target_speed_kmh": 10.0,
+          "x": 107.64971923828125,
+          "y": 1174.18310546875
+        }
+      },
+      "selected_path_file": "paths/static_1.json",
+      "selected_path_id": "0714644cb04bdb32c1ac7c8dea236137b33d1b3e47c32785d4d7c6a345dcc6b6"
+    },
+    {
+      "actor_name": "static_2",
+      "phase_positions": {
+        "avoidance_entry": {
+          "link": "A219BS010404",
+          "reason": "",
+          "speed_kmh": 5.825376252529435,
+          "stage": "AVOID_ENTRY",
+          "t_s": 75.83191269599774,
+          "target_speed_kmh": 10.0,
+          "x": 113.45674133300781,
+          "y": 1279.5269775390625
+        },
+        "deceleration_start": {
+          "link": "A219BS010402",
+          "reason": "OBSTACLE_DETECTED",
+          "speed_kmh": 41.19555665258407,
+          "stage": "DETECT",
+          "t_s": 72.08602823599358,
+          "target_speed_kmh": 10.0,
+          "x": 106.62716674804688,
+          "y": 1266.6295166015625
+        },
+        "normal_reacceleration": {
+          "link": "A219BS010404",
+          "reason": "",
+          "speed_kmh": 9.989238114376768,
+          "stage": "NORMAL",
+          "t_s": 100.22854047999135,
+          "target_speed_kmh": 19.125207901000977,
+          "x": 135.9302215576172,
+          "y": 1341.7803955078125
+        },
+        "return_start": {
+          "link": "A219BS010403",
+          "reason": "PREVALIDATED_LANE_RETURN",
+          "speed_kmh": 9.910320068854157,
+          "stage": "RETURN",
+          "t_s": 95.02060424200317,
+          "target_speed_kmh": 10.0,
+          "x": 130.09881591796875,
+          "y": 1329.392578125
+        }
+      },
+      "selected_path_file": "paths/static_2.json",
+      "selected_path_id": "0b7f59a6553838ea70f5362e3a3aeba912ecec82d74e3e014bdeb2c6256ba34f"
+    },
+    {
+      "actor_name": "static_3",
+      "phase_positions": {
+        "avoidance_entry": {
+          "link": "A219BS010632",
+          "reason": "",
+          "speed_kmh": 4.624853860262598,
+          "stage": "AVOID_ENTRY",
+          "t_s": 116.88560476299608,
+          "target_speed_kmh": 4.28144645690918,
+          "x": 140.47384643554688,
+          "y": 1471.3050537109375
+        },
+        "deceleration_start": {
+          "link": "A219BS010419",
+          "reason": "OBSTACLE_DETECTED",
+          "speed_kmh": 59.16404447058326,
+          "stage": "DETECT",
+          "t_s": 112.67859724299342,
+          "target_speed_kmh": 52.03594207763672,
+          "x": 140.5336456298828,
+          "y": 1451.9337158203125
+        },
+        "normal_reacceleration": {
+          "link": "A219BS010428",
+          "reason": "",
+          "speed_kmh": 10.071300344339035,
+          "stage": "NORMAL",
+          "t_s": 134.69830641700537,
+          "target_speed_kmh": 22.53311538696289,
+          "x": 140.4149169921875,
+          "y": 1518.08935546875
+        },
+        "return_start": {
+          "link": "A219BS010629",
+          "reason": "PREVALIDATED_OFFSET_RETURN",
+          "speed_kmh": 9.962278872988364,
+          "stage": "RETURN",
+          "t_s": 129.45883429299283,
+          "target_speed_kmh": 10.0,
+          "x": 137.29550170898438,
+          "y": 1504.2138671875
+        }
+      },
+      "selected_path_file": "paths/static_3.json",
+      "selected_path_id": "0909cdff6ac9cf258832bd977b39aacd08d30a5573e608b0ef53add1976af16c"
+    },
+    {
+      "actor_name": "static_4",
+      "phase_positions": {
+        "avoidance_entry": {
+          "link": "A219BS010301",
+          "reason": "",
+          "speed_kmh": 5.0539549770066134,
+          "stage": "AVOID_ENTRY",
+          "t_s": 266.70029761899787,
+          "target_speed_kmh": 10.0,
+          "x": 202.27090454101562,
+          "y": 1480.452392578125
+        },
+        "deceleration_start": {
+          "link": "A219BS010314",
+          "reason": "DECELERATING",
+          "speed_kmh": 59.60877567082002,
+          "stage": "DETECT",
+          "t_s": 262.54477887100074,
+          "target_speed_kmh": 10.0,
+          "x": 202.0928497314453,
+          "y": 1500.7730712890625
+        },
+        "normal_reacceleration": {
+          "link": "A219BS010301",
+          "reason": "",
+          "speed_kmh": 10.020346106129796,
+          "stage": "NORMAL",
+          "t_s": 284.75881151200156,
+          "target_speed_kmh": 23.721477508544922,
+          "x": 202.53073120117188,
+          "y": 1432.652587890625
+        },
+        "return_start": {
+          "link": "A219BS010302",
+          "reason": "PREVALIDATED_LANE_RETURN",
+          "speed_kmh": 10.302343458219298,
+          "stage": "RETURN",
+          "t_s": 279.0539331070031,
+          "target_speed_kmh": 10.0,
+          "x": 206.22528076171875,
+          "y": 1446.124755859375
+        }
+      },
+      "selected_path_file": "paths/static_4.json",
+      "selected_path_id": "2b52c7043935ce3a33623797531ded0c25c998b7372dcd5d34cf3efc3f7d1195"
+    }
+  ],
+  "max_control_path_error_m": 0.39135023951530457,
+  "peak_speed_kmh": 61.34858475937313,
+  "phases": [
+    "NORMAL",
+    "DETECT",
+    "AVOID_ENTRY",
+    "AVOID_HOLD",
+    "RETURN",
+    "NORMAL",
+    "DETECT",
+    "AVOID_ENTRY",
+    "AVOID_HOLD",
+    "RETURN",
+    "NORMAL",
+    "DETECT",
+    "AVOID_ENTRY",
+    "AVOID_HOLD",
+    "RETURN",
+    "NORMAL",
+    "DETECT",
+    "AVOID_ENTRY",
+    "AVOID_HOLD",
+    "RETURN",
+    "NORMAL"
+  ],
+  "runtime_perception_sha256": "e6129c13bfbc6a128c3d64c3d4d77bd89c8e242f4dc25016bda328aa57937334",
+  "runtime_planning_sha256": "c3ecbc84fd667e47e7ea125ac4f5c69b021a5f64ebd5ded0af2ca14c69d19e52",
+  "schema_version": 1,
+  "source_commit": "29eef7ed2eb04d592521367b9ca90aaa004763b0",
+  "source_samples_sha256": "6d8bed5c76397a61f4ca2090c0856deb0a26739efa62bd618f22408786b165df",
+  "source_summary_sha256": "fe8a19a7cd5125b64374a5de85d2aed5f145d5c00902cb20b871d857a40e6f68",
+  "success": true,
+  "trial_spec": {
+    "additional_obstacles": [
+      "A219BS010404:53.666:19.154:-0.288:1.069",
+      "A219BS010632:42:0",
+      "A219BS010301:50:0"
+    ],
+    "alternate_goal_node": null,
+    "approach_speed_kmh": 60.0,
+    "autonomous_goal": true,
+    "expect_safe_stop": false,
+    "follow_distance_m": null,
+    "interrupt_perception": false,
+    "link": "A219BS010380",
+    "minimum_progress_m": 0.0,
+    "obstacle_height_scale": 0.55,
+    "obstacle_lateral_m": 0.0,
+    "obstacle_link": "A219BS010656",
+    "obstacle_m": 16.0,
+    "obstacle_scale": 0.55,
+    "obstacle_yaw_deg": 9.0,
+    "prepare_before_spawn": false,
+    "seconds": 900.0,
+    "start_m": 0.5
+  }
+}

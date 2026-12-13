@@ -1,13 +1,15 @@
 """B adapter: A normal safety, original static gates, waypoint-proven native join."""
-import math,time
+import json,math,time
 from copy import copy
 from dataclasses import replace
+from pathlib import Path
 from shapely.geometry import Polygon,LineString
 from shapely.strtree import STRtree
 from edgenode_planning.lane_candidate_planner import LaneCandidatePlanner
 from edgenode_planning.static_obstacle_planner import StaticObstaclePlanner
-from edgenode_planning.lane_geometry import PolylineIndex
-from edgenode_planning.lattice_path import control_local_path,poses
+from edgenode_planning.lane_geometry import LanePair,PolylineIndex,arc,cross,sample
+from edgenode_planning.lattice_path import (LatticeCandidate,center_suffix,
+    control_local_path,curvatures,heading_error,poses)
 from edgenode_planning.avoidance_geometry import obstacle_polygons,swept_body,inflate
 from edgenode_planning.maneuver_selection import Strategy
 from edgenode_planning.search_budget import SearchBudgetExceeded
@@ -18,19 +20,248 @@ from .provenance import implementation_sha256
 class Static20Planner(LaneCandidatePlanner):
     def __init__(self,network,*,config,weights,body,route_provider):
         self.normal_guard=None;self.requested_avoidance_kmh=config.avoid_speed_kmh
+        self.requested_command_delay_s=config.command_delay_s
+        self._fixed_scenarios=();self._fixed_scenario_active=None
+        self._fixed_scenario_completed=set()
+        self._fixed_normal_speed_kmh=0.
+        self._fixed_command_delay_s=config.command_delay_s
+        self._fixed_approach_deceleration_mps2=config.deceleration_mps2
+        self._fixed_approach_reaction_time_s=config.reaction_time_s
         super().__init__(network,config=config,weights=weights);self.body=body
         self.normal_guard=NormalSafetyPlanner(network,config=config,weights=weights,body=body,route_provider=route_provider)
     def __getstate__(self):
         state=super().__getstate__();state['normal_guard']=None
+        # Fixed-demo paths and prepared GEOS corridors belong only to the
+        # serialized owner callback. D proposal workers never execute them,
+        # and PreparedGeometry is intentionally not pickleable.
+        state['_fixed_scenarios']=()
+        state['_static_rollout_map_corridor']=None
         return state # Search workers need static proofs, never the node-bound guard.
     def reset(self):
-        if hasattr(self,'config') and hasattr(self,'requested_avoidance_kmh'):self.config=replace(self.config,avoid_speed_kmh=self.requested_avoidance_kmh)
+        if hasattr(self,'config') and hasattr(self,'requested_avoidance_kmh'):
+            self.config=replace(self.config,
+                avoid_speed_kmh=self.requested_avoidance_kmh,
+                command_delay_s=self.requested_command_delay_s)
         super().reset()
+        self._static_rollout_map_corridor=None
+        if hasattr(self,'_fixed_scenarios'):
+            self._fixed_scenario_active=None
+            self._fixed_scenario_completed=set()
         if getattr(self,'normal_guard',None) is not None:self.normal_guard.reset()
+    def load_fixed_scenarios(self,manifest_file):
+        """Load the recorded out-and-back paths for the explicit demo only."""
+        path=Path(manifest_file).resolve();manifest=json.loads(path.read_text())
+        self._fixed_normal_speed_kmh=float(
+            manifest['speed_policy_kmh']['normal'])
+        approach_policy=manifest['approach_longitudinal_policy']
+        self._fixed_approach_deceleration_mps2=float(
+            approach_policy['deceleration_mps2'])
+        self._fixed_approach_reaction_time_s=float(
+            approach_policy['reaction_time_s'])
+        self._fixed_command_delay_s=float(
+            manifest['static_full_v61']['execution_profile'][
+                'command_delay_s'])
+        selected=set(manifest['final_combined_demo']['static_actor_names'])
+        actors={row['name']:row for row in manifest['static_full_v61']['actors']}
+        rows=[]
+        for maneuver in manifest['static_full_v61']['maneuvers']:
+            name=maneuver['actor_name']
+            if name not in selected:continue
+            source=json.loads((path.parent/maneuver['selected_path_file']).read_text())
+            points=tuple(tuple(float(value) for value in point)
+                for point in source['points'])
+            if (len(points)<2 or any(len(point)!=3 or
+                    not all(math.isfinite(value) for value in point)
+                    for point in points)):
+                raise ValueError('invalid fixed static scenario path: '+name)
+            phases=maneuver['phase_positions']
+            recorded_speed=float(
+                phases['avoidance_entry']['target_speed_kmh'])
+            maximum_curvature=max(map(abs,curvatures(points)))
+            curvature_speed=(math.sqrt(
+                .8*self.config.max_lateral_acceleration_mps2/
+                maximum_curvature)*3.6 if maximum_curvature>0. else
+                self.config.avoid_speed_kmh)
+            path_speed=min(self.config.avoid_speed_kmh,recorded_speed,
+                curvature_speed)
+            previous=(self.selected,self._road_area,
+                self._planning_tracking_reserve,
+                getattr(self,'_complete_return_proof_active',False),
+                self._map_sweep_cache,
+                getattr(self,'_static_rollout_map_corridor',None),
+                self.config)
+            try:
+                self.config=replace(self.config,
+                    command_delay_s=self._fixed_command_delay_s)
+                self.selected=type('FixedScenarioProofSelection',(),{
+                    'complete_return':True})()
+                self._road_area=getattr(self.network,'road_corridor',None)
+                self._planning_tracking_reserve=0.
+                self._complete_return_proof_active=False
+                self._map_sweep_cache=type(previous[4])()
+                reason=self._path_safety(points,(),path_speed)
+                if reason:
+                    raise ValueError('fixed scenario map proof failed: '+
+                        name+':'+reason)
+                rollout_corridor=self._make_static_rollout_map_corridor(points)
+                if rollout_corridor is None:
+                    raise ValueError('fixed scenario corridor unavailable: '+name)
+                map_sweep_cache=copy(self._map_sweep_cache)
+            finally:
+                (self.selected,self._road_area,
+                 self._planning_tracking_reserve,
+                 self._complete_return_proof_active,
+                 self._map_sweep_cache,
+                 self._static_rollout_map_corridor,
+                 self.config)=previous
+            rows.append(dict(name=name,actor=actors[name],points=points,
+                selected_path_id=maneuver['selected_path_id'],
+                phase_positions=phases,
+                path_speed_kmh=path_speed,
+                maximum_curvature_m_inv=maximum_curvature,
+                map_sweep_cache=map_sweep_cache,
+                rollout_corridor=rollout_corridor,
+                deceleration_xy=(float(phases['deceleration_start']['x']),
+                    float(phases['deceleration_start']['y'])),
+                return_xy=(float(phases['return_start']['x']),
+                    float(phases['return_start']['y'])),
+                reacceleration_xy=(
+                    float(phases['normal_reacceleration']['x']),
+                    float(phases['normal_reacceleration']['y']))))
+        if len(rows)!=len(selected):
+            raise ValueError('fixed static scenario paths incomplete')
+        self._fixed_scenarios=tuple(rows)
+        self._fixed_scenario_active=None
+        self._fixed_scenario_completed=set()
+    @staticmethod
+    def _fixed_projection_distance(index,point):
+        station=max(0.,min(index.lengths[-1],index.project(point[:2])))
+        row=sample(index.points,station,index.lengths)
+        return station,math.dist(point[:2],row[0][:2])
+    def _accept_motion_progress(self,progress):
+        # The recorded fixed maneuver is driven only forwards.  While Ego is
+        # laterally offset on a curved road, nearest-point projection onto the
+        # original lane can move backwards even though the vehicle did not.
+        # Keep that route station monotonic for the fixed maneuver only; all
+        # live body, obstacle, road and active-path validation remains in the
+        # inherited execution path.
+        if (self._fixed_scenario_active is not None and
+                self._motion_authorized and self._last_progress is not None):
+            progress=max(progress,self._last_progress)
+        return super()._accept_motion_progress(progress)
+    def fixed_scenario_status(self,global_reference,pose,speed):
+        """Return the configured fixed-demo approach/activation status."""
+        if self._fixed_scenario_active is not None:
+            return dict(active=True,name=self._fixed_scenario_active,ready=True)
+        if not self._fixed_scenarios or len(global_reference or ())<2:
+            return None
+        index=PolylineIndex(global_reference)
+        progress=max(0.,min(index.lengths[-1],index.project(pose[:2])))
+        velocity=max(0.,speed,self._fixed_normal_speed_kmh)/3.6
+        for scenario in self._fixed_scenarios:
+            if scenario['name'] in self._fixed_scenario_completed:continue
+            target=scenario['path_speed_kmh']/3.6
+            braking=max(0.,velocity*velocity-target*target)/(
+                2*self._fixed_approach_deceleration_mps2)
+            approach=max(35.,velocity*self._fixed_approach_reaction_time_s+
+                braking+10.)
+            start=index.project(scenario['points'][0][:2])
+            end=index.project(scenario['points'][-1][:2])
+            if not start-approach<=progress<=end+2.:continue
+            path_index=PolylineIndex(scenario['points'])
+            station=max(0.,min(path_index.lengths[-1],
+                path_index.project(pose[:2])))
+            on_path=sample(scenario['points'],station,path_index.lengths)
+            path_error=math.dist(pose[:2],on_path[0][:2])
+            yaw_error=abs(heading_error(pose[2],
+                math.atan2(on_path[1][1],on_path[1][0])))
+            return dict(active=False,name=scenario['name'],scenario=scenario,
+                ready=(speed<=scenario['path_speed_kmh']+.5 and
+                    path_error<=self.config.tracking_limit_m and
+                    yaw_error<=self.config.acquisition_heading_rad),
+                path_error_m=path_error,yaw_error_rad=yaw_error,
+                approach_distance_m=approach,
+                target_speed_kmh=scenario['path_speed_kmh'])
+        return None
+    def fixed_scenario_relevant(self,global_reference,pose,speed):
+        return self.fixed_scenario_status(global_reference,pose,speed) is not None
+    def _activate_fixed_scenario(self,scenario,global_reference,pose,
+            current_link_id,route_link_ids,route_link_index):
+        global_index=PolylineIndex(global_reference);points=scenario['points']
+        first=global_index.project(points[0][:2]);last=global_index.project(points[-1][:2])
+        start=max(0.,first-5.);end=min(global_index.lengths[-1],last+5.)
+        original=center_suffix(global_reference,start,end)
+        original_index=PolylineIndex(original)
+        offsets=[self._fixed_projection_distance(original_index,point)[1]
+            for point in points]
+        apex=max(range(len(points)),key=offsets.__getitem__)
+        apex_station=self._fixed_projection_distance(original_index,points[apex])[0]
+        row=sample(original,apex_station,original_index.lengths)
+        lateral=cross(row[1],(points[apex][0]-row[0][0],
+            points[apex][1]-row[0][1]))
+        side='left' if lateral>=0. else 'right'
+        pair=LanePair(original,points,
+            [(current_link_id or scenario['actor']['link'],
+              current_link_id or scenario['actor']['link'])],side,
+            [original_index.lengths[-1]])
+        pair.mode='road_offset'
+        return_start=original_index.project(scenario['return_xy'])
+        # Hand control back at the measured v61 NORMAL/reacceleration point,
+        # after the ordinary lateral/heading acquisition confirmations.  The
+        # recorded path keeps its suffix for a continuous handoff command;
+        # it is not held until that finite suffix becomes shorter than the
+        # mandatory PP rollout horizon.
+        return_end=original_index.project(scenario['reacceleration_xy'])
+        candidate=LatticeCandidate(side,points,apex_station,return_start,
+            return_end,max(1.,return_start-apex_station),0.,
+            {'source':'RECORDED_MORAI_V61_FIXED_SCENARIO'},'',points,points,
+            points,0.,'road_offset',math.inf,True,True)
+        self.selected=candidate;self.pair=pair;self.candidates=(candidate,)
+        self.state='AVOID_ENTRY';self.reason='FIXED_SCENARIO_PATH_SELECTED'
+        self._strategy=Strategy.OFFSET_STATIC
+        self._global_path=tuple(tuple(point) for point in global_reference)
+        self._route_links=tuple(route_link_ids);self._route_occurrence=route_link_index
+        self._continuation=self._continuation_index=None
+        self._original=pair.original;self._road_area=getattr(self.network,'road_corridor',None)
+        self._map_sweep_cache=copy(scenario['map_sweep_cache'])
+        self._static_rollout_map_corridor=scenario['rollout_corridor']
+        self._return_path=();self._hold_path=();self._last_progress=None
+        self._entry_context=dict(fixed_scenario=True,name=scenario['name'],
+            selected_path_id=scenario['selected_path_id'],
+            source='MORAI_LIVE_V61_FIXED_PLACEMENT',
+            current_link_id=current_link_id)
+        self.entry_commits+=1;self.generated_transition_count+=1
+        self.config=replace(self.config,
+            avoid_speed_kmh=scenario['path_speed_kmh'],
+            command_delay_s=self._fixed_command_delay_s)
+        self.candidate_lane_batches+=1
+        self._fixed_scenario_active=scenario['name']
+    def _fixed_scenario_approach(self,reference,global_reference,pose,speed,
+            normal,current_link_id,route_link_ids,route_link_index):
+        status=self.fixed_scenario_status(global_reference,pose,speed)
+        if status is None:return None
+        scenario=status.get('scenario')
+        if status['ready'] and scenario is not None:
+            self._activate_fixed_scenario(scenario,global_reference,pose,
+                current_link_id,route_link_ids,route_link_index)
+            return 'ACTIVATED'
+        result=self._normal_guard_result(reference,pose,normal)
+        cap=result.get('speed_cap_kmh')
+        result.update(active=True,
+            speed_cap_kmh=(status['target_speed_kmh'] if cap is None else
+                min(cap,status['target_speed_kmh'])),
+            fixed_static_scenario=dict(name=status['name'],phase='APPROACH',
+                selected_path_id=scenario['selected_path_id'],
+                path_error_m=status['path_error_m'],
+                approach_distance_m=status['approach_distance_m'],
+                target_speed_kmh=status['target_speed_kmh']))
+        return result
     def _result(self,*args,**kwargs):
         result=super()._result(*args,**kwargs)
         if result['blocked']:result['speed_cap_kmh']=0.
-        result.update(phase_b_implementation_sha256=implementation_sha256(),phase_b_mode='STATIC_WITH_PHASE_A_NORMAL_GUARD',requested_avoidance_kmh=self.requested_avoidance_kmh,effective_avoidance_kmh=self.config.avoid_speed_kmh)
+        result.update(phase_b_implementation_sha256=implementation_sha256(),phase_b_mode='STATIC_WITH_PHASE_A_NORMAL_GUARD',requested_avoidance_kmh=self.requested_avoidance_kmh,effective_avoidance_kmh=self.config.avoid_speed_kmh,
+            fixed_static_scenario=(None if self._fixed_scenario_active is None else
+                dict(name=self._fixed_scenario_active,phase=self.state)))
         return result
     def _refresh_normal_bank(self,kwargs):
         current=kwargs.get('current_link_id');route=tuple(kwargs.get('route_link_ids',()));occurrence=kwargs.get('route_link_index')
@@ -146,11 +377,36 @@ class Static20Planner(LaneCandidatePlanner):
     def plan(self,reference,groups,pose,*,route_waypoints=(),**kwargs):
         self._route_waypoints=tuple((identifier,tuple(point)) for identifier,point in route_waypoints)
         guard=self.normal_guard;normal=None;was_normal=self.state=='NORMAL'
+        # D keeps the recorded approach on the unchanged A path.  At the
+        # recorded acquisition point select the fixed maneuver before B's
+        # NORMAL-reference containment check; the selected path then enters
+        # the unchanged live raw-body, road-boundary and map validation below.
+        if self.state=='NORMAL':
+            fixed_status=self.fixed_scenario_status(
+                kwargs.get('global_reference'),pose,
+                kwargs.get('speed_kmh',0.))
+            scenario=(fixed_status or {}).get('scenario')
+            if fixed_status is not None and fixed_status['ready'] and \
+                    scenario is not None:
+                self._activate_fixed_scenario(scenario,
+                    kwargs.get('global_reference'),pose,
+                    kwargs.get('current_link_id',''),
+                    kwargs.get('route_link_ids',()),
+                    kwargs.get('route_link_index'))
+                was_normal=False
         if self.state=='NORMAL' and guard is not None:
             self._refresh_normal_bank(kwargs)
             normal=guard.plan(reference,groups,pose,**kwargs)
             if normal['blocked']:
                 self._failure_context=normal.get('failure_context',{});return self.stop('B_NORMAL_'+normal['reason'])
+            fixed=self._fixed_scenario_approach(reference,
+                kwargs.get('global_reference'),pose,
+                kwargs.get('speed_kmh',0.),normal,
+                kwargs.get('current_link_id',''),
+                kwargs.get('route_link_ids',()),
+                kwargs.get('route_link_index'))
+            if fixed!='ACTIVATED' and fixed is not None:return fixed
+            if fixed=='ACTIVATED':was_normal=False
             conflict=normal.get('phase_a_normal_safety',{}).get('first_conflict_distance_m')
             if conflict is None:
                 # Phase A owns the unified current + confirmed-static scene.
@@ -176,10 +432,16 @@ class Static20Planner(LaneCandidatePlanner):
                 pose=pose,stamp=kwargs.get('observation_stamp_ns'),now=kwargs.get('now_sec',0.))
         if guard is not None and self.config.integrated_strategy:
             self._integrated_retained_static=self._confirmed_static_rows(guard)
+        fixed_active=self._fixed_scenario_active
         result=super().plan(reference,groups,pose,route_waypoints=route_waypoints,**kwargs)
+        if fixed_active is not None and self.state=='NORMAL':
+            self._fixed_scenario_completed.add(fixed_active)
+            self._fixed_scenario_active=None
         if guard is not None:guard.previous_pose=pose
         if self.state=='NORMAL':
-            self.config=replace(self.config,avoid_speed_kmh=self.requested_avoidance_kmh)
+            self.config=replace(self.config,
+                avoid_speed_kmh=self.requested_avoidance_kmh,
+                command_delay_s=self.requested_command_delay_s)
             result['effective_avoidance_kmh']=self.config.avoid_speed_kmh
             if normal is not None:
                 cap=normal['speed_cap_kmh'];previous=result.get('speed_cap_kmh')

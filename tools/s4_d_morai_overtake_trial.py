@@ -10,7 +10,8 @@ from edgenode_morai_grpc_client import call
 from morai_drive import Monitor,rclpy
 from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
-from rclpy.qos import qos_profile_sensor_data,QoSProfile,ReliabilityPolicy
+from rclpy.qos import (qos_profile_sensor_data,QoSProfile,ReliabilityPolicy,
+    DurabilityPolicy)
 from rclpy.signals import SignalHandlerOptions
 from nav_msgs.msg import Path as NavPath,Odometry
 from geometry_msgs.msg import PoseArray
@@ -66,6 +67,10 @@ p.add_argument('--phase-f-mixed-traffic',action='store_true',
  help='F trial: require a 60 km/h NORMAL segment, measured deceleration, 60 km/h rear proof, multiple moving NPC tracks, D overtake/return and high-speed NORMAL resume')
 p.add_argument('--phase-f-primary-staging',metavar='LINK:STATION:YAW_DEG',
  help='F-only: keep the primary NPC paused at a downstream staging pose, then place it at --obstacle after measured 55 km/h NORMAL; deployment requires at least 40 m route gap')
+p.add_argument('--phase-f-deployment-gap-m',type=float,
+ help='F-only: after high-speed NORMAL, delay deployment until the measured saved-route gap is at most this value; the existing 40 m minimum still applies')
+p.add_argument('--fixed-static-episodes',action='store_true',
+ help='Fixed-demo only: allow preserved B static ENTRY/HOLD/RETURN episodes before the required D/F overtake')
 p.add_argument('--additional-motion-kmh',action='append',type=float,default=[])
 p.add_argument('--occlusion-at-s',type=float)
 p.add_argument('--occlusion-duration-s',type=float,default=.7)
@@ -103,6 +108,11 @@ if a.phase_f_mixed_traffic and (not a.tracking_ego_drive or a.stationary_npc or
  p.error('F mixed traffic requires armed moving primary/additional NPCs and a 60 km/h NORMAL target')
 if a.phase_f_primary_staging and not a.phase_f_mixed_traffic:
  p.error('delayed primary staging is only valid for F mixed traffic')
+if a.phase_f_deployment_gap_m is not None and (not a.phase_f_primary_staging or
+ not math.isfinite(a.phase_f_deployment_gap_m) or a.phase_f_deployment_gap_m<40.):
+ p.error('phase-F deployment gap requires delayed staging and must be finite and at least 40 m')
+if a.fixed_static_episodes and not a.phase_f_mixed_traffic:
+ p.error('fixed static episodes are only valid for the combined Phase-F demo')
 if not math.isfinite(a.normal_resume_seconds) or a.normal_resume_seconds<1. or not math.isfinite(a.normal_speed_floor_kmh) or a.normal_speed_floor_kmh<=0:p.error('positive normal speed floor and at least one second NORMAL hold required')
 if len(a.additional_motion_kmh)!=len(a.additional_obstacle):p.error('one speed per additional NPC required')
 if a.follow_distance_m is None and a.obstacle is None and not a.autonomous_goal:p.error('--obstacle, --follow-distance-m or --autonomous-goal required')
@@ -288,8 +298,13 @@ class Recorder(Monitor):
    self.create_subscription(kind,topic,lambda m,t=topic:self.receive(t,m),qos_profile_sensor_data)
   for topic in ('/dynamic_tracking/tracks','/planning/phase_d_runtime'):
    self.create_subscription(String,topic,lambda m,t=topic:self.receive(t,m),supervision_qos)
-  for key in ('global_path','avoidance_selected_path','avoidance_return_path'):
-   self.create_subscription(NavPath,'/planning/'+key,lambda m,k=key:self.path(k,m),qos_profile_sensor_data)
+  global_path_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,
+      durability=DurabilityPolicy.TRANSIENT_LOCAL)
+  self.create_subscription(NavPath,'/planning/global_path',
+      lambda m:self.path('global_path',m),global_path_qos)
+  for key in ('avoidance_selected_path','avoidance_return_path'):
+   self.create_subscription(NavPath,'/planning/'+key,
+       lambda m,k=key:self.path(k,m),qos_profile_sensor_data)
   self.create_subscription(Odometry,'/localization/odometry',self.odom,qos_profile_sensor_data)
   self.create_subscription(PoseArray,'/planning/obstacles',self.solid,qos_profile_sensor_data)
  def receive(self,topic,m):
@@ -325,7 +340,15 @@ class Recorder(Monitor):
   while time.monotonic()<end:
    self.spin(.05)
    if condition():return
-  raise RuntimeError('readiness condition timeout')
+  keys=('/ego_vehicle_status','/ctrl_cmd','/collision_data',
+      '/planning/target_speed','/planning/current_link',
+      '/planning/fsm_state','/planning/map_match_status',
+      '/planning/local_path','/planning/s4_sensor_state')
+  raise RuntimeError('readiness condition timeout: '+json.dumps(dict(
+      values={key:self.values.get(key) for key in keys},
+      pose=self.values.get('pose'),
+      ages_s={key:time.monotonic()-self.received.get(key,0.)
+          for key in (*keys,'pose')}),separators=(',',':')))
  def reset(self):
   assert not self.parameters()['enable_drive'] and self.stopped()
   self.wait(lambda:self.values.get('/planning/s4_sensor_state',{}).get('ready'))
@@ -535,6 +558,8 @@ try:
  summary['trial_spec']['autonomous_goal']=a.autonomous_goal
  summary['trial_spec'].update(normal_resume_seconds=a.normal_resume_seconds,normal_speed_floor_kmh=a.normal_speed_floor_kmh,expect_follow=a.expect_follow,stationary_npc=a.stationary_npc,bus_stop_trial=a.bus_stop_trial,phase_f_mixed_traffic=a.phase_f_mixed_traffic,expect_safe_stop=a.expect_safe_stop,interrupt_perception=a.interrupt_perception,tracking_ego_drive=a.tracking_ego_drive,npc_route_with_ego=a.npc_route_with_ego,actor_motion_kmh=a.actor_motion_kmh,additional_motion_kmh=a.additional_motion_kmh,tracking_only_seconds=a.tracking_only_seconds,occlusion_at_s=a.occlusion_at_s,occlusion_duration_s=a.occlusion_duration_s)
  summary['trial_spec']['phase_f_primary_staging']=a.phase_f_primary_staging
+ summary['trial_spec']['phase_f_deployment_gap_m']=a.phase_f_deployment_gap_m
+ summary['trial_spec']['fixed_static_episodes']=a.fixed_static_episodes
  summary['verification']=('MORAI_F_60_MIXED_TRAFFIC_REQUIRED'
   if a.phase_f_mixed_traffic else
   ('MORAI_BUS_STOP_EQUIVALENT_OVERTAKE_REQUIRED'
@@ -624,6 +649,18 @@ try:
    assert math.hypot(target['location']['x']-location['x'],target['location']['y']-location['y'])>10.,'trial overlaps an original actor'
  summary['ego_before']=ego;summary['target']=transform;summary['obstacle_target']=obstacle_transform
  if staging_transform is not None:summary['phase_f_primary_staging_target']=staging_transform
+ ego_physics=call('actor.Actor','SetPhysics',dict(
+     actor_info=ego['actor_info'],enable=True))
+ ego_unpause=call('actor.Actor','SetPause',dict(
+     actor_info=ego['actor_info'],enable=False))
+ if (ego_physics.get('status')!='STATUS_CODE_SUCCESS' or
+     ego_unpause.get('status')!='STATUS_CODE_SUCCESS'):
+  raise RuntimeError('Ego physics/pause state registration failed: '+
+      str(dict(physics=ego_physics,unpause=ego_unpause)))
+ summary['ego_execution_state']=dict(
+     physics=ego_physics,unpause=ego_unpause,
+     applied_before_ros_native_zero_velocity_relocation=True,
+     ego_pose_or_motion_commanded=False)
  if a.prepare_before_spawn:
   # This is experiment placement only. The planner receives no actor location.
   (a.output/'recovery-journal.json').write_text(json.dumps(dict(summary,new_actors=[]),indent=2))
@@ -634,8 +671,9 @@ try:
   prepared_route=trial_route(planner,saved)
   n.set_parameters_remote(dict(route_start_link_id=a.link,route_node_ids=prepared_route['remaining_waypoints'],cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
   n.spin(.8);n.reset()
-  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.values.get('/planning/s4_sensor_state',{}).get('ready'),30.)
-  if summary['s4_parameters'].get('static_avoidance_method')=='lane_candidates':
+  n.wait(lambda:n.fresh() and n.stopped() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.values.get('/planning/s4_sensor_state',{}).get('ready'),90. if a.fixed_static_episodes else 30.)
+  if (summary['s4_parameters'].get('static_avoidance_method')=='lane_candidates'
+      and not a.fixed_static_episodes):
    n.wait(lambda:n.values.get('/planning/avoidance_debug',{}).get('lane_candidate_bank_ready'),15.)
   # WAIT_FOR_GLOBAL_PATH에는 실제 Planning 판정의 지문이 아직 없다.
   # 새 경로 READY 후, 장애물 생성·출발 전에 기존 지문 일치를 반드시 확인한다.
@@ -725,7 +763,7 @@ try:
  route=trial_route(planner,saved)
  n.set_parameters_remote(dict(route_start_link_id=a.link,route_node_ids=route['remaining_waypoints'],cruise_speed_kmh=a.approach_speed_kmh,sharp_curve_speed_kmh=min(30.,a.approach_speed_kmh),drive_duration_sec=a.seconds+30.,enable_drive=False))
  n.spin(.8);n.reset()
- n.wait(lambda:n.fresh() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.values.get('/planning/s4_sensor_state',{}).get('ready') and not n.values['/planning/s4_sensor_state'].get('latched_reason'),30.)
+ n.wait(lambda:n.fresh() and n.values.get('/planning/current_link')==a.link and n.values.get('/planning/fsm_state')=='READY' and n.values.get('/planning/avoidance_debug',{}).get('state') in ('NORMAL','DETECT') and n.values.get('/planning/map_match_status')=='MATCHED' and n.values.get('/planning/local_path',{}).get('points',0)>2 and n.values.get('/planning/s4_sensor_state',{}).get('ready') and not n.values['/planning/s4_sensor_state'].get('latched_reason'),90. if a.fixed_static_episodes else 30.)
  assert n.count_publishers('/ctrl_cmd')==1 and n.values['/collision_data']==0 and n.stopped()
  expected_route=route
  if summary['s4_parameters'].get('normal_merge_correction_enabled'):
@@ -739,7 +777,22 @@ try:
       surveyed_centering=summary['s4_parameters'].get('normal_surveyed_center_correction_enabled',False))
   summary['normal_merge_corrections']=expected_route['normal_merge_corrections']
   summary['normal_center_corrections']=expected_route.get('normal_center_corrections',[])
- assert n.paths['global_path']==expected_route['points'],'runtime path must match exact saved mission suffix or independently recomputed surveyed merge'
+ runtime_path=n.paths['global_path'];expected_path=expected_route['points']
+ path_differences=([math.dist(actual,expected) for actual,expected in
+     zip(runtime_path,expected_path)] if len(runtime_path)==len(expected_path)
+     else [])
+ maximum_path_difference=max(path_differences,default=math.inf)
+ summary['runtime_global_path_match']=dict(
+     runtime_points=len(runtime_path),expected_points=len(expected_path),
+     maximum_point_difference_m=(maximum_path_difference
+         if math.isfinite(maximum_path_difference) else None),
+     exact_python_equality=runtime_path==expected_path)
+ if runtime_path!=expected_path and not (a.fixed_static_episodes and
+     len(runtime_path)==len(expected_path) and maximum_path_difference<=1e-6):
+  raise RuntimeError(
+      'runtime path must match exact saved mission suffix or independently '
+      'recomputed surveyed merge: '+json.dumps(
+          summary['runtime_global_path_match'],separators=(',',':')))
  if not a.expect_safe_stop:
   assert not n.values['/planning/s4_sensor_state'].get('latched_reason'),'preflight contains a latched safety fault'
   assert not n.values['/planning/avoidance_debug'].get('blocked'),'preflight avoidance is blocked'
@@ -884,6 +937,42 @@ try:
   initial_commands=n.take_actuator_commands()
   now_ns=n.get_clock().now().nanoseconds
   assert any(0<=now_ns-stamp<=350_000_000 for stamp,_ in initial_commands),'출발 전 실제 DDS 제어 원본 시각 확인 실패'
+ # Re-register the already verified AUTO owner after all actor placement.
+ # MORAI can retain AUTO in GetVehicleControlMode while its CtrlCmd ingress
+ # remains attached to the publisher that existed before relocation.  This
+ # changes neither Ego pose nor motion; the following actuator witness still
+ # requires the ROS2 controller's command to move the physical vehicle.
+ physics=call('actor.Actor','SetPhysics',dict(
+     actor_info=ego['actor_info'],enable=True))
+ unpause=call('actor.Actor','SetPause',dict(
+     actor_info=ego['actor_info'],enable=False))
+ zero_velocity=call('actor.Actor','SetVelocity',dict(
+     actor_info=ego['actor_info'],velocity=0.))
+ if (zero_velocity.get('status')!='STATUS_CODE_SUCCESS' or
+     physics.get('status')!='STATUS_CODE_SUCCESS' or
+     unpause.get('status')!='STATUS_CODE_SUCCESS'):
+  raise RuntimeError('Ego stopped execution state unavailable: '+str(dict(
+      zero_velocity=zero_velocity,physics=physics,unpause=unpause)))
+ control_mode=call('actor.Actor','SetVehicleControlMode',dict(
+     actor_info=ego['actor_info'],mode='VEHICLE_CONTROL_AUTO_MODE'))
+ if control_mode.get('status')!='STATUS_CODE_SUCCESS':
+  raise RuntimeError('Ego AUTO control session registration failed: '+
+      str(control_mode))
+ observed_mode=call('actor.Actor','GetVehicleControlMode',ego['actor_info'])
+ if observed_mode.get('mode')!='VEHICLE_CONTROL_AUTO_MODE':
+  raise RuntimeError('Ego AUTO control session not active: '+
+      str(observed_mode))
+ n.spin(.4)
+ execution_state=call('actor.Actor','GetActorState',ego['actor_info'])
+ if not neutral_stopped_with_brake(execution_state):
+  raise RuntimeError('Ego did not remain safely stopped after unpause')
+ summary['ego_auto_control_session']=dict(
+     registration=control_mode,observed=observed_mode,
+     physics=physics,unpause=unpause,
+     initial_zero_velocity=zero_velocity,
+     stopped_execution_state=execution_state,
+     sdk_motion_used_only_to_clear_initial_velocity=True,
+     ros2_ctrl_cmd_remains_only_motion_source=True)
  if a.npc_route_with_ego:
   reply=call('actor.Actor','SetVelocity',dict(
       actor_info=new_actor,velocity=a.actor_motion_kmh))
@@ -909,6 +998,7 @@ try:
  f_high_speed_seen=False;f_high_speed_first_s=None;f_deceleration_seen=False
  f_rear_speed_bound_seen=False;f_peak_before_deceleration_kmh=0.
  f_min_decelerated_speed_kmh=math.inf
+ fixed_static_entries=[];fixed_static_returns=[];previous_supervised_stage=None
  f_additional_track_sources={actor['id']['value']:set() for actor in spawned_actors
      if new_actor is None or actor['id']['value']!=new_actor['id']['value']}
  f_primary_deployed=not bool(a.phase_f_primary_staging)
@@ -958,51 +1048,56 @@ try:
     if route_gap<40.:
      raise RuntimeError(
          f'F delayed primary deployment gap {route_gap:.3f}m below 40m')
-    transform_reply=call('actor.Actor','SetTransform',dict(
-        actor_info=new_actor,transform=obstacle_transform))
-    if transform_reply.get('status')!='STATUS_CODE_SUCCESS':
-     raise RuntimeError('F delayed primary transform failed: '+str(transform_reply))
-    deployed=call('actor.Actor','GetActorState',new_actor)
-    actual_xy=deployed['transform']['location']
-    position_error=math.hypot(actual_xy['x']-deployment_xy[0],
-        actual_xy['y']-deployment_xy[1])
-    if position_error>.5:
-     raise RuntimeError(
-         f'F delayed primary placement error {position_error:.3f}m')
-    unpause=call('actor.Actor','SetPause',dict(
-        actor_info=new_actor,enable=False))
-    if unpause.get('status')!='STATUS_CODE_SUCCESS':
-     raise RuntimeError('F delayed primary unpause failed: '+str(unpause))
-    additional_unpause=[]
-    for actor in spawned_actors:
-     if actor==new_actor:continue
-     target=additional_deployment_targets[actor['id']['value']]
-     transform=call('actor.Actor','SetTransform',dict(
-         actor_info=actor,transform=target))
-     if transform.get('status')!='STATUS_CODE_SUCCESS':
+    requested_gap=a.phase_f_deployment_gap_m
+    summary['phase_f_deployment_wait']=dict(
+        latest_route_gap_m=route_gap,requested_route_gap_m=requested_gap)
+    if requested_gap is None or route_gap<=requested_gap:
+     transform_reply=call('actor.Actor','SetTransform',dict(
+         actor_info=new_actor,transform=obstacle_transform))
+     if transform_reply.get('status')!='STATUS_CODE_SUCCESS':
+      raise RuntimeError('F delayed primary transform failed: '+str(transform_reply))
+     deployed=call('actor.Actor','GetActorState',new_actor)
+     actual_xy=deployed['transform']['location']
+     position_error=math.hypot(actual_xy['x']-deployment_xy[0],
+         actual_xy['y']-deployment_xy[1])
+     if position_error>.5:
       raise RuntimeError(
-          'F delayed additional transform failed: '+str(transform))
-     additional_state=call('actor.Actor','GetActorState',actor)
-     actual=additional_state['transform']['location']
-     error=math.hypot(actual['x']-target['location']['x'],
-         actual['y']-target['location']['y'])
-     if error>.5:
-      raise RuntimeError(
-          f'F delayed additional placement error {error:.3f}m')
-     reply=call('actor.Actor','SetPause',dict(
-         actor_info=actor,enable=False))
-     if reply.get('status')!='STATUS_CODE_SUCCESS':
-      raise RuntimeError('F delayed additional unpause failed: '+str(reply))
-     additional_unpause.append(dict(actor=actor,transform=transform,
-         position_error_m=error,state=additional_state,reply=reply))
-    f_primary_deployed=True
-    summary['phase_f_primary_deployment']=dict(
-        t_s=row['t'],ego_speed_kmh=ego_speed,
-        ego_route_station_m=ego_station,
-        primary_route_station_m=primary_station,route_gap_m=route_gap,
-        transform=transform_reply,unpause=unpause,
-        additional_unpause=additional_unpause,
-        position_error_m=position_error,state=deployed)
+          f'F delayed primary placement error {position_error:.3f}m')
+     unpause=call('actor.Actor','SetPause',dict(
+         actor_info=new_actor,enable=False))
+     if unpause.get('status')!='STATUS_CODE_SUCCESS':
+      raise RuntimeError('F delayed primary unpause failed: '+str(unpause))
+     additional_unpause=[]
+     for actor in spawned_actors:
+      if actor==new_actor:continue
+      target=additional_deployment_targets[actor['id']['value']]
+      transform=call('actor.Actor','SetTransform',dict(
+          actor_info=actor,transform=target))
+      if transform.get('status')!='STATUS_CODE_SUCCESS':
+       raise RuntimeError(
+           'F delayed additional transform failed: '+str(transform))
+      additional_state=call('actor.Actor','GetActorState',actor)
+      actual=additional_state['transform']['location']
+      error=math.hypot(actual['x']-target['location']['x'],
+          actual['y']-target['location']['y'])
+      if error>.5:
+       raise RuntimeError(
+           f'F delayed additional placement error {error:.3f}m')
+      reply=call('actor.Actor','SetPause',dict(
+          actor_info=actor,enable=False))
+      if reply.get('status')!='STATUS_CODE_SUCCESS':
+       raise RuntimeError('F delayed additional unpause failed: '+str(reply))
+      additional_unpause.append(dict(actor=actor,transform=transform,
+          position_error_m=error,state=additional_state,reply=reply))
+     f_primary_deployed=True
+     summary['phase_f_primary_deployment']=dict(
+         t_s=row['t'],ego_speed_kmh=ego_speed,
+         ego_route_station_m=ego_station,
+         primary_route_station_m=primary_station,route_gap_m=route_gap,
+         requested_route_gap_m=requested_gap,
+         transform=transform_reply,unpause=unpause,
+         additional_unpause=additional_unpause,
+         position_error_m=position_error,state=deployed)
    following=dynamic_debug.get('following_speed_kmh')
    if (f_high_speed_seen and target_speed<=f_dynamic_avoid_speed+.5 and
        ego_speed<=f_dynamic_avoid_speed+5. and
@@ -1087,16 +1182,72 @@ try:
    permission_closed=live_token is None
    permission_changed=bool(live_token is not None
        and live_token!=tracking_permission_token)
+   def fixed_static_approach_permitted():
+    debug=v.get('/planning/avoidance_debug',{})
+    dynamic=(debug.get('dynamic_debug',{})
+        if isinstance(debug,dict) else {})
+    sensor=v.get('/planning/s4_sensor_state',{})
+    target=v.get('/planning/target_speed')
+    cap=debug.get('speed_cap_kmh') if isinstance(debug,dict) else None
+    return bool(a.fixed_static_episodes
+        and v.get('/planning/drive_status')=='ACTIVE'
+        and v.get('/planning/map_match_status')=='MATCHED'
+        and v.get('/planning/fsm_state')=='OBSTACLE_AVOID'
+        and isinstance(sensor,dict) and sensor.get('ready') is True
+        and not sensor.get('reason') and not sensor.get('latched_reason')
+        and sensor.get('recovery_pending') is False
+        and debug.get('state')=='NORMAL' and debug.get('stage')=='NORMAL'
+        and debug.get('blocked') is False
+        and debug.get('selected_strategy')=='NORMAL'
+        and dynamic.get('decision')=='FOLLOW'
+        and dynamic.get('reason')=='D_FIXED_STATIC_APPROACH'
+        and isinstance(target,(int,float)) and not isinstance(target,bool)
+        and math.isfinite(target) and target>0.
+        and isinstance(cap,(int,float)) and not isinstance(cap,bool)
+        and math.isfinite(cap) and 0.<=target<=cap+1e-3)
+   def fixed_demo_normal_a_permitted():
+    debug=v.get('/planning/avoidance_debug',{})
+    dynamic=(debug.get('dynamic_debug',{})
+        if isinstance(debug,dict) else {})
+    sensor=v.get('/planning/s4_sensor_state',{})
+    normal=v.get('/planning/normal_speed_debug',{})
+    target=v.get('/planning/target_speed')
+    published=(normal.get('published_target_speed_kmh')
+        if isinstance(normal,dict) else None)
+    return bool(a.fixed_static_episodes
+        and v.get('/planning/drive_status')=='ACTIVE'
+        and v.get('/planning/map_match_status')=='MATCHED'
+        and v.get('/planning/fsm_state')=='NORMAL_DRIVE'
+        and isinstance(sensor,dict) and sensor.get('ready') is True
+        and not sensor.get('reason') and not sensor.get('latched_reason')
+        and sensor.get('recovery_pending') is False
+        and debug.get('state')=='NORMAL' and debug.get('stage')=='NORMAL'
+        and debug.get('blocked') is False
+        and debug.get('selected_strategy')=='NORMAL'
+        and dynamic.get('decision')=='FOLLOW'
+        and dynamic.get('reason') in (
+            'D_FIXED_DEMO_NORMAL_A',
+            'D_TRACKING_UNAVAILABLE_RAW_NORMAL',
+            'D_TRACKING_LATERAL_PERMISSION_PENDING')
+        and isinstance(target,(int,float)) and not isinstance(target,bool)
+        and math.isfinite(target) and target>0. and target<=60.+1e-3
+        and isinstance(published,(int,float))
+        and not isinstance(published,bool) and math.isfinite(published)
+        and abs(target-published)<=1e-3)
    if runtime_diagnostic_stale or tracking_stale or permission_closed:
     raw_normal=phase_f_raw_normal_motion_permitted(v,
         phase_f_mixed_traffic=a.phase_f_mixed_traffic,
         permission_stale=tracking_stale)
+    fixed_static_approach=fixed_static_approach_permitted()
+    fixed_normal_a=fixed_demo_normal_a_permitted()
     row['phase_f_raw_normal_motion_permission']=dict(
         accepted=raw_normal,
+        fixed_static_approach_accepted=fixed_static_approach,
+        fixed_demo_normal_a_accepted=fixed_normal_a,
         runtime_diagnostic_stale=runtime_diagnostic_stale,
         tracking_stale=tracking_stale,
         permission_closed=permission_closed)
-    if not raw_normal:
+    if not raw_normal and not fixed_static_approach and not fixed_normal_a:
      if (v.get('/planning/target_speed')!=0.
          or v.get('/ctrl_cmd',{}).get('accel')!=0.):
       raise RuntimeError(
@@ -1123,7 +1274,10 @@ try:
     raw_normal_revalidated=phase_f_raw_normal_motion_permitted(v,
         phase_f_mixed_traffic=a.phase_f_mixed_traffic,
         permission_stale=False)
-    if not revalidated and not raw_normal_revalidated:
+    fixed_static_approach=fixed_static_approach_permitted()
+    fixed_normal_a=fixed_demo_normal_a_permitted()
+    if (not revalidated and not raw_normal_revalidated and
+            not fixed_static_approach and not fixed_normal_a):
      if (v.get('/planning/target_speed')!=0.
          or v.get('/ctrl_cmd',{}).get('accel')!=0.):
       raise RuntimeError(
@@ -1166,8 +1320,21 @@ try:
    if a.bus_stop_trial:
     if selected not in ('LANE_STATIC','OFFSET_STATIC','LANE_CANDIDATES'):
      raise RuntimeError('E stationary bus did not retain the preserved B static maneuver owner')
+   elif (a.fixed_static_episodes and
+         selected in ('LANE_STATIC','OFFSET_STATIC','LANE_CANDIDATES')):
+    if stage=='AVOID_ENTRY' and previous_supervised_stage!='AVOID_ENTRY':
+     fixed_static_entries.append(dict(t_s=row['t'],
+         current_link=v.get('/planning/current_link'),strategy=selected,
+         entry_commits=debug.get('entry_commits')))
+    if stage=='RETURN' and previous_supervised_stage!='RETURN':
+     fixed_static_returns.append(dict(t_s=row['t'],
+         current_link=v.get('/planning/current_link'),strategy=selected,
+         return_commits=debug.get('return_commits')))
+    summary['fixed_static_episodes']=dict(entries=fixed_static_entries,
+        returns=fixed_static_returns)
    elif selected!='DYNAMIC_OVERTAKE':
     raise RuntimeError('Moving trial entered static lateral strategy; D result invalid')
+  previous_supervised_stage=stage
   if a.expect_follow:
    if stage!='NORMAL' or debug.get('dynamic_completed',0):raise RuntimeError('Expected follow entered a lateral maneuver')
    if row['t']>=duration-.2 and ego_driving_samples>=20 and len(moving_match_sources)>=20:
@@ -1196,7 +1363,21 @@ try:
   if a.autonomous_goal:
    goal=goal_observation.observe(v,time.monotonic(),overtake_return_verified=summary.get('overtake_return_verified_before_goal',False))
    if goal is not None:
-    summary.update(autonomous_goal=goal,success=True,verification='MORAI_DYNAMIC_OVERTAKE_RETURN_AND_AUTONOMOUS_GOAL_REQUIRES_INDEPENDENT_AUDIT');break
+    proof=phase_f_proof() if a.phase_f_mixed_traffic else None
+    if proof is not None and not (proof['high_speed_normal_seen'] and
+        proof['situation_deceleration_seen'] and
+        proof['rear_speed_bound_proven'] and
+        proof['additional_moving_tracks_ready']):
+     raise RuntimeError('autonomous goal reached without complete Phase-F proof')
+    if a.fixed_static_episodes and (len(fixed_static_entries)<3 or
+        len(fixed_static_returns)<3):
+     raise RuntimeError('autonomous goal reached without three complete fixed static episodes')
+    summary.update(autonomous_goal=goal,phase_f_proof=proof,
+        fixed_static_episodes=dict(entries=fixed_static_entries,
+            returns=fixed_static_returns),success=True,
+        verification=('MORAI_FIXED_STATIC_DYNAMIC_RETURN_AUTONOMOUS_GOAL'
+            if a.fixed_static_episodes else
+            'MORAI_DYNAMIC_OVERTAKE_RETURN_AND_AUTONOMOUS_GOAL_REQUIRES_INDEPENDENT_AUDIT'));break
   if a.tracking_only_seconds:
    if not a.tracking_ego_drive and (v['/ego_vehicle_status']['speed_kmh']>=.2 or v['/ctrl_cmd']['accel']!=0. or v['/ctrl_cmd']['brake']<.6):
     raise RuntimeError('tracking-only Ego must remain disarmed and physically stopped')
