@@ -15,10 +15,13 @@ class StaticCandidate:
     target_speed_kmh: float
     received_ns: int
     handoff_ready: bool = False
+    motion_ready: bool = False
 
     @property
     def usable(self) -> bool:
         return (
+            self.motion_ready
+            and
             self.active
             and self.valid
             and self.path_point_count >= 2

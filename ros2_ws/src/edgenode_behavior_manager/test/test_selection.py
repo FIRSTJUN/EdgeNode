@@ -15,6 +15,7 @@ def candidate(**overrides):
         path_point_count=20,
         target_speed_kmh=20.0,
         received_ns=1_000_000_000,
+        motion_ready=True,
     )
     values.update(overrides)
     return StaticCandidate(**values)
@@ -65,7 +66,7 @@ class _Publisher:
         self.messages.append(message)
 
 
-def _behavior_plan(module, speed, *, common_stop=False):
+def _behavior_plan(module, speed, *, common_stop=False, control_state=''):
     message = BehaviorPlan()
     message.header.frame_id = 'map'
     message.module_id = module
@@ -76,6 +77,7 @@ def _behavior_plan(module, speed, *, common_stop=False):
     if message.active:
         message.path.poses = [PoseStamped(), PoseStamped()]
     message.target_speed_kmh = speed
+    message.control_state = control_state
     return message
 
 
@@ -85,13 +87,14 @@ def test_a_common_stop_cannot_be_overwritten_by_positive_b_plan():
         plan_pub=_Publisher(),
         _normal=None,
         _normal_common_stop=False,
+        _approach_override_active=False,
         _awaiting_normal_after_handoff=False,
         _now_ns=lambda: 1_000_000_000,
         _normal_usable=BehaviorManagerNode._normal_usable,
         _publish_selection=lambda reason: None,
     )
     stop = _behavior_plan(NORMAL, 0.0, common_stop=True)
-    static = _behavior_plan(STATIC, 20.0)
+    static = _behavior_plan(STATIC, 20.0, control_state='STATIC_AVOIDANCE')
     clear = _behavior_plan(NORMAL, 30.0)
 
     BehaviorManagerNode._normal_plan(harness, stop)
@@ -103,24 +106,38 @@ def test_a_common_stop_cannot_be_overwritten_by_positive_b_plan():
     assert harness.plan_pub.messages == [stop, static]
 
 
-def test_pending_classification_carries_copied_a_stop_after_speed_cap():
+def test_pending_classification_keeps_a_selected_and_preserves_a_path_stop():
     harness = SimpleNamespace(
         selector=ExclusiveSelector(350_000_000),
         plan_pub=_Publisher(),
         _normal=None,
         _normal_common_stop=False,
+        _approach_override_active=False,
         _awaiting_normal_after_handoff=False,
         _now_ns=lambda: 1_000_000_000,
         _normal_usable=BehaviorManagerNode._normal_usable,
         _publish_selection=lambda reason: None,
     )
-    approach = _behavior_plan(STATIC, 20.0)
-    approach.control_state = 'STATIC_CLASSIFICATION_APPROACH'
-    copied_stop = _behavior_plan(STATIC, 0.0)
-    copied_stop.control_state = 'STATIC_CLASSIFICATION_APPROACH'
+    approach = _behavior_plan(
+        STATIC, 20.0, control_state='STATIC_CLASSIFICATION_APPROACH')
+    refreshed_approach = _behavior_plan(
+        STATIC, 20.0, control_state='STATIC_CLASSIFICATION_APPROACH')
+    a_path_stop = _behavior_plan(NORMAL, 0.0)
+    refreshed_a_path = _behavior_plan(NORMAL, 30.0)
 
     BehaviorManagerNode._static_plan(harness, approach)
-    BehaviorManagerNode._static_plan(harness, copied_stop)
+    BehaviorManagerNode._normal_plan(harness, a_path_stop)
+    BehaviorManagerNode._static_plan(harness, refreshed_approach)
+    BehaviorManagerNode._normal_plan(harness, refreshed_a_path)
+    BehaviorManagerNode._static_plan(harness, refreshed_approach)
 
-    assert harness.selector.selected == STATIC
-    assert harness.plan_pub.messages == [approach, copied_stop]
+    assert harness.selector.selected == NORMAL
+    assert harness._approach_override_active
+    assert harness.plan_pub.messages == [
+        approach, a_path_stop, refreshed_approach]
+
+
+def test_only_explicit_b_motion_state_can_take_control_from_a():
+    selector = ExclusiveSelector(350_000_000)
+    assert selector.accept_static(candidate(motion_ready=False)) == NORMAL
+    assert selector.accept_static(candidate(motion_ready=True)) == STATIC
