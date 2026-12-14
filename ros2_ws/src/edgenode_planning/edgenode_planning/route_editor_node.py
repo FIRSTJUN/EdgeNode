@@ -12,7 +12,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
 
-from geometry_msgs.msg import Point, PointStamped, PoseStamped
+from geometry_msgs.msg import Point, PointStamped, PoseStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry, Path
 from rcl_interfaces.msg import ParameterDescriptor, ParameterType
 from rcl_interfaces.srv import GetParameters, SetParametersAtomically
@@ -20,6 +20,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
+from edgenode_planning.map_matcher import MapMatcher
 from edgenode_planning.route_editor import RouteEditor, RouteEditorError
 
 
@@ -67,6 +68,7 @@ class RouteEditorNode(Node):
         defaults = {
             'mgeo_dir': '/workspace/local_data/kcity_mgeo',
             'clicked_point_topic': '/clicked_point',
+            'start_pose_topic': '/route_editor/start_pose',
             'current_link_topic': '/planning/current_link',
             'localization_topic': '/localization/odometry',
             'preview_path_topic': '/route_editor/preview_path',
@@ -76,6 +78,7 @@ class RouteEditorNode(Node):
             'route_save_dir': '/workspace/local_data/kcity_routes',
             'planning_node_name': '/planning_node',
             'start_link_id': '',
+            'saved_route_start_link_id': '',
             'show_mgeo_nodes': True,
             'show_waypoint_node_ids': False,
             'parameter_timeout_sec': 3.0,
@@ -85,6 +88,8 @@ class RouteEditorNode(Node):
                 read_only=name not in ('route_name', 'waypoint_snap_max_distance_m'),
             ))
         self.editor = RouteEditor(self._value('mgeo_dir'))
+        self._selected_start = False
+        self._start_matcher = None
         self._vehicle_xy = None
         self._activation_pending = False
         self._warned_frames = set()
@@ -103,6 +108,8 @@ class RouteEditorNode(Node):
         self.status_pub = self.create_publisher(String, self._value('status_topic'), retained)
         self.vehicle_pub = self.create_publisher(Marker, '/route_editor/vehicle_marker', retained)
         self.create_subscription(PointStamped, self._value('clicked_point_topic'), self.clicked_point_callback, 10)
+        self.create_subscription(PoseWithCovarianceStamped, self._value('start_pose_topic'),
+                                 self.start_pose_callback, 10)
         self.create_subscription(String, self._value('current_link_topic'), self.current_link_callback, 10)
         self.create_subscription(Odometry, self._value('localization_topic'), self.odometry_callback, 10)
 
@@ -177,7 +184,7 @@ class RouteEditorNode(Node):
         links.markers.append(clear)
         for index, link_id in enumerate(sorted(self.editor.valid_link_ids)):
             marker = self._marker('mgeo_links', index, Marker.LINE_STRIP,
-                                  (0.6, 0.7, 0.8, 1.0), (0.35, 0.0, 0.0))
+                                  (0.65, 0.72, 0.80, 0.90), (0.14, 0.0, 0.0))
             marker.points = [self._point(p) for p in self.editor.planner.links_by_id[link_id]['points']]
             links.markers.append(marker)
         self.map_pub.publish(links)
@@ -185,7 +192,7 @@ class RouteEditorNode(Node):
         nodes.markers.append(clear)
         if self._value('show_mgeo_nodes'):
             marker = self._marker('mgeo_nodes', 0, Marker.SPHERE_LIST,
-                                  (0.2, 0.65, 1.0, 0.9), (1.0, 1.0, 1.0))
+                                  (0.40, 0.80, 1.0, 1.0), (0.45, 0.45, 0.45))
             marker.points = [self._point(p, 0.3) for p in self.editor.node_points.values()]
             nodes.markers.append(marker)
         self.nodes_pub.publish(nodes)
@@ -222,7 +229,8 @@ class RouteEditorNode(Node):
         path.header.frame_id = 'map'
         path.header.stamp = self.get_clock().now().to_msg()
         if self.editor.preview is not None:
-            for xyz in _preview_display_points(self.editor.preview['points'], self._vehicle_xy):
+            clip_position = None if self._selected_start else self._vehicle_xy
+            for xyz in _preview_display_points(self.editor.preview['points'], clip_position):
                 pose = PoseStamped()
                 pose.header = path.header
                 pose.pose.position = self._point(xyz)
@@ -244,6 +252,28 @@ class RouteEditorNode(Node):
             self._capture_preview_start_link()
             self._publish_draft(f"WAYPOINT_ADDED: {result['node_id']}, snap={result['distance_m']:.2f} m")
         except RouteEditorError as error:
+            self._status(str(error), warning=True)
+
+    def start_pose_callback(self, msg):
+        try:
+            self._require_idle()
+            pose = msg.pose.pose
+            p, q = pose.position, pose.orientation
+            if (msg.header.frame_id != 'map'
+                    or not all(math.isfinite(value) for value in (p.x, p.y, q.x, q.y, q.z, q.w))
+                    or not math.isclose(math.hypot(q.x, q.y, q.z, q.w), 1., abs_tol=1e-3)):
+                raise RouteEditorError('INVALID_START_POSE', 'select a pose and heading in map')
+            if self._start_matcher is None:
+                self._start_matcher = MapMatcher(self.editor.mgeo_dir, max_heading_diff_deg=45.)
+            self._start_matcher.previous_link_id = None
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+            match = self._start_matcher.match(p.x, p.y, math.degrees(yaw))
+            if match is None or match['link_id'] not in self.editor.valid_link_ids:
+                raise RouteEditorError('START_LINK_NOT_FOUND', 'select a point and heading on a directed road')
+            self._selected_start = True
+            self.editor.set_start_link(match['link_id'])
+            self._publish_draft('START_LINK_SELECTED')
+        except (RouteEditorError, OSError, ValueError) as error:
             self._status(str(error), warning=True)
 
     def current_link_callback(self, msg):
@@ -284,7 +314,9 @@ class RouteEditorNode(Node):
         try:
             self._require_idle()
             result = operation()
-            if not self.editor.waypoint_node_ids:
+            if success in ('ROUTE_LOADED', 'ROUTE_CLEARED'):
+                self._selected_start = False
+            if not self.editor.waypoint_node_ids and not self._selected_start:
                 self.editor.set_start_link('')
             self._publish_draft(success)
             response.success = True
@@ -308,7 +340,8 @@ class RouteEditorNode(Node):
     def load_callback(self, request, response):
         return self._edit_service(response, lambda: self.editor.load(
             self._value('route_save_dir'), self._value('route_name'),
-            start_link_id=self._start_link_candidate()), 'ROUTE_LOADED')
+            start_link_id=self._value('saved_route_start_link_id') or self._start_link_candidate(),
+            prefer_saved_start=True), 'ROUTE_LOADED')
 
     async def _call_parameter_service(self, client, request):
         future = client.call_async(request)
@@ -360,9 +393,13 @@ class RouteEditorNode(Node):
                 raise RouteEditorError('MAP_MISMATCH', 'Planning must use the same MGeo directory and map frame')
             if self.editor.revision != revision:
                 raise RouteEditorError('PREVIEW_CHANGED', 'draft changed; inspect the updated preview and retry')
+            if self._selected_start and self._latest_current_link != self.preview_start_link_id:
+                raise RouteEditorError('START_LINK_MISMATCH', 'align the MORAI vehicle to the selected start link')
             # Atomic with drive=false: even a late response or racing enable
             # cannot apply a new route while preserving an armed drive state.
             parameters = [Parameter('enable_drive', value=False),
+                          Parameter('route_start_link_id', value=self.preview_start_link_id),
+                          Parameter('route_link_occurrence', value=0 if self._selected_start else -1),
                           Parameter('route_node_ids', Parameter.Type.STRING_ARRAY, node_ids)]
             result = (await self._call_parameter_service(self.set_parameters_client,
                 SetParametersAtomically.Request(parameters=[p.to_parameter_msg() for p in parameters]))).result

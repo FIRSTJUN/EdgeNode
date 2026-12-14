@@ -13,13 +13,13 @@ def angle_difference_deg(a, b):
     return abs(normalize_angle_deg(a - b))
 
 
-def point_to_segment(px, py, ax, ay, bx, by):
+def _segment_projection(px, py, ax, ay, bx, by):
     dx = bx - ax
     dy = by - ay
     length_sq = dx * dx + dy * dy
 
     if length_sq <= 1e-12:
-        return math.hypot(px - ax, py - ay), 0.0
+        return math.hypot(px - ax, py - ay), 0.0, (ax, ay)
 
     t = ((px - ax) * dx + (py - ay) * dy) / length_sq
     t = max(0.0, min(1.0, t))
@@ -29,24 +29,36 @@ def point_to_segment(px, py, ax, ay, bx, by):
 
     # ROS ENU: East = 0 degrees, counterclockwise positive.
     heading = math.degrees(math.atan2(dy, dx))
+    return distance, heading, (nearest_x, nearest_y)
+
+
+def point_to_segment(px, py, ax, ay, bx, by):
+    distance, heading, _ = _segment_projection(px, py, ax, ay, bx, by)
     return distance, heading
 
 
-def closest_point_on_link(px, py, link):
+def _link_projection(px, py, link):
     points = link['points']
     best_distance = float('inf')
     best_heading = 0.0
+    best_point = None
 
     for i in range(len(points) - 1):
         ax, ay = points[i][0], points[i][1]
         bx, by = points[i + 1][0], points[i + 1][1]
-        distance, heading = point_to_segment(px, py, ax, ay, bx, by)
+        distance, heading, point = _segment_projection(px, py, ax, ay, bx, by)
 
         if distance < best_distance:
             best_distance = distance
             best_heading = heading
+            best_point = point
 
-    return best_distance, best_heading
+    return best_distance, best_heading, best_point
+
+
+def closest_point_on_link(px, py, link):
+    distance, heading, _ = _link_projection(px, py, link)
+    return distance, heading
 
 
 class MapMatcher:
@@ -125,7 +137,7 @@ class MapMatcher:
             connected.add(right)
         return connected
 
-    def match(self, x, y, heading_deg):
+    def match(self, x, y, heading_deg, *, route_transition=None, route_merge=None):
         """Return the lowest-scoring eligible link, or None if none qualifies."""
         # NaN must not bypass the distance/heading rejection comparisons.
         if not all(math.isfinite(value) for value in (x, y, heading_deg)):
@@ -133,6 +145,7 @@ class MapMatcher:
 
         connected = self.get_connected_links()
         best = None
+        transition_candidates = {}
 
         for link in self.links:
             if not self.bbox_candidate(x, y, link['_bbox']):
@@ -156,14 +169,56 @@ class MapMatcher:
                 else:
                     score += self.unrelated_link_penalty
 
+            candidate = {
+                'link_id': link_id,
+                'distance': distance,
+                'link_heading': link_heading,
+                'heading_diff': heading_diff,
+                'score': score,
+            }
+            if ((route_transition and link_id in route_transition)
+                    or (route_merge and link_id in route_merge)):
+                transition_candidates[link_id] = candidate
             if best is None or score < best['score']:
-                best = {
-                    'link_id': link_id,
-                    'distance': distance,
-                    'link_heading': link_heading,
-                    'heading_diff': heading_diff,
-                    'score': score,
-                }
+                best = candidate
+
+        if best and route_transition and best['link_id'] not in route_transition:
+            incoming, outgoing = (self.links_by_id.get(key) for key in route_transition)
+            off_route = self.links_by_id[best['link_id']]
+            if (incoming and outgoing
+                    and incoming['to_node_idx'] == outgoing['from_node_idx'] == off_route['from_node_idx']
+                    and best['distance'] <= .85):
+                # At a shared fork only, use the planned directed transition
+                # when the actual pose closely follows its geometry.
+                route_nearest = min(transition_candidates.values(), default=None,
+                                    key=lambda row: (row['distance'], row['heading_diff']))
+                if (route_nearest and route_nearest['distance'] <= .25
+                        and route_nearest['distance'] <= best['distance'] + .04
+                        and route_nearest['heading_diff'] <= 8.):
+                    best = route_nearest
+
+        if best and route_merge and best['link_id'] not in route_merge:
+            incoming, outgoing = (self.links_by_id.get(key) for key in route_merge)
+            neighbor = self.links_by_id[best['link_id']]
+            if (incoming and outgoing and self.previous_link_id in route_merge
+                    and incoming['to_node_idx'] == outgoing['from_node_idx'] == neighbor['to_node_idx']
+                    and neighbor['idx'] in (incoming.get('left_lane_change_dst_link_idx'),
+                                            incoming.get('right_lane_change_dst_link_idx'))):
+                eligible = route_merge if self.previous_link_id == incoming['idx'] else route_merge[1:]
+                candidate = min((transition_candidates[key] for key in eligible
+                                 if key in transition_candidates), default=None,
+                                key=lambda item: (item['distance'], item['heading_diff']))
+                if (candidate and candidate['distance'] <= .25
+                        and candidate['heading_diff'] <= 8.):
+                    _, _, planned_point = _link_projection(x, y, self.links_by_id[candidate['link_id']])
+                    _, _, neighbor_point = _link_projection(x, y, neighbor)
+                    # At a shared endpoint the two projected points can occupy
+                    # the same road space. Direction distinguishes the approach.
+                    indistinguishable = (math.dist(planned_point, neighbor_point) <= .10
+                                         and candidate['heading_diff'] + 2. <= best['heading_diff'])
+                    if indistinguishable or (candidate['distance'] <= best['distance'] + .04
+                                             and candidate['heading_diff'] <= best['heading_diff']):
+                        best = candidate
 
         if best is not None:
             self.previous_link_id = best['link_id']

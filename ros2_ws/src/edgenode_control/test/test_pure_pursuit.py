@@ -74,6 +74,12 @@ class PurePursuitTest(unittest.TestCase):
         self.assertEqual(result['target_arc_m'], 5.0)
         self.assertEqual(result['target_distance_m'], 1.0)
 
+    def test_short_terminal_lookahead_does_not_amplify_small_cross_track_error(self):
+        result = self.planner.compute([[0, 0, 0], [5, 0, 0]], 4, .1, 0, terminal_creep=True)
+        self.assertEqual(result['target_point'], [5, 0, 0])
+        self.assertAlmostEqual(result['curvature'], -.2 / 2.5**2)
+        self.assertAlmostEqual(result['nearest_distance_m'], .1)
+
     def test_projection_clamps_to_segment_endpoints(self):
         before = self.compute(x=-1)
         self.assertEqual(before['current_arc_m'], 0)

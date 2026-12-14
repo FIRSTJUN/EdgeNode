@@ -160,10 +160,14 @@ class DijkstraPlanner:
         if not math.isfinite(total_cost):
             return None
         points = []
+        link_point_ranges = []
         for link_id in link_ids:
-            for point in self.links_by_id[link_id]['points']:
+            link_points = self.links_by_id[link_id]['points']
+            start = len(points) - int(bool(points and points[-1] == link_points[0]))
+            for point in link_points:
                 if not points or points[-1] != point:
                     points.append(point.copy())
+            link_point_ranges.append((start, len(points) - 1))
 
         return {
             'start_link_id': start_link_id,
@@ -172,6 +176,7 @@ class DijkstraPlanner:
             'node_ids': node_ids,
             'link_ids': link_ids,
             'points': points,
+            'link_point_ranges': link_point_ranges,
             'total_cost_m': total_cost,
         }
 

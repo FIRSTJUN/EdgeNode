@@ -230,3 +230,66 @@ class SpeedPlanner:
             'evaluated_point_count': len(evaluated),
             'speed_mode': speed_mode,
         }
+
+
+class RouteSpeedProfile:
+    """Curvature on fixed arc spans, independent of the map vertex density."""
+
+    def __init__(self, points, stations, planner):
+        def sample(s):
+            i = min(len(points)-1, bisect_right(stations, s))
+            a, b = points[i-1], points[i]
+            span = stations[i] - stations[i-1]
+            if span <= 0:
+                return b[:2]
+            t = (s-stations[i-1])/span
+            return tuple(x+t*(y-x) for x, y in zip(a[:2], b[:2]))
+
+        def bend(s, radius):
+            a, b, c = sample(s-radius), sample(s), sample(s+radius)
+            ab, bc, ac = math.dist(a, b), math.dist(b, c), math.dist(a, c)
+            if min(ab, bc, ac) < .01:
+                return 1.
+            cross = (b[0]-a[0])*(c[1]-b[1]) - (b[1]-a[1])*(c[0]-b[0])
+            return 2*abs(cross)/(ab*bc*ac)
+
+        self.samples = []
+        end = stations[-1]
+        for s in range(1, math.ceil(end)):
+            span = min(5., s, end-s)
+            if span < 1.:
+                continue
+            k = bend(s, span)
+            # Retain short tight corners, including turns sharper than 90 degrees.
+            local = bend(s, min(2., span))
+            if local > .15:
+                k = max(k, local)
+            cap = planner.cruise_speed_kmh
+            if k >= planner.sharp_curvature_threshold:
+                cap = min(cap, planner.sharp_curve_speed_kmh)
+            elif k >= planner.curve_curvature_threshold:
+                cap = min(cap, planner.curve_speed_kmh)
+            # Bound lateral acceleration on long bends below the discrete threshold.
+            cap = min(cap, 3.6*math.sqrt(2./max(.0001, k)))
+            self.samples.append((s, k, cap))
+
+    def preview(self, progress, planner, turn=None):
+        speed = planner.cruise_speed_kmh
+        curvature = 0.
+        for s, k, cap in self.samples:
+            delta = s-progress
+            if delta < -2.:
+                continue
+            if delta > 135.:
+                break
+            if delta <= planner.preview_distance_m:
+                curvature = max(curvature, k)
+            if turn and turn[0] <= s <= turn[1] and k >= planner.sharp_curvature_threshold:
+                # On an authorized turn constrain lateral acceleration to
+                # 1.25 m/s². Preserve the low fallback for infeasible steering.
+                if k < math.tan(math.radians(35.)) / 2.84:
+                    cap = min(planner.curve_speed_kmh, 3.6*math.sqrt(1.25/k))
+            if cap < speed:
+                # One second of tracking margin at 60 km/h, then 1.5 m/s².
+                speed = min(speed, 3.6*math.sqrt((cap/3.6)**2 + 3.*max(0., delta-17.)))
+        return speed, curvature

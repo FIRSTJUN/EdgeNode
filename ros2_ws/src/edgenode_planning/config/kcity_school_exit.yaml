@@ -1,0 +1,6 @@
+# Boundary bracketed with live MORAI camera and route telemetry on A219BS010393.
+# The configured station lies beyond the observed red pavement and before B139.
+link_set_sha256: 5a320108492b383077aa0343af3a02e75e0e39af839fce99904aabccdf8e5566
+predecessor: A219BS010656
+link: A219BS010393
+station_m: 22.2

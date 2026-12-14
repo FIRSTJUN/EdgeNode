@@ -612,6 +612,16 @@ class PlanningNodeTest(unittest.TestCase):
                 self.assert_drive('NOT_READY')
                 self.assert_invalid_speed_preview()
 
+    def test_integrated_permission_survives_wait_until_disarmed(self):
+        self.node.trial_timer_enabled = False
+        self.enable_straight_drive()
+        self.advance_time(600.)
+        PlanningNode.plan(self.node)
+        self.assert_drive("ACTIVE", 1.)
+        self.parameters["enable_drive"] = False
+        PlanningNode.plan(self.node)
+        self.assert_drive("DISABLED")
+
     def test_drive_is_active_before_lease_and_expired_at_fifteen_seconds(self):
         self.enable_straight_drive()
         self.advance_time(14.999)
@@ -914,7 +924,7 @@ class PlanningNodeTest(unittest.TestCase):
         }
         declared = {}
 
-        def declare_parameter(name, value):
+        def declare_parameter(name, value, descriptor=None):
             declared[name] = value
 
         def declare_parameters(namespace, parameters):

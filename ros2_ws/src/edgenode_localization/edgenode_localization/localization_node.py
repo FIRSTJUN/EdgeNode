@@ -5,7 +5,7 @@ import math
 import rclpy
 from morai_ros2_msgs.msg import GPSMessage
 from nav_msgs.msg import Odometry
-from pyproj import Transformer
+from pyproj import Proj, Transformer
 from pyproj.exceptions import ProjError
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -72,6 +72,8 @@ class LocalizationNode(Node):
         )):
             raise ValueError('fallback offset은 유한한 값이어야 합니다.')
         self.gps_frame_id = self.get_parameter('gps_frame_id').value
+        self.map_projection = Proj(f"EPSG:{self.get_parameter('utm_epsg').value}")
+        self.grid_convergence = None
         self.gps_transformer = Transformer.from_crs(
             'EPSG:4326',
             f"EPSG:{self.get_parameter('utm_epsg').value}",
@@ -158,10 +160,12 @@ class LocalizationNode(Node):
             utm_easting, utm_northing = self.gps_transformer.transform(
                 longitude, latitude, errcheck=True,
             )
+            convergence = self.map_projection.get_factors(
+                longitude, latitude, errcheck=True).meridian_convergence
         except ProjError as exc:
             self.get_logger().warning(f'GPS 좌표변환 실패: {exc}')
             return
-        if not (math.isfinite(utm_easting) and math.isfinite(utm_northing)):
+        if not all(map(math.isfinite, (utm_easting, utm_northing, convergence))):
             self.get_logger().warning('유효하지 않은 UTM 좌표: GPS Odometry 발행 생략')
             return
 
@@ -174,6 +178,9 @@ class LocalizationNode(Node):
             east_offset = self.fallback_east_offset
             north_offset = self.fallback_north_offset
 
+        # MORAI reports ENU yaw about true north. UTM grid east rotates
+        # with longitude; transform the heading before EKF prediction/update.
+        self.grid_convergence = math.radians(convergence)
         local_x = utm_easting - east_offset
         local_y = utm_northing - north_offset
         if not (math.isfinite(local_x) and math.isfinite(local_y)):
@@ -243,6 +250,9 @@ class LocalizationNode(Node):
             2.0 * (qw * qz + qx * qy),
             1.0 - 2.0 * (qy * qy + qz * qz),
         )
+        if self.grid_convergence is None:
+            return
+        imu_yaw = math.remainder(imu_yaw + self.grid_convergence, 2.0 * math.pi)
         self.latest_imu_yaw = imu_yaw
         self.latest_gyro_z = gyro_z
 

@@ -1,17 +1,20 @@
+import json
 import math
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry, Path
 from rcl_interfaces.msg import ParameterDescriptor
-from std_msgs.msg import Float32, Float64, Int32, String
+from std_msgs.msg import Float32, Float64, Int32, Int64, String
+from std_srvs.srv import Trigger
 
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
-from edgenode_planning.local_path_planner import LocalPathPlanner
+from edgenode_planning.local_path_planner import LocalPathPlanner, TrackingPath
 from edgenode_planning.map_matcher import MapMatcher
-from edgenode_planning.speed_planner import SpeedPlanner
+from edgenode_planning.speed_planner import SpeedPlanner, RouteSpeedProfile
 
 
 def _finite_number(value):
@@ -25,6 +28,11 @@ def _finite_number(value):
 
 
 from .planning_fsm import PlanningFSM
+from .school_zone_exit import SchoolZoneExit
+from .school_zone_limit import SchoolZoneLimit
+from .speed_sign_limit import SpeedSignLimit
+from .signal_control import SignalControl
+from .stop_line_geometry import stop_speed_cap
 
 
 class PlanningNode(Node):
@@ -37,7 +45,7 @@ class PlanningNode(Node):
       - Global routes are fixed until the active waypoint list or goal changes.
       - Local paths start at a bounded, forward-only global-segment projection.
       - Local geometry supplies speed recommendations for preview diagnostics.
-      - Driving requires explicit enablement, valid geometry and a finite lease.
+      - Driving requires explicit enablement, valid geometry and an optional trial lease.
       - Default target speed remains 0 km/h with enable_drive=false.
 
     Future flow:
@@ -121,6 +129,8 @@ class PlanningNode(Node):
                 # Humble infers Python [] as BYTE_ARRAY and YAML [] as NOT_SET.
                 # Allow both and STRING_ARRAY; plan_route validates nonempty values.
                 ('route_node_ids', [], ParameterDescriptor(dynamic_typing=True)),
+                ('route_start_link_id', ''),
+                ('route_link_occurrence', -1),
                 ('global_path_frame_id', 'map'),
                 ('mgeo_dir', '/workspace/local_data/kcity_mgeo'),
                 ('map_match_search_radius_m', 6.0),
@@ -158,6 +168,77 @@ class PlanningNode(Node):
             curvature_hysteresis=self.get_parameter('speed_curvature_hysteresis').value,
         )
         self._previous_speed_mode = None
+        self.declare_parameter(
+            'trial_timer_enabled', True, ParameterDescriptor(read_only=True))
+        self.trial_timer_enabled = self.get_parameter('trial_timer_enabled').value
+        self.declare_parameter('camera_behaviors_enabled', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('traffic_light_associations_file', '', ParameterDescriptor(read_only=True))
+        self.declare_parameter('traffic_light_hdmap_dir', '', ParameterDescriptor(read_only=True))
+        self.declare_parameter('school_zone_exit_file', '', ParameterDescriptor(read_only=True))
+        self.declare_parameter('speed_sign_enabled', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('morai_speed_sign_distance_demo', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('speed_sign_hold_distance_m', 100.0, ParameterDescriptor(read_only=True))
+        self.declare_parameter('speed_sign_bindings_file', '', ParameterDescriptor(read_only=True))
+        self.declare_parameter('morai_straight_speed_trial', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('reviewed_clear_speed_kmh', 20.0, ParameterDescriptor(read_only=True))
+        self.speed_sign = None
+        self.camera_behaviors = self.get_parameter('camera_behaviors_enabled').value
+        self.pose_stamp_ns = None
+        self.camera_route_length_m = None
+        self.camera_goal_latched = False
+        self.camera_link_transitions = ()
+        self.observed_speed_kmh = None
+        self.straight_sign_trial = False
+        if self.camera_behaviors:
+            straight_trial = self.get_parameter('morai_straight_speed_trial').value
+            self.straight_sign_trial = straight_trial and self.get_parameter('speed_sign_enabled').value
+            self.school_zone = SchoolZoneLimit(30.0)
+            self.school_exit = SchoolZoneExit(self.get_parameter('school_zone_exit_file').value,
+                                              self.get_parameter('mgeo_dir').value)
+            self.school_exit_client = self.create_client(Trigger, '/school_zone_manager/confirm_exit')
+            self.school_exit_request = None
+            self.signal_control = SignalControl(self.get_parameter('traffic_light_associations_file').value,
+                mgeo_dir=self.get_parameter('mgeo_dir').value,
+                boundary_dir=self.get_parameter('traffic_light_hdmap_dir').value,
+                require_lamp_fusion=True, morai_straight_speed_trial=straight_trial,
+                morai_straight_sign_trial=self.straight_sign_trial,
+                reviewed_clear_speed_kmh=self.get_parameter('reviewed_clear_speed_kmh').value)
+            self.road_profile = None
+            self.normal_road = (not straight_trial and not self.trial_timer_enabled
+                                and self.signal_control.reviewed_clear_speed_kmh > 20.)
+            self.signal_control.normal_road = self.normal_road
+            if self.normal_road:
+                from morai_ros2_msgs.msg import EgoVehicleStatus
+                from rclpy.qos import qos_profile_sensor_data
+                self.zone_pose = self.zone_jump = None
+                self.zone_reset_until = 0
+                self.zone_reset_pub = self.create_publisher(Int64, '/school_zone/relocated', 10)
+                self.create_subscription(EgoVehicleStatus, '/ego_vehicle_status',
+                                         self.check_zone_relocation, qos_profile_sensor_data)
+            if straight_trial:
+                from morai_ros2_msgs.msg import ObjectStatusList
+                from rclpy.qos import qos_profile_sensor_data
+                self.create_subscription(
+                    ObjectStatusList, '/object_status',
+                    lambda msg: self.signal_control.gate.observe_morai_objects(
+                        msg, self.get_clock().now().nanoseconds, self.signal_control.trial_expected_signs),
+                    qos_profile_sensor_data,
+                )
+            self.create_subscription(String, '/school_zone/state', self.observe_school_zone, 10)
+            self.create_subscription(String, '/recognition/traffic_light/detections', self.observe_signal, 1)
+            self.school_zone_pub = self.create_publisher(String, '/planning/school_zone_gate', 10)
+            self.signal_gate_pub = self.create_publisher(String, '/planning/traffic_light_gate', 10)
+            if self.get_parameter('speed_sign_enabled').value:
+                hold_distance = None
+                if self.get_parameter('morai_speed_sign_distance_demo').value:
+                    hold_distance = self.get_parameter('speed_sign_hold_distance_m').value
+                self.speed_sign = SpeedSignLimit(self.get_parameter('speed_sign_bindings_file').value,
+                                                 self.get_parameter('mgeo_dir').value,
+                                                 hold_distance_m=hold_distance)
+                self.create_subscription(String, '/perception/sign_cone/detections',
+                                         self.observe_speed_sign, 1)
+                self.speed_sign_pub = self.create_publisher(String, '/planning/speed_sign_gate', 10)
+
         self._route_key = None
         self._route_result = None
         self._progress_index = None
@@ -275,6 +356,42 @@ class PlanningNode(Node):
             'waiting for localization (drive disabled by default)'
         )
 
+    def check_zone_relocation(self, msg):
+        # Use simulator truth, never a route change or a localization correction.
+        xy = (msg.position.x, msg.position.y)
+        speed = math.hypot(msg.velocity.x, msg.velocity.y)
+        if (self.get_parameter('enable_drive').value or not all(map(math.isfinite, (*xy, speed)))
+                or speed > .1):
+            self.zone_pose = self.zone_jump = None
+            return
+        stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        if self.zone_pose is None or math.dist(xy, self.zone_pose) < 2.:
+            self.zone_pose, self.zone_jump = xy, None
+            return
+        if self.zone_jump is None or math.dist(xy, self.zone_jump[0]) > .25:
+            self.zone_jump = xy, stamp
+            return
+        if stamp - self.zone_jump[1] < 100_000_000:
+            return
+        self.zone_pose, self.zone_jump = xy, None
+        self.school_exit.clear_observations()
+        self.zone_reset_until = self.get_clock().now().nanoseconds + 1_500_000_000
+        self.zone_reset_pub.publish(Int64(data=stamp))
+        self.get_logger().info('MORAI stopped relocation confirmed, resetting school-zone history')
+
+    def observe_school_zone(self, msg):
+        if (msg.data == "NORMAL" and self.get_clock().now().nanoseconds
+                < getattr(self, "zone_reset_until", 0)):
+            self.school_zone = SchoolZoneLimit(self.school_zone.speed_kmh)
+            self.zone_reset_until = 0
+        self.school_zone.observe(msg.data, self.get_clock().now().nanoseconds)
+
+    def observe_speed_sign(self, msg):
+        self.speed_sign.observe(msg.data)
+
+    def observe_signal(self, msg):
+        self.signal_control.observe_detection(msg.data, self.get_clock().now().nanoseconds)
+
     def localization_callback(self, msg):
         """Store the latest pose; map matching runs only in the planning timer."""
         position = msg.pose.pose.position
@@ -284,6 +401,11 @@ class PlanningNode(Node):
             1.0 - 2.0 * (q.y * q.y + q.z * q.z),
         )
         self.latest_pose = (position.x, position.y, yaw)
+        if getattr(self, 'camera_behaviors', False):
+            self.pose_stamp_ns = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+            self.observed_speed_kmh = msg.twist.twist.linear.x * 3.6
+            if -.01 < self.observed_speed_kmh < 0.:
+                self.observed_speed_kmh = 0.0
 
     def plan(self):
         """Publish routes, recommendations and guarded, time-limited commands.
@@ -315,7 +437,16 @@ class PlanningNode(Node):
         else:
             goal_node_id = self.get_parameter('goal_node_id').value
             route_key = ('goal', goal_node_id)
+        start_link = ''
+        if getattr(self, 'camera_behaviors', False):
+            start_link = self.get_parameter('route_start_link_id').value
+            route_key = (*route_key, start_link)
         if route_key != self._route_key:
+            if getattr(self, 'camera_behaviors', False):
+                self.signal_control.gate.reset()
+                self.camera_route_length_m = None
+                self.camera_goal_latched = False
+                self.camera_link_transitions = ()
             self._route_key = None
             self._route_result = None
             self._progress_index = None
@@ -343,7 +474,17 @@ class PlanningNode(Node):
 
         if self.latest_pose is not None:
             x, y, yaw = self.latest_pose
-            result = self.map_matcher.match(x, y, math.degrees(yaw))
+            route_transition = route_merge = None
+            if self._progress_arc_m is not None and getattr(self, 'camera_behaviors', False):
+                route_transition = next((pair for station, pair in self.camera_link_transitions
+                                         if -1. <= self._progress_arc_m - station <= 12.), None)
+                route_merge = next((pair for station, pair in self.camera_link_transitions
+                                    if -4. <= self._progress_arc_m - station <= 2.), None)
+            if route_transition is None and route_merge is None:
+                result = self.map_matcher.match(x, y, math.degrees(yaw))
+            else:
+                result = self.map_matcher.match(x, y, math.degrees(yaw),
+                                                route_transition=route_transition, route_merge=route_merge)
             if result is None:
                 state_value = 'MAP_MATCH_LOST'
                 status_value = 'NO_MATCH'
@@ -356,13 +497,28 @@ class PlanningNode(Node):
                 # Match fluctuations never change a fixed route. Only the
                 # active waypoint list (or legacy goal) can invalidate it.
                 if route_key != self._route_key:
-                    if use_waypoints:
+                    if use_waypoints and (not start_link or current_link == start_link):
                         self._route_result = self.dijkstra_planner.plan_route(
                             current_link, route_node_ids,
                         )
-                    else:
+                    elif not use_waypoints and goal_node_id:
                         self._route_result = self.dijkstra_planner.plan(
                             current_link, goal_node_id,
+                        )
+                    if getattr(self, 'camera_behaviors', False) and self._route_result:
+                        points = self._route_result['points']
+                        stations = [0.]
+                        for a, b in zip(points, points[1:]):
+                            stations.append(stations[-1] + math.dist(a[:2], b[:2]))
+                        self.camera_route_length_m = stations[-1]
+                        if getattr(self, 'normal_road', False):
+                            self.road_profile = RouteSpeedProfile(points, stations, self.speed_planner)
+                            self.tracking_path = TrackingPath(points, stations)
+                        links = self._route_result['link_ids']
+                        ranges = self._route_result.get('link_point_ranges', ())
+                        self.camera_link_transitions = tuple(
+                            (stations[last], (links[index], links[index + 1]))
+                            for index, (_, last) in enumerate(ranges[:-1])
                         )
                     self._route_key = route_key
                     self._progress_index = None
@@ -386,19 +542,31 @@ class PlanningNode(Node):
                         path.poses.append(pose)
                     self.global_path_pub.publish(path)
 
+                    spacing = self.get_parameter('local_path_resample_spacing_m').value
+                    if (getattr(self, 'camera_behaviors', False)
+                            and self.camera_route_length_m is not None
+                            and self._progress_arc_m is not None
+                            and self.camera_route_length_m - self._progress_arc_m <= 6.):
+                        # Keep enough samples for curvature estimation on
+                        # the remaining surveyed segment near the goal.
+                        spacing = min(spacing, .35)
                     local_result = self.local_path_planner.extract(
                         self._route_result['points'], x, y,
                         horizon_m=self.get_parameter('local_path_length_m').value,
                         previous_index=self._progress_index,
                         search_back=self.get_parameter('local_path_search_back').value,
                         search_forward=self.get_parameter('local_path_search_forward').value,
-                        resample_spacing_m=self.get_parameter('local_path_resample_spacing_m').value,
+                        resample_spacing_m=spacing,
                         previous_arc_m=self._progress_arc_m,
                     )
                     if local_result is not None:
                         self._progress_index = local_result['nearest_index']
                         self._progress_arc_m = local_result['progress_arc_m']
                         active_local_points = local_result['points']
+                        if (getattr(self, 'normal_road', False)
+                                and self.camera_route_length_m - self._progress_arc_m > 2.):
+                            active_local_points = self.tracking_path.segment(
+                                self._progress_arc_m, self.get_parameter('local_path_length_m').value)
 
                         local_path = Path()
                         local_path.header = path.header
@@ -425,6 +593,12 @@ class PlanningNode(Node):
                             speed_mode = speed_result['speed_mode']
                             speed_curvature = speed_result['representative_curvature']
                             speed_max_curvature = speed_result['max_curvature']
+                            if getattr(self, 'road_profile', None) is not None:
+                                recommended_speed, speed_curvature = self.road_profile.preview(
+                                    self._progress_arc_m, self.speed_planner)
+                                speed_mode = ('SHARP_CURVE' if speed_curvature >= self.speed_planner.sharp_curvature_threshold
+                                              else 'CURVE' if speed_curvature >= self.speed_planner.curve_curvature_threshold
+                                              else 'CRUISE')
 
         # Hysteresis belongs to speed classification only. Invalid planning
         # input or a route change must not carry a stale mode into recovery.
@@ -450,7 +624,9 @@ class PlanningNode(Node):
                 else:
                     self._drive_session_duration_sec = min(self._drive_session_duration_sec, duration)
                 elapsed_sec = (now_ns - self._drive_session_start_ns) / 1e9
-                if self._drive_session_expired or elapsed_sec >= self._drive_session_duration_sec:
+                if self._drive_session_expired or (
+                        getattr(self, 'trial_timer_enabled', True)
+                        and elapsed_sec >= self._drive_session_duration_sec):
                     # Expiry is latched until an observed false -> true edge.
                     self._drive_session_expired = True
                     drive_status = 'EXPIRED'
@@ -461,6 +637,42 @@ class PlanningNode(Node):
                     drive_status = 'ACTIVE'
                 else:
                     drive_status = 'NOT_READY'
+
+        traffic = None
+        goal_reached = False
+        remaining_m = None
+        goal_cap = None
+        if getattr(self, 'camera_behaviors', False):
+            traffic = self.signal_control.decision(route=self._route_result, progress=self._progress_arc_m,
+                speed_kmh=self.observed_speed_kmh, speed_stamp=self.pose_stamp_ns, now=now_ns,
+                heading_diff=heading_diff, waypoints=route_node_ids,
+                ego_yaw=self.latest_pose[2] if self.latest_pose else None, camera_pose=self.latest_pose,
+                current_link=current_link, map_distance=distance,
+                path_verified=(status_value == 'MATCHED' and local_result is not None
+                               and state_value == 'GLOBAL_PATH_READY'))
+
+            if (getattr(self, 'normal_road', False) and drive_status == 'ACTIVE'
+                    and not traffic['hold'] and not traffic['binding_failure_reason']):
+                crossing = traffic.get('intersection_crossing') or {}
+                turn = None
+                if crossing.get('movement') == 'left':
+                    turn = (crossing['stop_arc_m'], crossing['exit_arc_m'])
+                elif (traffic.get('movement') == 'left' and traffic['phase'] == 'GO_ON_GREEN'
+                      and traffic.get('lamp_permissions', {}).get('left_turn_allowed')
+                      and traffic.get('outgoing_end_arc_m') is not None):
+                    turn = (traffic['stop_arc_m'], traffic['outgoing_end_arc_m'])
+                if turn:
+                    recommended_speed, speed_curvature = self.road_profile.preview(
+                        self._progress_arc_m, self.speed_planner, turn)
+                    requested_target_speed = min(recommended_speed, max_speed)
+
+            if local_result is not None and self.camera_route_length_m is not None:
+                remaining_m = max(0., self.camera_route_length_m - self._progress_arc_m)
+                if remaining_m <= 1.:
+                    self.camera_goal_latched = True
+                goal_cap = stop_speed_cap(max(0., remaining_m-.8))
+                requested_target_speed = min(requested_target_speed, goal_cap)
+            goal_reached = self.camera_goal_latched
 
         previous_fsm_state = self.fsm.state
 
@@ -473,9 +685,9 @@ class PlanningNode(Node):
             drive_status=drive_status,
             # Obstacle avoidance is intentionally disconnected.
             obstacle_avoid_requested=False,
-            traffic_stop_requested=False,
+            traffic_stop_requested=bool(traffic and traffic['hold']),
             emergency_stop_requested=False,
-            goal_reached=False,
+            goal_reached=goal_reached,
         )
 
         if fsm_state_value != previous_fsm_state:
@@ -490,6 +702,80 @@ class PlanningNode(Node):
             target_speed.data = requested_target_speed
         else:
             target_speed.data = 0.0
+
+        if traffic is not None:
+            auto_exit_ready = self.school_exit.update(
+                route=self._route_result, local=local_result, pose=self.latest_pose,
+                stamp=self.pose_stamp_ns, now=now_ns, speed=self.observed_speed_kmh,
+                link=current_link, state=self.school_zone.state,
+                active=drive_status == 'ACTIVE' and self.school_zone.observed_ns is not None
+                and 0 <= now_ns - self.school_zone.observed_ns <= 750_000_000)
+            if self.school_exit_request is not None and self.school_exit_request.done():
+                response = self.school_exit_request.result()
+                if response is not None and response.success:
+                    self.get_logger().info('Confirmed school-zone exit from reviewed route progress')
+                    self.school_exit.clear_observations()
+                    auto_exit_ready = False
+                self.school_exit_request = None
+            if auto_exit_ready and self.school_exit_request is None and self.school_exit_client.service_is_ready():
+                self.school_exit_request = self.school_exit_client.call_async(Trigger.Request())
+            target_before_zone = target_speed.data
+            target_speed.data = self.school_zone.limit(target_speed.data, now_ns)
+            self.school_zone_pub.publish(String(data=json.dumps(dict(
+                observed_state=self.school_zone.state, speed_cap_kmh=self.school_zone.cap(now_ns),
+                auto_exit_ready=auto_exit_ready, auto_exit_station_m=self.school_exit.station,
+                target_before_school_zone_kmh=target_before_zone,
+                target_after_school_zone_kmh=target_speed.data))))
+            if self.speed_sign is not None:
+                pose_fresh = self.pose_stamp_ns is not None and 0 <= now_ns - self.pose_stamp_ns <= 350_000_000
+                self.speed_sign.update(self._route_result,
+                    self._progress_arc_m if local_result is not None and pose_fresh else None,
+                    current_link, distance, heading_diff, now_ns,
+                    pose_stamp=self.pose_stamp_ns, speed_kmh=self.observed_speed_kmh,
+                    release_allowed=(self.fsm.motion_allowed and traffic['phase'] == 'CLEARED'
+                                     and not traffic['hold'] and not traffic['binding_failure_reason']))
+                before_sign = target_speed.data
+                target_speed.data = self.speed_sign.limit(before_sign)
+                if getattr(self, 'straight_sign_trial', False) and self.speed_sign.last_confirmed is None:
+                    target_speed.data = 0.
+                self.speed_sign_pub.publish(String(data=json.dumps(dict(
+                    self.speed_sign.diagnostics(), target_before_sign_kmh=before_sign,
+                    target_after_sign_kmh=target_speed.data))))
+            target_before_signal = target_speed.data
+            target_speed.data = self.signal_control.limit(target_speed.data, traffic)
+            sign_cap = self.speed_sign.limit(float('inf')) if self.speed_sign else None
+            limits = dict(
+                cruise=self.speed_planner.cruise_speed_kmh,
+                maximum=self.get_parameter('max_drive_speed_kmh').value,
+                curvature=recommended_speed if speed_valid else None,
+                intersection=traffic.get('validation_limit_kmh') if self.normal_road else None,
+                trial=None if self.normal_road else traffic.get('validation_limit_kmh'),
+                left_approach=traffic.get('left_approach_cap_kmh'),
+                signal=traffic.get('primary_signal_cap_kmh'),
+                boundary=traffic.get('boundary_cap_kmh'),
+                sign=sign_cap if _finite_number(sign_cap) else None,
+                school=self.school_zone.cap(now_ns), goal=goal_cap)
+            if drive_status != 'ACTIVE':
+                sources = [drive_status]
+            elif goal_reached:
+                sources = ['GOAL_REACHED']
+            elif traffic['hold']:
+                sources = [traffic['reason']]
+            elif not self.fsm.motion_allowed:
+                sources = [fsm_state_value]
+            else:
+                sources = [name for name, value in limits.items()
+                           if _finite_number(value) and abs(value-target_speed.data) < 1e-4]
+                if 'cruise' in sources and 'curvature' in sources:
+                    sources.remove('curvature')
+                if 'cruise' in sources and traffic.get('road_limit_mode') == 'CLEAR_ROAD':
+                    sources = [k for k in sources if k != 'intersection']
+            self.signal_gate_pub.publish(String(data=json.dumps(dict(
+                traffic, speed_limits_kmh=limits, limiting_sources=sources,
+                school_state=self.school_zone.state, measured_speed_kmh=self.observed_speed_kmh,
+                drive_status=drive_status, target_before_signal_kmh=target_before_signal,
+                goal_remaining_m=remaining_m, goal_stop_latched=goal_reached,
+                final_target_speed_kmh=target_speed.data))))
 
         state = String()
         state.data = state_value
@@ -523,12 +809,12 @@ def main(args=None):
     try:
         rclpy.spin(node)
 
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
 
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 """Exercise real Control callbacks and commands with ROS publishers mocked."""
 
+import json
 import math
 from types import SimpleNamespace
 import unittest
@@ -173,6 +174,20 @@ class ControlNodeTest(unittest.TestCase):
                 target = self.publishers['/control/target_forward'].publish.call_args.args[0]
                 self.assertAlmostEqual(target.data, expected_m)
 
+    def test_optional_timing_diagnostic_matches_the_published_command(self):
+        self.parameter_overrides['control_timing_diagnostics'] = True
+        self.node = ControlNode()
+        self.feed_inputs()
+        self.now += 33_000_000
+        self.node.control_loop()
+        data = json.loads(self.publishers['/control/timing'].publish.call_args.args[0].data)
+        command = self.publisher.publish.call_args.args[0]
+        self.assertEqual(data['command_stamp_ns'], self.now)
+        self.assertAlmostEqual(data['period_ms'], 33.)
+        self.assertEqual(data['path_source_stamp_ns'], 1_000_000_000)
+        self.assertAlmostEqual(data['path_receive_age_ms'], 33.)
+        self.assertEqual(data['front_steer'], command.front_steer)
+
     def test_target_speed_changes_do_not_change_measured_speed_lookahead(self):
         status = EgoVehicleStatus()
         status.velocity.x = 50.0 / 3.6
@@ -272,7 +287,7 @@ class ControlNodeTest(unittest.TestCase):
         self.assertLess(expected['steering_normalized'], 0.70)
         self.assertAlmostEqual(command.front_steer, -expected['steering_normalized'])
         self.node.pure_pursuit.compute.assert_called_once_with(
-            self.node.local_path_points, 0.0, 0.0, 0.0, lookahead_distance_m=2.5,
+            self.node.local_path_points, 0.0, 0.0, 0.0, lookahead_distance_m=2.5, terminal_creep=True,
         )
 
     def test_right_target_produces_positive_morai_steering(self):

@@ -54,6 +54,7 @@ class DijkstraPlannerTest(unittest.TestCase):
             'node_ids': ['A', 'B', 'C'],
             'link_ids': ['AB', 'BC'],
             'points': [[0.0, 0.0, 2.0], [3.0, 4.0, 3.0], [10.0, 4.0, 5.0]],
+            'link_point_ranges': [(0, 1), (1, 2)],
             'total_cost_m': 12.0,
         })
         self.assertIsInstance(result['total_cost_m'], float)

@@ -1,9 +1,12 @@
+import json
 import math
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.signals import SignalHandlerOptions
 from rclpy.node import Node
 
-from std_msgs.msg import Float32
+from std_msgs.msg import Float32, String
 from nav_msgs.msg import Odometry, Path
 from morai_ros2_msgs.msg import CtrlCmd, EgoVehicleStatus
 
@@ -156,6 +159,11 @@ class ControlNode(Node):
             Float32, '/control/lookahead_distance', 10)
 
         rate = max(1.0, float(self.get_parameter('control_rate_hz').value))
+        self.declare_parameter('control_timing_diagnostics', False)
+        self.timing_pub = (self.create_publisher(String, '/control/timing', 10)
+                           if self.get_parameter('control_timing_diagnostics').value else None)
+        self.odometry_source_stamp_ns = None
+        self.path_source_stamp_ns = None
         self.create_timer(1.0 / rate, self.control_loop)
 
         self.get_logger().info(
@@ -180,11 +188,13 @@ class ControlNode(Node):
             for pose in msg.poses
         ]
         self.local_path_stamp_ns = self.now_ns()
+        self.path_source_stamp_ns = self._source_stamp(msg.header)
 
     def localization_cb(self, msg: Odometry):
         position = msg.pose.pose.position
         q = msg.pose.pose.orientation
         self.localization_stamp_ns = self.now_ns()
+        self.odometry_source_stamp_ns = self._source_stamp(msg.header)
         if not all(math.isfinite(value) for value in
                    (position.x, position.y, q.x, q.y, q.z, q.w)):
             self.latest_pose = None
@@ -201,6 +211,11 @@ class ControlNode(Node):
         vz = float(msg.velocity.z)
         self.current_speed_kmh = math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6
         self.status_stamp_ns = self.now_ns()
+
+    @staticmethod
+    def _source_stamp(header):
+        stamp = header.stamp.sec * 1_000_000_000 + header.stamp.nanosec
+        return stamp or None
 
     def control_loop(self):
         now = self.now_ns()
@@ -243,6 +258,7 @@ class ControlNode(Node):
         result = self.pure_pursuit.compute(
             self.local_path_points, *self.latest_pose,
             lookahead_distance_m=lookahead_distance_m,
+            terminal_creep=(0.05 < self.target_speed_kmh <= 4.0 and abs(self.current_speed_kmh) <= 4.0),
         )
         if result is None:
             self.publish_safe_stop()
@@ -305,6 +321,21 @@ class ControlNode(Node):
         cmd.velocity = 0.0
         cmd.acceleration = 0.0
         self.ctrl_pub.publish(cmd)
+        if self.timing_pub is not None:
+            published_ns = self.now_ns()
+            self.timing_pub.publish(String(data=json.dumps(dict(
+                command_stamp_ns=self._source_stamp(cmd.header),
+                period_ms=dt * 1000.,
+                computation_ms=(published_ns-now)/1e6,
+                odometry_source_stamp_ns=self.odometry_source_stamp_ns,
+                path_source_stamp_ns=self.path_source_stamp_ns,
+                odometry_receive_age_ms=(now-self.localization_stamp_ns)/1e6,
+                path_receive_age_ms=(now-self.local_path_stamp_ns)/1e6,
+                target_wheel_angle_rad=result['steering_angle_rad'],
+                target_steering_normalized=result['steering_normalized'],
+                front_steer=cmd.front_steer,
+                lookahead_m=lookahead_distance_m,
+                path_error_m=result['nearest_distance_m']))))
 
     def publish_safe_stop(self):
         cmd = CtrlCmd()
@@ -320,16 +351,19 @@ class ControlNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = ControlNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.publish_safe_stop()
-        node.destroy_node()
-        rclpy.shutdown()
+        try:
+            if rclpy.ok():
+                node.publish_safe_stop()
+        finally:
+            node.destroy_node()
+            rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

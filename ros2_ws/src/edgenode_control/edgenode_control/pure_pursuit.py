@@ -32,7 +32,7 @@ class PurePursuit:
         self.max_wheel_angle_rad = max_wheel_angle_rad
 
     def compute(self, local_path_points, vehicle_x, vehicle_y, vehicle_yaw_rad,
-                lookahead_distance_m=2.5):
+                lookahead_distance_m=2.5, *, terminal_creep=False):
         """Return target/steering diagnostics, or None for unusable input.
 
         Project onto every XY segment and use the closest projection as the
@@ -132,7 +132,11 @@ class PurePursuit:
         if forward <= 0.1 or ld2 <= 0.0:
             return None
 
-        curvature = 2.0 * left / ld2
+        # At the end of a short path, retain the real endpoint as target
+        # without amplifying centimetre-scale lateral error as it approaches.
+        pursuit_range_sq = (max(ld2, lookahead_distance_m * lookahead_distance_m)
+                            if terminal_creep and target_arc >= total_length else ld2)
+        curvature = 2.0 * left / pursuit_range_sq
         wheel_curvature = float(self.wheelbase_m) * curvature
         if not math.isfinite(curvature) or not math.isfinite(wheel_curvature):
             return None

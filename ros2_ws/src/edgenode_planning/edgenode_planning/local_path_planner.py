@@ -212,3 +212,51 @@ class LocalPathPlanner:
             'progress_fraction': projection_fraction,
             'progress_arc_m': progress_arc,
         }
+
+
+class TrackingPath:
+    """A stable control reference indexed by the original map arc length."""
+
+    def __init__(self, points, stations):
+        from bisect import bisect_right
+
+        self.length = stations[-1]
+        count = max(1, math.ceil(self.length / .5))
+        self.step = self.length / count
+        samples = [points[0]]
+        for j in range(1, count):
+            s = j*self.step
+            i = bisect_right(stations, s)
+            t = (s-stations[i-1]) / (stations[i]-stations[i-1])
+            samples.append([a+t*(b-a) for a, b in zip(points[i-1], points[i])])
+        samples.append(points[-1])
+
+        # Symmetric metric filter. Never extrapolate across a route endpoint
+        # or allow a corner to move by more than 20 cm at a sample.
+        self.points = []
+        for j, point in enumerate(samples):
+            radius = min(j, count-j, 12)
+            weights = [math.exp(-.5*(i*self.step/2.)**2)
+                       for i in range(-radius, radius+1)]
+            window = samples[j-radius:j+radius+1]
+            xy = [sum(w*p[axis] for w, p in zip(weights, window))/sum(weights)
+                  for axis in (0, 1)]
+            scale = min(1., .20/max(1e-9, math.dist(xy, point[:2])))
+            self.points.append([point[0]+scale*(xy[0]-point[0]),
+                                point[1]+scale*(xy[1]-point[1]), point[2]])
+
+    def segment(self, start, horizon):
+        # At low remaining distance the original planner uses finer spacing
+        # for the endpoint. Keep the same surveyed final target.
+        end = min(self.length, start+horizon)
+        def at(s):
+            u = s/self.step
+            i = min(int(u), len(self.points)-2)
+            return [a+(u-i)*(b-a) for a, b in zip(self.points[i], self.points[i+1])]
+
+        result = [at(start)]
+        for i in range(math.floor(start/self.step)+1, math.ceil(end/self.step)):
+            if start+.05 < i*self.step < end-.05:
+                result.append(self.points[i])
+        result.append(at(end))
+        return result

@@ -116,6 +116,18 @@ class MapMatcherTest(unittest.TestCase):
         self.assertEqual(result['link_id'], 'B')
         self.assertAlmostEqual(result['score'], -0.6)
 
+    def test_route_transition_resolves_shared_fork_without_masking_departure(self):
+        matcher = self.matcher([
+            make_link('A', [[0., 0.], [10., 0.]], 'n0', 'n1'),
+            make_link('B', [[10., 0.], [20., 0.]], 'n1', 'n2'),
+            make_link('C', [[10., 0.], [16., .3], [20., 3.]], 'n1', 'n3'),
+        ])
+        matcher.previous_link_id = 'C'
+        self.assertEqual(matcher.match(15., -.04, 0.)['link_id'], 'C')
+        self.assertEqual(matcher.match(15., -.04, 0., route_transition=('A', 'B'))['link_id'], 'B')
+        self.assertEqual(matcher.match(19., 2.3, 33., route_transition=('A', 'B'))['link_id'], 'C')
+        self.assertIsNone(matcher.match(15., 10., 0., route_transition=('A', 'B')))
+
     def test_left_and_right_lane_change_links(self):
         for y, expected in [(2.0, 'L'), (-2.0, 'R')]:
             with self.subTest(link=expected):
@@ -153,3 +165,29 @@ class MapMatcherTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_reviewed_merge_preserves_closer_incoming_only():
+    from pathlib import Path
+
+    directory = Path('/workspace/local_data/kcity_mgeo')
+    if not directory.is_dir():
+        raise unittest.SkipTest('K-City replay map unavailable')
+    matcher = MapMatcher(directory)
+    incoming, outgoing, adjacent = 'A219BS010310', 'A219BS010314', 'A219BS010303'
+    matcher.previous_link_id = incoming
+    pose = (201.6378, 1606.4272, -88.3)
+    assert matcher.match(*pose)['link_id'] == adjacent
+    matcher.previous_link_id = incoming
+    assert matcher.match(*pose, route_merge=(incoming, outgoing))['link_id'] == incoming
+    matcher.previous_link_id = incoming
+    assert matcher.match(201.7051, 1604.4894, -87.77,
+                         route_merge=(incoming, outgoing))['link_id'] == incoming
+    assert matcher.match(201.71126, 1604.24777, -87.71,
+                         route_merge=(incoming, outgoing))['link_id'] == incoming
+    matcher.previous_link_id = incoming
+    assert matcher.match(201.71126, 1604.24777, -83.0,
+                         route_merge=(incoming, outgoing))['link_id'] == adjacent
+    matcher.previous_link_id = incoming
+    point = matcher.links_by_id[adjacent]['points'][-5]
+    assert matcher.match(*point[:2], -83., route_merge=(incoming, outgoing))['link_id'] == adjacent
