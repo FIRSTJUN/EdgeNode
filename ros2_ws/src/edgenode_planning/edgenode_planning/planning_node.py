@@ -1,7 +1,9 @@
+import json
 import math
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry, Path
@@ -12,6 +14,9 @@ from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.local_path_planner import LocalPathPlanner
 from edgenode_planning.map_matcher import MapMatcher
 from edgenode_planning.speed_planner import SpeedPlanner
+
+from .person_safety_gate import PersonSafetyGate
+from .planning_fsm import PlanningFSM
 
 
 def _finite_number(value):
@@ -24,15 +29,12 @@ def _finite_number(value):
         return False
 
 
-from .planning_fsm import PlanningFSM
-
-
 class PlanningNode(Node):
     """
     Match localization and publish global and local paths at 20 Hz.
 
     Current stage:
-      - Perception is intentionally disconnected.
+      - The MORAI-only pedestrian gate is opt-in.
       - Localization odometry is the only pose input.
       - Global routes are fixed until the active waypoint list or goal changes.
       - Local paths start at a bounded, forward-only global-segment projection.
@@ -105,6 +107,11 @@ class PlanningNode(Node):
                 ('drive_duration_sec', 15.0),
                 ('drive_status_topic', '/planning/drive_status'),
                 ('fsm_state_topic', '/planning/fsm_state'),
+                ('morai_pedestrian_stop', False, ParameterDescriptor(read_only=True)),
+                ('morai_object_frame_aligned_to_map', '', ParameterDescriptor(read_only=True)),
+                ('morai_object_topic', '/object_status', ParameterDescriptor(read_only=True)),
+                ('person_safety_state_topic', '/perception/person_safety_state',
+                ParameterDescriptor(read_only=True)),
                 ('curve_speed_kmh', 0.7),
                 ('sharp_curve_speed_kmh', 0.5),
                 ('speed_preview_distance_m', 10.0),
@@ -265,6 +272,21 @@ class PlanningNode(Node):
             10,
         )
 
+        self.pedestrian_gate = None
+        self.pedestrian_pose_stamp = None
+        if self.get_parameter('morai_pedestrian_stop').value:
+            self.pedestrian_path_frame = self.get_parameter(
+                'global_path_frame_id').value
+
+            self.pedestrian_gate = PersonSafetyGate()
+
+        self.person_safety_sub = self.create_subscription(
+            String,
+            self.get_parameter('person_safety_state_topic').value,
+            self.person_safety_state_callback,
+            1,
+        )
+
         # Planning loop: 20 Hz
         self.create_timer(
             0.05,
@@ -285,6 +307,25 @@ class PlanningNode(Node):
             1.0 - 2.0 * (q.y * q.y + q.z * q.z),
         )
         self.latest_pose = (position.x, position.y, yaw)
+        if self.pedestrian_gate is not None:
+            stamp = msg.header.stamp
+            frame = self.get_parameter('global_path_frame_id').value
+            self.pedestrian_pose_stamp = (
+                stamp.sec * 10**9 + stamp.nanosec
+                if msg.header.frame_id == frame and all(map(math.isfinite, self.latest_pose))
+                else None
+            )
+
+    def person_safety_state_callback(self, msg):
+        try:
+            payload = json.loads(msg.data)
+        except (ValueError, TypeError, RecursionError):
+            payload = None
+
+        self.pedestrian_gate.record_state(
+            payload,
+            self.get_clock().now().nanoseconds,
+        )
 
     def plan(self):
         """Publish routes, recommendations and guarded, time-limited commands.
@@ -471,6 +512,17 @@ class PlanningNode(Node):
                 else:
                     drive_status = 'NOT_READY'
 
+        pedestrian_stop = False
+        if self.pedestrian_gate is not None:
+            path_frame = self.get_parameter('global_path_frame_id').value
+            pose_stamp = (self.pedestrian_pose_stamp
+                          if path_frame == self.pedestrian_path_frame else None)
+            pedestrian_stop = self.pedestrian_gate.stop_required(
+                now=now_ns, route=(route_key, path_frame),
+                path=local_result['points'] if local_result is not None else None,
+                pose=self.latest_pose, pose_stamp=pose_stamp,
+            )
+
         previous_fsm_state = self.fsm.state
 
         fsm_state_value = self.fsm.update(
@@ -482,7 +534,7 @@ class PlanningNode(Node):
             drive_status=drive_status,
             # Obstacle avoidance is intentionally disconnected.
             obstacle_avoid_requested=False,
-            traffic_stop_requested=False,
+            traffic_stop_requested=pedestrian_stop,
             emergency_stop_requested=False,
             goal_reached=False,
         )

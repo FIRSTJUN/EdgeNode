@@ -45,6 +45,7 @@ setup(
 
     entry_points={
         'console_scripts': [
+            'person_detector_node = edgenode_perception.person_detector_node:main',
             'perception_node = '
             'edgenode_perception.perception_node:main',
             'school_zone_yolo_node = '
