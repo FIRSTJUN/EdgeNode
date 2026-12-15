@@ -154,12 +154,20 @@ class ABCDBehaviorManager(Node):
             return
         self.static_approach = False
         usable = self._motion_usable(message, STATIC)
-        if usable and self.selected == NORMAL and not self._static_admitted():
+        # An active B plan has already passed B's exact static-track and
+        # collision checks.  Keep the independent traffic admission when A
+        # owns motion, but do not repeat its dwell after D misclassifies the
+        # same stationary lead and starts following it to a stop.
+        if (
+            usable and self.selected == NORMAL
+            and not self._static_admitted()
+        ):
             self.static_motion_ready = False
             return
         self.static_motion_ready = usable
-        if self.selected == NORMAL and usable:
+        if self.selected in (NORMAL, DYNAMIC) and usable:
             self.selected = STATIC
+            self.awaiting_normal = False
             self._publish_selection(message.reason or 'STATIC_SELECTED')
         if self.selected == STATIC and usable:
             if not self.normal_common_stop:

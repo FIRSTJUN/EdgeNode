@@ -23,7 +23,9 @@ from morai_ros2_msgs.msg import EgoVehicleStatus
 from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.qos import (
+    DurabilityPolicy, QoSProfile, ReliabilityPolicy,
+    qos_profile_sensor_data)
 from sensor_msgs.msg import PointCloud2
 from shapely.geometry import GeometryCollection, Polygon
 from std_msgs.msg import Float32, Float64, String
@@ -247,6 +249,7 @@ class StaticAvoidanceNode(Node):
         self.generation = 0
         self._output_active = False
         self._approach_active = False
+        self._actual_selected_module = 'phase_a_normal'
         self._common_motion_allowed = False
         self._authority_received_ns = None
         self._normal_behavior_plan = None
@@ -294,6 +297,11 @@ class StaticAvoidanceNode(Node):
                 String, dynamic_tracking_topic, self._dynamic_tracking, 1)
         self.create_subscription(
             BehaviorPlan, '/behavior/normal/plan', self._normal_plan, 10)
+        selection_qos = QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(
+            String, '/behavior/selected_motion_module',
+            self._selection, selection_qos)
         self.create_subscription(
             Path, '/planning/global_path', self._global_path, 1)
         self.create_subscription(
@@ -391,6 +399,16 @@ class StaticAvoidanceNode(Node):
                 self._classification_hold_until_ns,
                 self._authority_received_ns + 2 * self._timeout_ns)
             self._set_obstacle_perception_enabled(True)
+
+    def _selection(self, message):
+        try:
+            selected = json.loads(message.data).get('selected_module')
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return
+        if selected in (
+            'phase_a_normal', 'phase_b_static', 'phase_d_dynamic',
+        ):
+            self._actual_selected_module = selected
 
     def _global_path(self, message):
         # A replaces its mission suffix after a confirmed ROS-native
@@ -1036,6 +1054,9 @@ class StaticAvoidanceNode(Node):
 
         if self.active is not None:
             station = self.active.pair.original_index.project(pose[:2])
+            if self._reanchor_unselected_active(
+                    pose, obstacles, avoidance_targets):
+                return
             if not self._selected_body_clear(pose, obstacles):
                 self.active = None
                 self._active_previous_pose = None
@@ -1166,6 +1187,29 @@ class StaticAvoidanceNode(Node):
             ):
                 matches.append(target)
         return matches[0] if len(matches) == 1 else None
+
+    def _reanchor_unselected_active(
+            self, pose, obstacles, avoidance_targets):
+        """Keep a B candidate continuous while A or D still owns motion."""
+        active = self.active
+        if (
+            active is None
+            or self._actual_selected_module == 'phase_b_static'
+        ):
+            return False
+        station = active.pair.original_index.project(pose[:2])
+        if self._path_pose_compatible(active.plan, station, pose):
+            return False
+        self.get_logger().info(
+            'Phase B unselected candidate diverged; re-anchoring at '
+            f'station={station:.2f}')
+        if self._switch_to_validated_alternative(
+                pose, obstacles, avoidance_targets):
+            return True
+        self.active = None
+        self._active_previous_pose = None
+        self._publish_inactive('UNSELECTED_PATH_DIVERGED')
+        return True
 
     def _prepared_entry_compatible(self, plan, station, pose):
         if plan.profile.entry_start_m > station:
