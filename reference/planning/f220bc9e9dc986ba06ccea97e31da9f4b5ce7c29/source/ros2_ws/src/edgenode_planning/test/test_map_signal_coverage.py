@@ -1,0 +1,74 @@
+"""Tiny independent MGeo/HD map fixture. Coordinates are local except SHP."""
+import json
+
+import shapefile
+import pytest
+
+from edgenode_planning.map_signal_coverage import road_limits
+
+
+def test_ordinary_road_requires_both_negative_layers(tmp_path):
+    (tmp_path / 'global_info.json').write_text(json.dumps(dict(local_origin_in_global=[100, 200, 0])))
+    links = [dict(idx=name, ngii=dict(LinkType=kind),
+                  points=[[0, y], [0, y], [200, y]])
+             for name, kind, y in [('plain', '6', 0), ('line', '6', 30), ('head', '6', 60),
+                                   ('bound', '6', 90), ('connector', '1', 120)]]
+    (tmp_path / 'link_set.json').write_text(json.dumps(links))
+    with shapefile.Writer(str(tmp_path / 'B2_SURFACELINEMARK')) as layer:
+        layer.field('Kind', 'C')
+        layer.line([[[220, 227], [220, 233]]])
+        layer.record('530')
+    with shapefile.Writer(str(tmp_path / 'C1_TRAFFICLIGHT')) as layer:
+        layer.field('LinkID', 'C')
+        layer.point(245, 260)
+        layer.record('bound')
+    limits = road_limits(tmp_path, tmp_path)
+    assert limits['plain'] is None
+    assert limits['line'] == pytest.approx(120.)
+    assert 0 < limits['head'] < 145.
+    assert 'bound' not in limits
+    assert 'connector' not in limits
+
+
+def test_unregistered_empty_detection_is_not_permission():
+    from edgenode_planning.traffic_light_gate import TrafficLightGate
+    gate = TrafficLightGate()
+    entry = dict(camera_frame_id='Camera-1', image_size=[640, 480], stop_arc_m=732.)
+    frame = dict(frame_id='Camera-1', image_size=[640, 480], state='UNKNOWN', detections=[])
+    for i in range(15):
+        gate.received = frame['source_stamp_ns'] = (i+1)*100_000_000
+        assert not gate.clear_view(gate.received, entry, 'UNKNOWN', frame, 726.)
+    frame['intersection_view'] = dict(visible=True, stripe=True, lamp_veto=False)
+    for i in range(7):
+        gate.received = frame['source_stamp_ns'] = (16+i)*100_000_000
+        assert gate.clear_view(gate.received, entry, 'UNKNOWN', frame, 726.) == (i == 6)
+    frame['intersection_view']['lamp_veto'] = True
+    assert not gate.clear_view(gate.received, entry, 'UNKNOWN', frame, 726.)
+    frame['intersection_view']['lamp_veto'] = False
+    assert not gate.clear_view(gate.received+600_000_000, entry, 'UNKNOWN', frame, 726.)
+
+
+def test_remote_green_cannot_grant_or_override_red():
+    import math
+    from edgenode_planning.traffic_light_gate import TrafficLightGate
+    gate = TrafficLightGate()
+    gate.camera_pose = (35.51, 1138.94, math.radians(60.55))
+    head = dict(id='C119BS010001', xy=[63.705, 1187.783])
+    entry = dict(inferred='no_mapped_head', distant_heads=[head])
+    row = dict(class_name='green', box_xyxy=[321., 171., 330., 173.],
+               lamp_evidence=dict(reason='INSUFFICIENT_RESOLUTION_OR_ASPECT', lamps={}))
+    payload = dict(state='GREEN', detections=[row])
+    assert gate.remote_green(entry, payload) == head['id']
+    assert gate.remote_green(entry, dict(payload, state='RED')) is None
+    assert gate.remote_green(entry, dict(payload, detections=[row, row])) is None
+    assert gate.remote_green(dict(entry, distant_heads=[head, head]), payload) is None
+    assert gate.remote_green(dict(entry, inferred='direct_head'), payload) is None
+
+
+def test_projected_head_rejects_overlapping_directions():
+    from edgenode_planning.map_signal_coverage import projected_head
+    head = dict(id='ego', xy=[45., 0.])
+    entry = dict(map_signal_candidates=[head], nearby_heads=[head])
+    assert projected_head(entry, (0., 0., 0.)) == .5
+    entry['nearby_heads'].append(dict(id='other', xy=[45., 2.]))
+    assert projected_head(entry, (0., 0., 0.)) is None
