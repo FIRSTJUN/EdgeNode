@@ -36,8 +36,13 @@ def intersection_view(frame):
     lit = ((hue < 38) | (hue > 170) | ((hue > 43) & (hue < 96)))
     mask = (lit & (sat > 120) & (val > 160)).astype(np.uint8)
     stats = cv2.connectedComponentsWithStats(mask)[2][1:]
-    lamp = any(2 <= w <= 40 and 2 <= h <= 40 and area >= 4
-               for _, _, w, h, area in stats)
+    lamp_components = [
+        [int(x+144), int(y+65),
+         int(x+w+144), int(y+h+65)]
+        for x, y, w, h, area in stats
+        if 2 <= w <= 40 and 2 <= h <= 40 and area >= 4
+    ]
+    lamp = bool(lamp_components)
     road = cv2.cvtColor(frame[198:355, 275:365], cv2.COLOR_BGR2GRAY)
     # A bright transverse stripe with darker pavement on both sides.
     rows = road.astype(np.float32)
@@ -46,7 +51,8 @@ def intersection_view(frame):
     return dict(visible=bool(35 < gray.mean() < 235 and gray.std() > 12
                              and cv2.Laplacian(gray, cv2.CV_32F).var() > 12
                              and 40 < road.mean() < 220 and road.std() > 6),
-                stripe=stripe, lamp_veto=lamp)
+                stripe=stripe, lamp_veto=lamp,
+                lamp_components=lamp_components)
 
 
 def parse_predictions(response, threshold):
@@ -68,6 +74,19 @@ def parse_predictions(response, threshold):
         except (KeyError, TypeError, ValueError):
             continue
     return sorted(detections, key=lambda d: d['confidence'], reverse=True)
+
+
+def inspect_frame(frame, detections, layout, *, native=False):
+    """Inspect original pixels, then publish boxes in the calibrated 640x480 space."""
+    for detection in detections:
+        if layout:
+            start = time.perf_counter()
+            detection['lamp_evidence'] = inspect_lamps(frame, detection, layout)
+            detection['lamp_evidence']['processing_ms'] = (time.perf_counter()-start)*1000
+        if native:
+            for field in ('x', 'y', 'w', 'h'):
+                detection[field] *= .5
+    return cv2.resize(frame, (640, 480), interpolation=cv2.INTER_AREA) if native else frame
 
 
 class TrafficLightDetector(Node):
@@ -98,6 +117,7 @@ class TrafficLightDetector(Node):
         self.p = {name: self.get_parameter(name).value for name in defaults}
         if self.p['backend'] not in ('local', 'remote', 'yolo'):
             raise ValueError('backend must be local, remote or yolo')
+        self.native = self.p['camera_topic'] == '/camera/native/compressed' and self.p['backend'] == 'yolo'
         self.local_model = None
         self.yolo_model = None
         for name in ('inference_fps', 'request_timeout_sec', 'camera_timeout_sec',
@@ -169,6 +189,8 @@ class TrafficLightDetector(Node):
         frame = cv2.imdecode(np.frombuffer(bytes(msg.data), dtype=np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
             raise ValueError('Camera decode failed')
+        if self.native and (frame.shape != (960, 1280, 3) or msg.header.frame_id != 'Camera-1'):
+            raise ValueError('Unexpected native camera geometry')
         if self.p['backend'] == 'yolo':
             return self._infer_yolo(frame, msg, received, sequence, started, threshold)
         if self.p['backend'] == 'local':
@@ -262,7 +284,7 @@ class TrafficLightDetector(Node):
             self.yolo_model = model
         inference_started = time.monotonic()
         result = self.yolo_model.predict(
-            source=frame, device='cuda:0', imgsz=640, conf=threshold,
+            source=frame, device='cuda:0', imgsz=1280 if self.native else 640, conf=threshold,
             half=False, verbose=False, save=False)[0]
         payload = {'predictions': [
             {'class': self.yolo_model.names[int(class_id)],
@@ -311,11 +333,7 @@ class TrafficLightDetector(Node):
                     detections = parse_predictions(
                         payload, self.get_parameter('confidence_threshold').value)
                     layout = self.p['opencv_lamp_layout']
-                    if layout:
-                        for detection in detections:
-                            start = time.perf_counter()
-                            detection['lamp_evidence'] = inspect_lamps(frame, detection, layout)
-                            detection['lamp_evidence']['processing_ms'] = (time.perf_counter()-start)*1000
+                    frame = inspect_frame(frame, detections, layout, native=self.native)
                     self.last_result = received
                     self.state = detections[0]['label'].upper() if detections else 'UNKNOWN'
                     self.state_pub.publish(String(data=self.state))

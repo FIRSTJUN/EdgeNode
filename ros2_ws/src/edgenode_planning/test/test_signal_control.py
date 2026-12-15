@@ -548,3 +548,1946 @@ def test_unreviewed_braking_cannot_rearm_when_speed_falls(tmp_path):
     route = dict(ROUTE, link_point_ranges=[(0, 1), (1, 2)])
     assert gate.decision(True, route, 83., 5., 10**9)['hold']
     assert gate.decision(True, route, 84., 0., 1_200_000_000)['hold']
+
+
+def camera_first_control(tmp_path):
+    control = make_control(tmp_path)
+    gate = control.gate
+    gate.camera_first_unreviewed = True
+    gate.require_lamp_fusion = True
+    gate.config.update(mode='REVIEWED_MAP_STOPLINES', schema=5, coverage_reviewed=True,
+                       uncontrolled_link_ids=['junction'], controlled_links={})
+    gate.config['stop_policy']['front_offset_m'] = 3.
+    gate.road_limits = {'A219BS010477': 100.}
+    route = dict(ROUTE, link_ids=['A219BS010477', 'junction'],
+                 points=[[0., 0.], [100., 0.], [100., -30.]], link_point_ranges=[(0, 1), (1, 2)])
+    return control, route
+
+
+def empty_view(control, now, *, stamp=None, visible=True, veto=False, frame_id='Camera-1'):
+    stamp = now if stamp is None else stamp
+    control.observe_detection(json.dumps(dict(
+        state='UNKNOWN', stamp=dict(sec=stamp // 10**9, nanosec=stamp % 10**9),
+        frame_id=frame_id, image_width=640, image_height=480, position_frame='image_pixels',
+        valid=False, predictions=[], intersection_view=dict(visible=visible, lamp_veto=veto))), now)
+
+
+def test_camera_first_empty_view_removes_only_map_cap(tmp_path):
+    control, route = camera_first_control(tmp_path)
+    for i, progress in enumerate((90., 92., 94.)):
+        now = 10**9 + i*100_000_000
+        empty_view(control, now)
+        result = tick(control, now, progress=progress, route=route)
+        assert result['deferred_unreviewed_link'] == 'A219BS010477'
+        assert result['state'] == 'UNKNOWN' and not result['hold']
+        assert result['speed_cap_kmh'] is None and 'boundary_cap_kmh' not in result
+        assert control.limit(10., result) == 10.
+        assert control.limit(0., result) == 0.
+
+
+@pytest.mark.parametrize('bad', [dict(visible=False), dict(veto=True), dict(frame_id='other'),
+                                 dict(stamp=1), dict(stamp=999_999_999), None])
+def test_camera_first_rejects_bad_or_missing_view(tmp_path, bad):
+    control, route = camera_first_control(tmp_path)
+    empty_view(control, 10**9)
+    assert not tick(control, 10**9, route=route)['hold']
+    now = 1_550_000_000 if bad is None else 1_100_000_000
+    if bad is not None:
+        empty_view(control, now, **bad)
+    result = tick(control, now, route=route)
+    assert result['hold'] and result['reason'] == 'UNREVIEWED_SIGNAL_LINK'
+    assert result['geometric_movement'] == 'right'
+
+
+@pytest.mark.parametrize('label', ['red', 'yellow', 'green'])
+def test_camera_first_unbound_detection_cannot_grant_passage(tmp_path, label):
+    control, route = camera_first_control(tmp_path)
+    observe(control, 10**9, label)
+    assert tick(control, 10**9, route=route)['hold']
+    empty_view(control, 1_100_000_000)
+    assert tick(control, 1_100_000_000, route=route)['hold']
+
+
+def test_camera_first_preserves_downstream_reviewed_stop(tmp_path):
+    control, route = camera_first_control(tmp_path)
+    route['link_ids'].append('exit')
+    route['points'].append([100., -60.])
+    route['link_point_ranges'].append((2, 3))
+    control.gate.config.update(uncontrolled_link_ids=['exit'], controlled_links={
+        'junction': {'exit': dict(id='reviewed', xy=[[95., -25.], [105., -25.]],
+                                  approach_heading_rad=-1.570796, movement='straight',
+                                  lamp_layout='horizontal_rylg', signal_candidates=['head'],
+                                  camera_roi=control.gate.config['ego_roi'])}})
+    empty_view(control, 10**9)
+    result = tick(control, 10**9, progress=117., route=route)
+    assert result['hold'] and result['stopline'] == 'reviewed'
+    assert result['reason'] == 'SIGNAL_PERMISSION_UNCONFIRMED'
+
+
+@pytest.mark.parametrize('label,reason', [('yellow', 'YELLOW_STOP'), ('red', 'RED_ACTIVE_STOPLINE')])
+def test_reviewed_stop_survives_empty_then_releases_on_green(tmp_path, label, reason):
+    control = make_control(tmp_path)
+    control.gate.camera_first_unreviewed = True
+    observe(control, 10**9, label)
+    assert tick(control, 10**9)['reason'] == reason
+    empty_view(control, 1_100_000_000)
+    assert tick(control, 1_100_000_000)['hold']
+    for now in (1_200_000_000, 1_350_000_000, 1_500_000_000):
+        observe(control, now, 'green')
+        result = tick(control, now)
+    assert result['reason'] == 'GREEN_RELEASE' and not result['hold']
+
+
+def test_camera_first_sensor_recovery_keeps_terminal_stop_independent(tmp_path):
+    control, route = camera_first_control(tmp_path)
+    gate = control.gate
+    gate.config['uncontrolled_link_ids'] = []
+    gate.road_limits['junction'] = 30.
+    gate.terminal_lines = {'junction': 'terminal'}
+    assert tick(control, 10**9, route=route)['hold']
+    empty_view(control, 1_100_000_000)
+    result = tick(control, 1_100_000_000, route=route)
+    assert result['reason'] == 'TERMINAL_STOP_LINE' and not result['hold']
+    gate.reset()
+    empty_view(control, 2_000_000_000)
+    assert tick(control, 2_000_000_000, progress=122., route=route)['hold']
+
+
+@pytest.mark.parametrize('emergency,expected', [(True, PlanningFSM.EMERGENCY_STOP),
+                                                 (False, PlanningFSM.GOAL_REACHED)])
+def test_deferred_signal_preserves_other_stop_requests(tmp_path, emergency, expected):
+    control, route = camera_first_control(tmp_path)
+    empty_view(control, 10**9)
+    result = tick(control, 10**9, route=route)
+    assert not result['hold']
+    fsm = PlanningFSM()
+    state = fsm.update(localization_ready=True, map_match_ready=True, global_path_ready=True,
+                       local_path_ready=True, speed_ready=True, drive_status='ACTIVE',
+                       obstacle_avoid_requested=emergency, emergency_stop_requested=emergency,
+                       goal_reached=not emergency, traffic_stop_requested=result['hold'])
+    assert state == expected and not fsm.motion_allowed
+    assert control.limit(0., result) == 0.
+
+
+def test_same_station_blockers_preserve_next_reviewed_line(tmp_path):
+    control, route = camera_first_control(tmp_path)
+    gate = control.gate
+    route.update(link_ids=['A219BS010477', 'connector', 'approach', 'exit'],
+                 points=[[float(x), 0.] for x in (0, 100, 110, 150, 180)],
+                 link_point_ranges=[(0, 1), (1, 2), (2, 3), (3, 4)])
+    gate.config.update(uncontrolled_link_ids=['exit'], controlled_links={
+        'approach': {'exit': dict(id='reviewed', xy=[[145., -3.], [145., 3.]],
+                                  approach_heading_rad=0., movement='straight',
+                                  lamp_layout='horizontal_rylg', signal_candidates=['head'],
+                                  camera_roi=gate.config['ego_roi'])}})
+    empty_view(control, 10**9)
+    result = tick(control, 10**9, route=route)
+    assert not result['hold'] and result['stopline'] == 'reviewed'
+    assert result['deferred_unreviewed_link'] == 'A219BS010477'
+    assert 'boundary_cap_kmh' not in result
+    stale = tick(control, 1_550_000_000, route=route)
+    assert stale['hold'] and stale['reason'] == 'UNREVIEWED_SIGNAL_LINK'
+    gate.reset()
+    empty_view(control, 2_000_000_000)
+    stop = tick(control, 2_000_000_000, progress=137., route=route)
+    assert stop['hold'] and stop['reason'] == 'SIGNAL_PERMISSION_UNCONFIRMED'
+
+
+def test_repeated_blocker_pair_same_station_tracks_each_occurrence(tmp_path):
+    from edgenode_planning.route_stopline_fallback import entry_key, map_associations
+
+    control, route = camera_first_control(tmp_path)
+    gate = control.gate
+    route.update(link_ids=['loop', 'junction', 'loop', 'junction'],
+                 link_point_ranges=[(0, 0), (0, 0), (0, 0), (0, 1)])
+    first, second = map_associations(gate.config, route, gate.road_limits, camera_first=True)
+    assert first['stop_arc_m'] == second['stop_arc_m']
+    assert entry_key(first) != entry_key(second)
+    assert entry_key(first) == entry_key(dict(first))
+    gate.detected_hold_key = entry_key(second)
+    empty_view(control, 10**9)
+    assert gate.camera_boundaries([first, second], 1., 10**9, {}) == [second]
+    assert gate.passed_candidates == {entry_key(first)}
+
+
+def test_duplicate_real_binding_still_faults(tmp_path, monkeypatch):
+    from edgenode_planning import traffic_light_gate
+
+    control, route = camera_first_control(tmp_path)
+    line = dict(stop_line_id='real', signal_id=None, stop_arc_m=100.,
+                controlled_link_id='first', route_link_index=0)
+    duplicate = dict(line, controlled_link_id='second', route_link_index=1)
+    monkeypatch.setattr(traffic_light_gate, 'map_associations', lambda *args, **kw: [line, duplicate])
+    empty_view(control, 10**9)
+    result = tick(control, 10**9, route=route)
+    assert result['reason'] == 'AMBIGUOUS_SIGNAL_BINDING'
+    assert result['hold'] and result['speed_cap_kmh'] == 0.
+
+
+def test_veto_recovery_requires_distinct_clean_frames(tmp_path):
+    control, route = camera_first_control(tmp_path)
+    empty_view(control, 10**9, veto=True)
+    assert tick(control, 10**9, route=route)['hold']
+    empty_view(control, 1_100_000_000)
+    for now in (1_100_000_000, 1_120_000_000, 1_140_000_000):
+        assert tick(control, now, route=route)['hold']
+    for now in (1_200_000_000, 1_300_000_000):
+        empty_view(control, now)
+        result = tick(control, now, route=route)
+    assert not result['hold'] and result['speed_cap_kmh'] is None
+
+
+def marked_approach(tmp_path):
+    from edgenode_planning.map_signal_coverage import MapCoverage
+
+    control, route = camera_first_control(tmp_path)
+    route['points'][-1] = [130., 0.]
+    limits = MapCoverage()
+    limits['A219BS010477'] = 82.
+    limits.approach_lines[tuple(route['link_ids'])] = 'physical'
+    control.gate.road_limits = limits
+    return control, route
+
+
+def approach_at(control, route, now, progress, speed=0.):
+    return control.decision(route=route, progress=progress, speed_kmh=speed,
+                            speed_stamp=now, now=now, heading_diff=0., waypoints=[route["goal_node_id"]],
+                            ego_yaw=0., current_link=route['link_ids'][0], path_verified=True)
+
+
+def test_lamp_suspicion_approaches_marking_without_granting_entry(tmp_path):
+    control, route = marked_approach(tmp_path)
+    empty_view(control, 10**9, veto=True)
+    result = approach_at(control, route, 10**9, 76., 6.)
+    assert not result['hold'] and 0 < result['speed_cap_kmh'] <= 10.
+    assert result['stopline'] == 'physical' and result['stop_arc_m'] == 100.
+    assert result['search_arc_m'] == 82. and not control.gate.entry_authorized
+    assert approach_at(control, route, 1_550_000_000, 76.)['hold']
+    control.gate.reset()
+    empty_view(control, 2_000_000_000)
+    assert approach_at(control, route, 2_000_000_000, 92.)['hold']
+
+
+def test_marked_approach_red_hold_survives_empty_view(tmp_path):
+    control, route = marked_approach(tmp_path)
+    observe(control, 10**9, 'red')
+    assert approach_at(control, route, 10**9, 76.)['hold']
+    empty_view(control, 1_100_000_000)
+    assert approach_at(control, route, 1_100_000_000, 76.)['hold']
+
+
+def test_moving_green_confirmation_preserves_braking_cap_until_release(tmp_path):
+    control = make_control(tmp_path)
+    control.gate.camera_first_unreviewed = True
+    for i in range(3):
+        now = 10**9 + i*150_000_000
+        observe(control, now, 'green')
+        result = approach_at(control, ROUTE, now, 94.8+i*.015, .36)
+        assert not result['hold']
+        if i < 2:
+            assert 0 < result['speed_cap_kmh'] < 1.
+    assert result['reason'] == 'GREEN_RELEASE'
+
+
+@pytest.mark.parametrize('interruption', ['veto', 'red', 'lost'])
+def test_rolling_head_free_entry_requires_clear_view_and_stripe(tmp_path, interruption):
+    from edgenode_planning.map_signal_coverage import MapCoverage
+
+    control, route = camera_first_control(tmp_path)
+    route['points'][-1] = [130., 0.]
+    limits = MapCoverage()
+    limits.movements[tuple(route['link_ids'])] = dict(
+        id='line', kind='no_mapped_head', signal_candidates=[], nearby_heads=[], distant_heads=[],
+        xy=[[100., -3.], [100., 3.]])
+    control.gate.road_limits = limits
+    for i in range(7):
+        now = 10**9 + i*100_000_000
+        empty_view(control, now)
+        control.gate.payload['intersection_view']['stripe'] = True
+        result = approach_at(control, route, now, 90.5+i*.1, 3.6)
+        assert not result['hold']
+    assert result['phase'] == 'UNSIGNALLED_ENTRY'
+    assert control.limit(20., result) == 5.
+    if interruption == 'red':
+        observe(control, 1_700_000_000, 'red')
+    elif interruption == 'lost':
+        control.gate.observe(None, 1_700_000_000)
+    else:
+        empty_view(control, 1_700_000_000, veto=True)
+    assert approach_at(control, route, 1_700_000_000, 91.2, 3.6)['hold']
+    for i in range(7):
+        now = 1_800_000_000 + i*100_000_000
+        empty_view(control, now)
+        control.gate.payload['intersection_view']['stripe'] = True
+        result = approach_at(control, route, now, 91.2)
+    assert result['hold'] == (interruption != 'veto')
+
+
+def test_school_exit_only_releases_school_limit():
+    from edgenode_planning.school_zone_limit import SchoolZoneLimit
+
+    limit = SchoolZoneLimit(30.)
+    limit.observe('SCHOOL_ZONE_RED_CONFIRMED', 1)
+    assert limit.limit(60., 1) == 30.
+    limit.observe('EXIT_CONFIRMED', 2)
+    limit.observe('NORMAL', 3)
+    assert [limit.limit(v, 3) for v in (0., 12., 40., 60.)] == [0., 12., 40., 60.]
+    limit.observe('SCHOOL_ZONE_RED_CONFIRMED', 4)
+    assert limit.limit(60., 4) == 30.
+
+
+def shared_fixture(tmp_path, movement='straight'):
+    from edgenode_planning.map_signal_coverage import MapCoverage
+
+    control, route = camera_first_control(tmp_path)
+    route.update(link_ids=['A219BS010383', 'A219BS010647'],
+                 points=[[0., 0.], [18., 0.], [24., 0.], [32., 0. if movement == 'straight' else 14.]],
+                 link_point_ranges=[(0, 1), (1, 3)])
+    control.gate.config['uncontrolled_link_ids'] = [route['link_ids'][1]]
+    head = dict(id='C119BS010005', link_id='A219BS010649', xy=[26., -1.2])
+    limits = MapCoverage()
+    limits.movements.clear()
+    limits.shared_heads[tuple(route['link_ids'])] = dict(
+        id='B219BS010005', kind='shared_head', signal_candidates=[head], nearby_heads=[head],
+        distant_heads=[], xy=[[18., -2.], [18., 2.]])
+    control.gate.road_limits = limits
+    return control, route, head
+
+
+def shared_tick(control, route, step, label, *, station=5.4, speed=0., local=None, x=341.,
+                lamp_evidence=None, path_verified=True, image_delay_ns=0):
+    from edgenode_planning.signal_fusion import HORIZONTAL_RYLG, LAMPS, YOLO_LAMPS
+
+    now = 10**9 + step*150_000_000
+    if label:
+        lamps = dict(zip(LAMPS, YOLO_LAMPS[label.upper()]))
+        observe(
+            control, now-image_delay_ns, label,
+            lamp_evidence=(
+                dict(layout=HORIZONTAL_RYLG, valid=True, lamps=lamps)
+                if lamp_evidence is None else lamp_evidence
+            ),
+        )
+        row = control.gate.payload['detections'][0]
+        row['box_xyxy'] = [x-13.5, 128., x+13.5, 136.]
+        control.gate.payload['intersection_view'] = {
+            'visible': True,
+            'stripe': True,
+            'lamp_veto': True,
+        }
+    else:
+        empty_view(control, now)
+    return control.decision(route=route, progress=station, speed_kmh=speed, speed_stamp=now, now=now,
+                            heading_diff=0., waypoints=[], ego_yaw=0., current_link=route['link_ids'][0],
+                            camera_pose=(station, 0., 0.), path_verified=path_verified,
+                            local_points=route['points'] if local is None else local)
+
+
+@pytest.mark.parametrize('movement,label,allowed', [
+    ('straight', 'green', True), ('straight', 'left_green', True),
+    ('straight', 'left_red', False), ('left', 'green', False),
+    ('left', 'left_red', True), ('left', 'left_green', True)])
+def test_shared_stopline_red_to_permitted_direction(tmp_path, movement, label, allowed):
+    control, route, head = shared_fixture(tmp_path, movement)
+    for i, color in enumerate(['red', None, label, label, label]):
+        result = shared_tick(control, route, i, color, station=10.)
+        assert result['stopline'] == 'B219BS010005' and result['signal_id'] == head['id']
+        assert result['distance_to_stopline_m'] == pytest.approx(8.0)
+        assert result['hold'] == (i < 4 or not allowed)
+    assert (result['reason'] == 'GREEN_RELEASE') == allowed
+
+
+def test_shared_green_moving_and_wrong_lane_rejection(tmp_path):
+    control, route, head = shared_fixture(tmp_path)
+    for i in range(3):
+        result = shared_tick(control, route, i, 'green', speed=5., station=5.4+i*.2)
+        assert not result['hold'] and control.limit(10., result) > 0
+    assert result['reason'] == 'GREEN_RELEASE'
+    assert shared_tick(control, route, 3, 'green', x=460.)['hold']
+    assert shared_tick(control, route, 4, 'green', local=[[0., 0.], [18., 0.], [18., 6.]])['hold']
+    control.gate.road_limits.shared_heads[tuple(route['link_ids'])]['nearby_heads'].append(
+        dict(id='other', xy=[26., -1.]))
+    assert shared_tick(control, route, 5, 'green')['hold']
+
+
+def test_shared_red_brakes_to_actual_line(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+    caps = []
+    for i, station in enumerate((5.4, 6.9, 8.4, 9.8, 10.)):
+        result = shared_tick(control, route, i, 'red', station=station, speed=3.)
+        assert result['stop_arc_m'] == 18.
+        caps.append(result['speed_cap_kmh'])
+    assert caps[0] > caps[1] > caps[2] > caps[3] == caps[4] == 0.
+
+
+def test_connector_start_behind_vehicle_requires_clear_interior(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+    route['link_ids'].insert(0, 'A219BS010682')
+    route['points'].insert(0, [-20., 0.])
+    route['link_point_ranges'] = [(0, 1), (1, 2), (2, 4)]
+    for interior, progress, expected in [(False, 12., True), (True, 1., True), (True, 12., False)]:
+        control.gate.reset()
+        if interior:
+            control.gate.road_limits.clear_connector_interiors.add('A219BS010682')
+        result = shared_tick(control, route, 0, 'red', station=progress)
+        assert result['hold'] == expected
+        if not expected:
+            assert result['stopline'] == 'B219BS010005' and result['stop_arc_m'] == 38.
+
+
+def junction_pair(tmp_path):
+    """Reduced K-City route with the two intervening equal-station blockers."""
+    from edgenode_planning.map_signal_coverage import MapCoverage
+    from edgenode_planning.route_stopline_fallback import map_associations
+
+    control, route = camera_first_control(tmp_path)
+    links = ['A219BS010'+v for v in '380 669 385 682 383 647 392'.split()]
+    points = [[28.55, 1126.44], [36.478, 1140.695], [38.005, 1143.335],
+              [39.829, 1146.777], [41.423, 1154.343], [36.367, 1161.776],
+              [6.412, 1182.269], [16.862, 1210.132], [25.366, 1218.767],
+              [33.676, 1216.553], [49.427, 1207.83], [54., 1205.28], [81.489, 1189.972], [86.435, 1187.251]]
+    idx = [0, 2, 5, 7, 9, 10, 12, 13]
+    route.update(link_ids=links, points=points, link_point_ranges=list(zip(idx, idx[1:])))
+    g = control.gate
+    g.config['uncontrolled_link_ids'] = [links[-1]]
+    g.config['stop_policy'].update(front_offset_m=3.81, reference_stop_margin_m=1.19)
+    limits = g.road_limits = MapCoverage()
+    limits[links[2]] = 67.485
+    remote = dict(id='C119BS010001', owner_line='B219BS010008',
+                  link_id='A219BS010645', xy=[63.705, 1187.783])
+    head = dict(id='C119BS010005', link_id='A219BS010649', xy=[55.29, 1203.138])
+    limits.movements[tuple(links[:2])] = dict(
+        id='B219BS010007', kind='no_mapped_head', signal_candidates=[], nearby_heads=[],
+        distant_heads=[remote], xy=[[36.231, 1144.282], points[2], [39.986, 1142.279]])
+    limits.shared_heads[tuple(links[4:6])] = dict(
+        id='B219BS010005', kind='shared_head', signal_candidates=[head], nearby_heads=[head],
+        distant_heads=[], xy=[[50.269, 1209.276], points[10], [48.53, 1206.289]])
+    return control, route, map_associations(g.config, route, limits, camera_first=True)
+
+
+@pytest.mark.parametrize('color', ['red', 'green', 'yellow'])
+def test_distant_lamp_requires_distinct_owner(tmp_path, color):
+    import math
+    control, _, entries = junction_pair(tmp_path)
+    g = control.gate
+    g.camera_pose = (35.434, 1138.828, math.radians(60.3295))
+    row = dict(class_name=color, confidence=.772, box_xyxy=[321.42, 170.95, 329.95, 172.99],
+               lamp_evidence=dict(valid=False, lamps={}, reason='INSUFFICIENT_RESOLUTION_OR_ASPECT'))
+    payload = dict(state=color.upper(), detections=[row])
+    a = entries[0]
+    assert g.remote_head(a, payload) == 'C119BS010001'
+    assert not g.remote_head(a, dict(payload, detections=[row, row]))
+    a['distant_heads'][0]['owner_line'] = a['stop_line_id']
+    assert not g.remote_head(a, payload)
+
+
+@pytest.mark.parametrize('gap,return_color', [
+    ('none', 'green'), ('before', 'green'), ('at', 'green'), ('at', 'red'),
+    ('at', None), ('veto', 'green'), ('none', 'red')])
+def test_remote_red_then_shared_green_crossing(tmp_path, gap, return_color):
+    import math
+    from itertools import accumulate
+    from edgenode_planning.local_path_planner import TrackingPath
+    from edgenode_planning.signal_fusion import HORIZONTAL_RYLG, LAMPS, YOLO_LAMPS
+
+    control, route, entries = junction_pair(tmp_path)
+    a, first, second, b = entries
+    assert first['stop_arc_m'] == second['stop_arc_m']
+    points = route['points']
+    stations = [0.] + list(accumulate(math.dist(p, q) for p, q in zip(points, points[1:])))
+    track = TrackingPath([p + [28.] for p in points], stations)
+    line = b['stop_arc_m']
+    threshold = line - b['front_offset_m']
+    stages = []
+    for i in range(700):
+        s = a['stop_arc_m'] - 5.19 + max(0, i-7)*.1
+        if i >= 30:
+            s = a['stop_arc_m'] - 2.89 + (i-30)*.3
+        now = 10**9 + i*100_000_000
+        link = next(route['link_ids'][j] for j, (_, end) in enumerate(route['link_point_ranges'])
+                    if stations[end] > s)
+        local = track.segment(s, 20.)
+        x, y = local[0][:2]
+        u, v = track.segment(s, .5)[-1][:2]
+        yaw = math.atan2(v-y, u-x)
+        ds = []
+        delta = s-threshold
+        blank = ((gap in ('at', 'veto') and 0 <= delta < .3)
+                 or (gap == 'before' and -.3 <= delta < 0))
+        if s < a['stop_arc_m']-3.4:
+            label = ('red', 'yellow', 'green')[i % 3]
+            x, y, yaw = 35.434, 1138.828, math.radians(60.3295)
+            ds = [dict(label=label, confidence=.772, x=325.6842, y=171.97, w=8.5245, h=2.0378,
+                       lamp_evidence=dict(valid=False, reason='INSUFFICIENT_RESOLUTION_OR_ASPECT', lamps={}))]
+        elif 2 < line-s < 12 and not blank:
+            label = 'green' if delta < 0 else return_color
+            if label:
+                depth = (55.29-x)*math.cos(yaw)+(1203.138-y)*math.sin(yaw)-1.85
+                cx = 320-320*((1203.138-y)*math.cos(yaw)-(55.29-x)*math.sin(yaw))/depth
+                ds = [dict(label=label, confidence=.92, x=cx, y=92., w=528/depth, h=192/depth,
+                           lamp_evidence=dict(layout=HORIZONTAL_RYLG, valid=True,
+                                              lamps=dict(zip(LAMPS, YOLO_LAMPS[label.upper()]))))]
+        control.observe_detection(json.dumps(dict(
+            stamp=dict(sec=now//10**9, nanosec=now % 10**9), frame_id='Camera-1',
+            image_width=640, image_height=480, position_frame='image_pixels', valid=bool(ds),
+            state=label.upper() if ds else 'UNKNOWN', predictions=ds,
+            intersection_view=dict(visible=True, stripe=True, lamp_veto=blank and gap == 'veto'))), now)
+        d = control.decision(route=route, progress=s, speed_kmh=3.6 if i < 30 else 10.8,
+                             speed_stamp=now, now=now, heading_diff=0., waypoints=[], ego_yaw=yaw,
+                             current_link=link, path_verified=True, camera_pose=(x, y, yaw), local_points=local)
+        if i == 6:
+            assert d['reason'] == 'MAP_AND_VIEW_UNSIGNALLED' and d['entry_cap_kmh'] == 5.
+        if i >= 6:
+            assert d['reason'] != 'INTERSECTION_VIEW_UNCONFIRMED'
+        if d['reason'] == 'UNVERIFIED_STOP_LINE_CROSSING':
+            assert d['hold'] and delta >= 0 and (return_color != 'green' or gap == 'veto')
+            assert 'GREEN_RELEASE' in stages
+            return
+        if d['reason'] == 'GREEN_RELEASE':
+            assert d['green_frames'] >= 3 and d['previous_intersection_id'] == a['stop_line_id']
+            if 'GREEN_RELEASE' not in stages:
+                stages.append('GREEN_RELEASE')
+        if d['intersection_stage'] == 'STOP_LINE_CROSSED':
+            assert d['permission_before_crossing'] and d['crossing_verified']
+            stages.append(d['crossed_stopline_id'])
+        if d['intersection_stage'] == 'INTERSECTION_EXITED':
+            stages.append('exit')
+            if s > line:
+                break
+    assert return_color == 'green' and gap != 'veto'
+    assert stages == [a['stop_line_id'], 'exit', 'GREEN_RELEASE', b['stop_line_id'], 'exit']
+
+
+def test_school_exit_preserves_signal_stop_and_other_limits(tmp_path):
+    from edgenode_planning.school_zone_limit import SchoolZoneLimit
+
+    school = SchoolZoneLimit(30.)
+    control, route, _ = shared_fixture(tmp_path)
+    school.observe('SCHOOL_ZONE_WAITING_FOR_RED', 1)
+    assert school.limit(55., 1) == 30.
+    school.observe('NORMAL', 2)
+    assert school.latched and school.limit(55., 2) == 30.
+    red = shared_tick(control, route, 0, 'red', station=10.)
+    assert school.limit(control.limit(55., red), 3) == 0.
+    school.observe('EXIT_CONFIRMED', 4)
+    school.observe('NORMAL', 5)
+    assert not school.latched and school.cap(5) is None
+    assert [school.limit(v, 5) for v in (0., 22., 41.)] == [0., 22., 41.]
+    red = shared_tick(control, route, 1, 'red', station=10.)
+    assert school.limit(control.limit(55., red), 6) == 0.
+    assert school.limit(55., 2_000_000_000) == 30.
+
+
+@pytest.mark.parametrize('local,other,allowed', [('green', 'red', True), ('red', 'green', False)])
+def test_simultaneous_separately_mapped_lamps(tmp_path, local, other, allowed):
+    from edgenode_planning.signal_fusion import HORIZONTAL_RYLG, LAMPS, YOLO_LAMPS
+    from edgenode_planning.route_stopline_fallback import map_associations
+
+    control, route, head = shared_fixture(tmp_path)
+    g = control.gate
+    info = g.road_limits.shared_heads[tuple(route['link_ids'])]
+    info['nearby_heads'].append(dict(id='other', xy=[31., 7.], owner_line='downstream'))
+    entry = map_associations(g.config, route, g.road_limits, camera_first=True)[0]
+    g.current_link = route['link_ids'][0]
+    g.camera_pose = (5.4, 0., 0.)
+    g.local_points = route['points']
+
+    def row(label, x):
+        lamps = dict(zip(LAMPS, YOLO_LAMPS[label.upper()]))
+        return dict(class_name=label, confidence=.9, box_xyxy=[x-13.5, 128., x+13.5, 136.],
+                    lamp_evidence=dict(layout=HORIZONTAL_RYLG, valid=True, lamps=lamps))
+
+    observe(control, 10**9, other)
+    g.payload['detections'] = [row(other, 226.), row(local, 341.)]
+    state, _, _ = g.signal(entry, 10**9, near_stop=True)
+    assert state == local.upper()
+    assert g.selection_diagnostics['lamp_permissions']['straight_allowed'] == allowed
+    info['nearby_heads'][1]['owner_line'] = None
+    assert g.signal(entry, 10**9, near_stop=True)[0] == 'UNKNOWN'
+
+
+@pytest.mark.parametrize('interior,progress,expected_arc', [
+    (False, 12., 0.),
+    (True, 1., 0.),
+    (True, 12., 38.),
+    (True, 35., 0.),
+])
+def test_connector_restart_with_physical_stopline(
+        tmp_path, interior, progress, expected_arc):
+
+    control, route, head = shared_fixture(tmp_path)
+
+    route['link_ids'].insert(0, 'A219BS010682')
+    route['points'].insert(0, [-20., 0.])
+    route['link_point_ranges'] = [(0, 1), (1, 2), (2, 4)]
+
+    limits = control.gate.road_limits
+    limits.shared_heads.clear()
+
+    incoming = route['link_ids'][1]
+    outgoing = route['link_ids'][2]
+
+    limits[incoming] = 0.
+
+    head = dict(
+        head,
+        owner_line='B219BS010005',
+        link_id=outgoing,
+    )
+
+    limits.stopline_index = {
+        'B219BS010005': dict(
+            xy=[[18., -2.], [18., 2.]],
+            signal_candidates=[head],
+            foreign_heads=[],
+            unresolved_heads=[],
+            nearby_heads=[head],
+        )
+    }
+
+    if interior:
+        limits.clear_connector_interiors.add(
+            route['link_ids'][0]
+        )
+
+    result = shared_tick(
+        control, route, 0, 'red',
+        station=progress,
+    )
+
+    assert result['stop_arc_m'] == pytest.approx(expected_arc)
+    assert result['distance_to_stopline_m'] == pytest.approx(
+        expected_arc - progress
+    )
+
+    if expected_arc == 0.:
+        assert result['hold']
+
+
+@pytest.mark.parametrize('label', [
+    'red', 'yellow', 'green', 'left_red', 'left_green', None,
+])
+def test_morai_right_entry_all_signal_states(tmp_path, label):
+    control, route, _ = shared_fixture(tmp_path)
+
+    route['points'] = [
+        [0., 0.],
+        [18., 0.],
+        [18., -6.],
+        [18., -14.],
+    ]
+
+    control.gate.morai_unprotected_right = True
+
+    result = shared_tick(
+        control, route, 0, label,
+        station=5.4,
+    )
+
+    assert result['phase'] == 'MORAI_RIGHT_ENTRY', result
+    assert not result['hold']
+    assert result['entry_cap_kmh'] == 20.
+    assert 0. < control.limit(60., result) <= 20.
+    assert control.gate.right_entry_evidence is not None
+
+
+@pytest.mark.parametrize('movement', ['straight', 'left'])
+def test_morai_right_policy_preserves_red_stop(tmp_path, movement):
+    control, route, _ = shared_fixture(tmp_path, movement)
+
+    control.gate.morai_unprotected_right = True
+
+    result = shared_tick(control, route, 0, 'red', station=10.)
+
+    assert result['hold']
+    assert result['phase'] != 'MORAI_RIGHT_ENTRY'
+    assert control.gate.right_entry_evidence is None
+
+
+def test_morai_right_disabled(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+
+    route['points'] = [
+        [0., 0.],
+        [18., 0.],
+        [18., -6.],
+        [18., -14.],
+    ]
+
+    control.gate.morai_unprotected_right = False
+
+    result = shared_tick(control, route, 0, 'red')
+
+    assert result['phase'] != 'MORAI_RIGHT_ENTRY'
+    assert control.gate.right_entry_evidence is None
+
+
+def test_morai_right_crossing_and_exit(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+
+    route['points'] = [
+        [0., 0.],
+        [18., 0.],
+        [18., -6.],
+        [18., -14.],
+    ]
+
+    gate = control.gate
+    gate.morai_unprotected_right = True
+
+    # Approach with a red signal.
+    for i, station in enumerate(
+        [10., 11., 12., 13., 14., 14.8]
+    ):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=station, speed=5.,
+        )
+
+        assert result['phase'] == 'MORAI_RIGHT_ENTRY', result
+        assert not result['hold'], result
+        assert 0. < control.limit(60., result) <= 20.
+
+    # Front bumper crosses the stopline.
+    result = shared_tick(
+        control, route, 6, 'red',
+        station=15.2, speed=5.,
+    )
+
+    assert result['crossing_verified'], result
+    assert result['crossed_stopline_id'] == 'B219BS010005'
+    assert result['intersection_crossing']['unprotected_right']
+    assert not result['hold'], result
+    assert 0. < control.limit(60., result) <= 20.
+
+    # Continue through the outgoing connector.
+    for i in range(7, 24):
+        station = 15.2 + (i - 6)
+        now = 10**9 + i * 150_000_000
+
+        empty_view(control, now)
+
+        result = control.decision(
+            route=route,
+            progress=station,
+            speed_kmh=20.,
+            speed_stamp=now,
+            now=now,
+            heading_diff=0.,
+            waypoints=[],
+            ego_yaw=-1.57079632679,
+            current_link=(
+                route['link_ids'][0]
+                if station < 18.
+                else route['link_ids'][1]
+            ),
+            camera_pose=(18., -(station-18.), -1.57079632679),
+            path_verified=True,
+            local_points=route['points'],
+        )
+
+        assert not result['hold'], result
+
+        if station < 32.:
+            assert result['entry_cap_kmh'] == 20.
+            assert 0. < control.limit(60., result) <= 20.
+
+    assert result['intersection_stage'] == 'INTERSECTION_EXITED', result
+    assert gate.traversal is None
+    assert 'entry_cap_kmh' not in result
+
+
+@pytest.mark.parametrize('movement', ['straight', 'left'])
+def test_stationary_red_approaches_stop_target(tmp_path, movement):
+    control, route, _ = shared_fixture(tmp_path, movement)
+
+    caps = []
+
+    for i, station in enumerate((5.4, 6.9, 8.4, 9.8, 10.0)):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=station,
+            speed=0.,
+        )
+
+        assert result['state'] == 'RED'
+        assert result['reason'] != 'GREEN_RELEASE'
+        assert result['phase'] != 'MORAI_RIGHT_ENTRY'
+
+        caps.append(result['speed_cap_kmh'])
+
+        if station < 9.8:
+            assert not result['hold']
+            assert result['phase'] == 'APPROACH_STOP'
+        else:
+            assert result['hold']
+
+    assert caps[0] > caps[1] > caps[2] > 0.
+    assert caps[3] == caps[4] == 0.
+
+
+@pytest.mark.parametrize('lose_camera', [False, True])
+def test_connector_approach_recovery_sequence(
+    tmp_path, monkeypatch, lose_camera
+):
+    import edgenode_planning.traffic_light_gate as gate_module
+    from edgenode_planning.map_signal_coverage import MapCoverage
+    from edgenode_planning.route_stopline_fallback import entry_key
+
+    control, route = camera_first_control(tmp_path)
+    gate = control.gate
+
+    route.update(
+        link_ids=['L0', 'L1', 'L2', 'L3'],
+        points=[
+            [0., 0.],
+            [18., 0.],
+            [40., 0.],
+            [60., 0.],
+            [60., -20.],
+        ],
+        link_point_ranges=[
+            (0, 1), (1, 2), (2, 3), (3, 4)
+        ],
+    )
+
+    gate.config['uncontrolled_link_ids'] = ['L0', 'L1', 'L3']
+    gate.morai_unprotected_right = True
+
+    limits = MapCoverage()
+    limits['L2'] = 20.
+
+    head = dict(
+        id='S2',
+        owner_line='B2',
+        link_id='L3',
+        xy=[65., 0.],
+    )
+
+    limits.stopline_index = {
+        'B2': dict(
+            xy=[[60., -3.], [60., 3.]],
+            signal_candidates=[head],
+            unresolved_heads=[],
+            foreign_heads=[],
+            nearby_heads=[head],
+        ),
+    }
+
+    limits.vehicle_signal_heads = [head]
+    gate.road_limits = limits
+
+    # Isolate camera association, not the recovery decision.
+    monkeypatch.setattr(
+        gate_module,
+        'match_route_head',
+        lambda *args: ('LOCAL_HEAD', 'S2'),
+    )
+
+    def step(i, station, speed, link, visible=True):
+        now = 10**9 + i * 150_000_000
+
+        if visible:
+            observe(control, now, 'red')
+            gate.payload['intersection_view'] = dict(
+                visible=True,
+                stripe=True,
+                lamp_veto=True,
+            )
+        else:
+            empty_view(control, now, visible=False)
+
+        return control.decision(
+            route=route,
+            progress=station,
+            speed_kmh=speed,
+            speed_stamp=now,
+            now=now,
+            heading_diff=0.,
+            waypoints=[],
+            ego_yaw=0.,
+            current_link=link,
+            path_verified=True,
+            camera_pose=(station, 0., 0.),
+            local_points=route['points'],
+        )
+
+    # Initialize route association.
+    step(0, 35., 0., 'L1')
+
+    entries = gate._fallback_cache[1]
+
+    entry = next(
+        e for e in entries
+        if e['controlled_link_id'] == 'L2'
+    )
+
+    assert entry.get('physical_stopline_id') == 'B2', entry
+    assert entry.get('geometric_movement') == 'right', entry
+
+    # Reproduce a previously verified straight crossing.
+    gate.traversal = dict(
+        unsignalled=False,
+        confirmed_green=True,
+        stopline='B1',
+        crossed_at_m=15.,
+        movement='straight',
+        stop_arc_m=18.,
+        front_distance_before_m=.1,
+        outgoing_link='L1',
+        following_link='L2',
+        exit_arc_m=40.,
+    )
+
+    gate.previous_line = 'B1'
+    gate.boundary_key = entry_key(entry)
+    gate.boundary_hold = True
+    gate.boundary_hold_reason = 'INSUFFICIENT_BRAKING_DISTANCE'
+
+    # Recover approach without authorizing a crossing.
+    result = step(1, 35., 0., 'L1')
+
+    assert not result['hold'], result
+    assert result['phase'] == 'APPROACH_STOP', result
+    assert result.get('approach_recovery_active'), result
+    assert 0. < control.limit(60., result) <= 5.
+    assert not gate.entry_authorized
+    assert gate.right_entry_evidence is None
+
+    # Verify the speed cap persists on the next frame.
+    result = step(
+        2, 35.1, 2., 'L1',
+        visible=not lose_camera,
+    )
+
+    if lose_camera:
+        assert result['hold'], result
+        assert control.limit(60., result) == 0.
+        assert result.get('boundary_hold_reason') == (
+            'RECOVERY_EVIDENCE_LOST'
+        )
+        assert gate.approach_recovery_key is None
+        return
+
+    assert not result['hold'], result
+    assert result.get('approach_recovery_active'), result
+    assert 0. < control.limit(60., result) <= 5.
+
+    # Reach the next approach link.
+    for i in range(3, 13):
+        station = 35.1 + (i - 2) * .5
+        link = 'L1' if station < 40. else 'L2'
+        result = step(i, station, 3.6, link)
+
+        assert not result['hold'], result
+
+        if link == 'L1':
+            assert control.limit(60., result) <= 5.
+
+    assert result['phase'] == 'MORAI_RIGHT_ENTRY', result
+    assert gate.approach_recovery_key is None
+    assert 0. < control.limit(60., result) <= 20.
+
+
+@pytest.mark.parametrize('color', [
+    'red', 'yellow', 'green', 'left_red', 'left_green'
+])
+def test_topology_remote_head_matching(tmp_path, color):
+    control, _, entries = junction_pair(tmp_path)
+    g = control.gate
+    a = entries[0]
+
+    g.camera_pose = (0., 0., 0.)
+
+    remote = dict(
+        id='C119BS010001',
+        owner_line='B219BS010008',
+        link_id='A219BS010645',
+        xy=[41.85, 0.],
+        type='2'
+    )
+
+    g.road_limits.vehicle_signal_heads = [remote]
+
+    row = dict(
+        class_name=color,
+        confidence=.92,
+        box_xyxy=[314., 150., 326., 154.],
+        lamp_evidence=dict(
+            valid=False,
+            lamps={},
+            reason='INSUFFICIENT_RESOLUTION_OR_ASPECT'
+        )
+    )
+
+    payload = dict(
+        state=color.upper(),
+        detections=[row],
+        intersection_view=dict(
+            visible=True,
+            stripe=True,
+            lamp_veto=True,
+            lamp_components=[[317, 151, 320, 153]]
+        )
+    )
+
+    assert a['stop_line_id'] == 'B219BS010007'
+
+    assert g.remote_head(a, payload) == 'C119BS010001'
+    assert g.remote_lamp_components_match(a, payload)
+
+    payload['intersection_view']['lamp_components'].append(
+        [350, 170, 355, 175]
+    )
+
+    assert not g.remote_lamp_components_match(a, payload)
+
+    payload['intersection_view']['lamp_components'].pop()
+
+    remote['owner_line'] = a['stop_line_id']
+
+    assert not g.remote_head(a, payload)
+    assert not g.remote_lamp_components_match(a, payload)
+
+
+
+
+
+
+@pytest.mark.parametrize('label', ['green', 'red', 'yellow'])
+def test_small_signal_approach(tmp_path, label):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    result = shared_tick(
+        control, route, 0, label,
+        station=5.4,
+        speed=0.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert not control.gate.entry_authorized
+    assert not control.gate.stop_latched
+
+    result = shared_tick(
+        control, route, 1, label,
+        station=5.4,
+        speed=0.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['state'] == 'UNKNOWN'
+    assert result['evidence_reason'] == 'OPENCV_EVIDENCE_UNAVAILABLE'
+    assert result['distance_to_stop_m'] > 0.
+    assert not result['hold']
+    assert 0. < result['speed_cap_kmh'] <= 5.
+    assert result['phase'] == 'APPROACH_STOP'
+    assert not control.gate.entry_authorized
+
+
+def test_small_signal_at_stop_target(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+
+    result = shared_tick(
+        control, route, 0, 'green',
+        station=10.,
+        speed=0.,
+        lamp_evidence=dict(
+            layout='horizontal_rylg',
+            valid=False,
+            lamps={},
+            reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+        ),
+    )
+
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert not control.gate.entry_authorized
+
+
+@pytest.mark.parametrize('failure', ['missing', 'wrong_head', 'wrong_path'])
+def test_small_signal_approach_interruption(tmp_path, failure):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.4,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+    assert not result['hold']
+    assert 0. < result['speed_cap_kmh'] <= 5.
+
+    kwargs = dict(
+        station=5.6,
+        speed=3.,
+        lamp_evidence=evidence,
+    )
+
+    label = 'green'
+
+    if failure == 'missing':
+        label = None
+    elif failure == 'wrong_head':
+        kwargs['x'] = 460.
+    elif failure == 'wrong_path':
+        kwargs['local'] = [
+            [0., 0.], [18., 0.], [18., 6.]
+        ]
+
+    result = shared_tick(
+        control, route, 2, label, **kwargs
+    )
+
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert not control.gate.entry_authorized
+
+
+def test_small_signal_interruption_latch(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.4,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+    assert not result['hold']
+
+    result = shared_tick(
+        control, route, 2, None,
+        station=5.6,
+        speed=3.,
+    )
+
+    assert result['hold']
+    assert control.gate.stop_latched
+
+    for i in range(3, 8):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.8,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+        assert result['hold']
+        assert result['speed_cap_kmh'] == 0.
+        assert not control.gate.entry_authorized
+
+
+def test_small_signal_verified_green_release(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.4,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+    assert not result['hold']
+
+    result = shared_tick(
+        control, route, 2, None,
+        station=5.6,
+        speed=3.,
+    )
+
+    assert result['hold']
+    assert control.gate.stop_latched
+
+    for i in range(3, 8):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.8,
+            speed=0.,
+        )
+
+        if i == 3:
+            assert result['hold']
+            assert not control.gate.entry_authorized
+
+    assert result['phase'] == 'GO_ON_GREEN'
+    assert not result['hold']
+    assert not control.gate.stop_latched
+    assert control.gate.entry_authorized
+
+
+@pytest.mark.parametrize('failure', ['stale_image', 'invalid_path'])
+def test_small_signal_invalid_input(tmp_path, failure):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.4,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+    assert not result['hold']
+
+    result = shared_tick(
+        control, route, 2, 'green',
+        station=5.6,
+        speed=3.,
+        lamp_evidence=evidence,
+        path_verified=(failure != 'invalid_path'),
+        image_delay_ns=(
+            600_000_000 if failure == 'stale_image' else 0
+        ),
+    )
+
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert not control.gate.entry_authorized
+    assert control.gate.entry_evidence is None
+
+
+def test_small_signal_path_recovery_latch(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.4,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+    assert not result['hold']
+
+    result = shared_tick(
+        control, route, 2, 'green',
+        station=5.6,
+        speed=3.,
+        lamp_evidence=evidence,
+        path_verified=False,
+    )
+
+    assert result['hold']
+
+    for i in range(3, 8):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=5.8,
+            speed=0.,
+            lamp_evidence=evidence,
+            path_verified=True,
+        )
+
+        assert result['hold']
+        assert result['speed_cap_kmh'] == 0.
+        assert not control.gate.entry_authorized
+
+
+def test_stopped_vehicle_after_small_stopline_overshoot(tmp_path):
+    control, route, head = shared_fixture(tmp_path)
+    control.gate.config['stop_policy'].update(
+        front_offset_m=3.81,
+        reference_stop_margin_m=1.19
+    )
+
+
+    # Gradual approach on red.
+    stations = [10.0 + i * 0.1 for i in range(44)]
+    stations[-1] = 14.323
+
+    for i, station in enumerate(stations):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=station, speed=2.4
+        )
+
+        assert result['reason'] != 'PROGRESS_DISCONTINUITY'
+
+    # Vehicle comes to a complete stop.
+    step = len(stations)
+
+    result = shared_tick(
+        control, route, step, 'red',
+        station=14.323, speed=0.
+    )
+
+    print({
+        k: result.get(k) for k in (
+            'reason',
+            'stop_arc_m',
+            'route_progress_m',
+            'distance_to_stopline_m',
+            'front_distance_to_stopline_m',
+            'distance_to_stop_m',
+            'intersection_stage',
+            'hold'
+        )
+    })
+
+    assert result['hold']
+    assert result['reason'] == 'UNVERIFIED_STOP_LINE_CROSSING'
+
+    # Green returns while the vehicle remains stationary.
+    for i in range(step + 1, step + 9):
+        result = shared_tick(
+            control, route, i, 'green',
+            station=14.323, speed=0.
+        )
+
+        print(
+            i,
+            result['reason'],
+            result['hold'],
+            result['green_frames']
+        )
+
+    assert result['hold']
+    assert result['reason'] == 'UNVERIFIED_STOP_LINE_CROSSING'
+
+
+@pytest.mark.parametrize('label', ['red', 'yellow', 'green'])
+def test_small_signal_normal_transition(tmp_path, label):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, label,
+            station=5.4,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+    assert result['small_signal_approach']
+    assert not result['hold']
+    assert not control.gate.entry_authorized
+
+    result = shared_tick(
+        control, route, 2, label,
+        station=5.6,
+        speed=3.,
+    )
+
+    assert result['state'] == label.upper()
+    assert result.get('small_signal_verified_transition') is True
+    assert not result['hold']
+    assert result['speed_cap_kmh'] > 0.
+    assert not control.gate.stop_latched
+    assert not control.gate.entry_authorized
+    assert result['phase'] == 'APPROACH_STOP'
+
+    if label == 'green':
+        for i in range(3, 6):
+            result = shared_tick(
+                control, route, i, label,
+                station=5.8,
+                speed=3.,
+            )
+
+        assert result['reason'] == 'GREEN_RELEASE'
+        assert control.gate.entry_authorized
+
+
+def test_small_signal_insufficient_braking_distance(tmp_path):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=5.4,
+            speed=0.,
+            lamp_evidence=evidence,
+        )
+
+    assert result['small_signal_approach']
+    assert not result['hold']
+
+    result = shared_tick(
+        control, route, 2, 'red',
+        station=5.6,
+        speed=25.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['stop_feasible'] is False
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert control.gate.stop_latched
+    assert not control.gate.entry_authorized
+
+
+@pytest.mark.parametrize('failure,expected', [
+    ('braking', 'INSUFFICIENT_BRAKING_DISTANCE'),
+    ('missing', 'APPROACH_EVIDENCE_INTERRUPTED'),
+    ('wrong_head', 'APPROACH_EVIDENCE_INTERRUPTED'),
+])
+def test_small_signal_stop_reason(tmp_path, failure, expected):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=5.4,
+            lamp_evidence=evidence,
+        )
+
+    assert result['small_signal_approach']
+    assert not result['hold']
+
+    result = shared_tick(
+        control, route, 2,
+        None if failure == 'missing' else 'red',
+        station=5.6,
+        speed=25. if failure == 'braking' else 3.,
+        x=460. if failure == 'wrong_head' else 341.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert control.gate.stop_latched
+    assert not control.gate.entry_authorized
+    assert control.gate.small_signal_stop_reason == expected
+
+    control.gate.reset()
+
+    assert control.gate.small_signal_stop_reason is None
+
+
+@pytest.mark.parametrize('failure', ['missing', 'wrong_head'])
+def test_small_signal_combined_failure(tmp_path, failure):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=5.4,
+            lamp_evidence=evidence,
+        )
+
+    assert result['small_signal_approach']
+
+    result = shared_tick(
+        control, route, 2,
+        None if failure == 'missing' else 'red',
+        station=5.6,
+        speed=25.,
+        x=460. if failure == 'wrong_head' else 341.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['stop_feasible'] is False
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert control.gate.stop_latched
+    assert not control.gate.entry_authorized
+    assert control.gate.small_signal_stop_reason == (
+        'APPROACH_EVIDENCE_INTERRUPTED'
+    )
+
+
+@pytest.mark.parametrize('failure', [
+    'braking', 'missing', 'wrong_head',
+])
+def test_small_signal_recovery_state(tmp_path, failure):
+    control, route, _ = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=5.4,
+            lamp_evidence=evidence,
+        )
+
+    assert result['small_signal_approach']
+
+    original_key = control.gate.small_signal_approach_key
+    assert original_key is not None
+
+    result = shared_tick(
+        control, route, 2,
+        None if failure == 'missing' else 'red',
+        station=5.6,
+        speed=25.,
+        x=460. if failure == 'wrong_head' else 341.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['hold']
+    assert not control.gate.entry_authorized
+
+    if failure == 'braking':
+        assert control.gate.small_signal_recovery_key == original_key
+    else:
+        assert control.gate.small_signal_recovery_key is None
+
+    assert control.gate.small_signal_recovery_count == 0
+    assert control.gate.small_signal_recovery_since is None
+    assert control.gate.small_signal_recovery_stamp is None
+
+    result = shared_tick(
+        control, route, 3, 'red',
+        station=5.6,
+        speed=0.,
+        path_verified=False,
+    )
+
+    assert result['hold']
+    assert control.gate.small_signal_recovery_key is None
+    assert not control.gate.entry_authorized
+
+    control.gate.reset()
+
+    assert control.gate.small_signal_recovery_key is None
+    assert control.gate.small_signal_recovery_count == 0
+    assert control.gate.small_signal_stop_reason is None
+
+
+@pytest.mark.parametrize('scenario', [
+    'normal',
+    'disabled',
+    'missing',
+    'wrong_head',
+    'invalid_path',
+    'moving',
+    'low_resolution',
+])
+def test_small_signal_recovery_readiness(tmp_path, scenario):
+    control, route, _ = shared_fixture(tmp_path)
+
+    control.gate.morai_small_signal_recovery = (
+        scenario != 'disabled'
+    )
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=5.4,
+            lamp_evidence=evidence,
+        )
+
+    assert result['small_signal_approach']
+
+    result = shared_tick(
+        control, route, 2, 'red',
+        station=5.6,
+        speed=25.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['hold']
+    assert control.gate.small_signal_recovery_key is not None
+
+    for i in range(3, 9):
+        result = shared_tick(
+            control, route, i,
+            None if scenario == 'missing' else 'red',
+            station=5.6,
+            speed=3. if scenario == 'moving' else 0.,
+            x=460. if scenario == 'wrong_head' else 341.,
+            path_verified=scenario != 'invalid_path',
+            lamp_evidence=(
+                evidence if scenario == 'low_resolution'
+                else None
+            ),
+        )
+
+        assert result['hold']
+        assert result['speed_cap_kmh'] == 0.
+        assert not control.gate.entry_authorized
+
+    assert bool(result.get('small_signal_recovery_ready')) == (
+        scenario == 'normal'
+    )
+
+    if scenario in (
+        'disabled', 'missing', 'wrong_head', 'invalid_path',
+    ):
+        assert control.gate.small_signal_recovery_key is None
+
+
+@pytest.mark.parametrize('scenario', [
+    'duplicate_frame',
+    'frame_gap',
+    'out_of_order',
+    'short_duration',
+    'near_stop_target',
+])
+def test_small_signal_recovery_frame_continuity(tmp_path, scenario):
+    control, route, _ = shared_fixture(tmp_path)
+    gate = control.gate
+    gate.morai_small_signal_recovery = True
+
+    evidence = dict(
+        layout='horizontal_rylg',
+        valid=False,
+        lamps={},
+        reason='INSUFFICIENT_RESOLUTION_OR_ASPECT',
+    )
+
+    for i in range(2):
+        result = shared_tick(
+            control, route, i, 'red',
+            station=5.4,
+            lamp_evidence=evidence,
+        )
+
+    assert result['small_signal_approach']
+
+    result = shared_tick(
+        control, route, 2, 'red',
+        station=5.6,
+        speed=25.,
+        lamp_evidence=evidence,
+    )
+
+    assert result['hold']
+    assert gate.small_signal_recovery_key is not None
+
+    result = shared_tick(
+        control, route, 3, 'red',
+        station=5.6,
+    )
+
+    assert gate.small_signal_recovery_count == 1
+    assert not result.get('small_signal_recovery_ready')
+
+    if scenario == 'duplicate_frame':
+        for i in (4, 5, 6):
+            result = shared_tick(
+                control, route, i, 'red',
+                station=5.6,
+                image_delay_ns=(i-3)*150_000_000,
+            )
+
+        assert gate.small_signal_recovery_count <= 1
+
+    elif scenario == 'frame_gap':
+        result = shared_tick(
+            control, route, 7, 'red',
+            station=5.6,
+        )
+
+        assert gate.small_signal_recovery_count <= 1
+
+    elif scenario == 'out_of_order':
+        result = shared_tick(
+            control, route, 4, 'red',
+            station=5.6,
+            image_delay_ns=200_000_000,
+        )
+
+        assert gate.small_signal_recovery_key is None
+
+    elif scenario == 'short_duration':
+        result = shared_tick(
+            control, route, 4, 'red',
+            station=5.6,
+        )
+
+        assert gate.small_signal_recovery_count == 2
+
+        result = shared_tick(
+            control, route, 5, 'red',
+            station=5.6,
+            image_delay_ns=100_000_000,
+        )
+
+        assert gate.small_signal_recovery_count == 3
+
+    elif scenario == 'near_stop_target':
+        result = shared_tick(
+            control, route, 4, 'red',
+            station=7.5,
+        )
+
+        assert result['distance_to_stop_m'] < 3.0
+        assert gate.small_signal_recovery_key is None
+
+    assert not result.get('small_signal_recovery_ready')
+    assert result['hold']
+    assert result['speed_cap_kmh'] == 0.
+    assert not gate.entry_authorized
+
+
+@pytest.mark.parametrize('scenario, allowed', [
+    ('single_green', True),
+    ('mixed_green_duplicate', True),
+    ('same_green_duplicate', True),
+    ('conflicting_red', False),
+    ('opencv_disagreement', False),
+    ('separate_boxes', False),
+])
+def test_shared_head_duplicate_regression(tmp_path, scenario, allowed):
+    from edgenode_planning.signal_fusion import HORIZONTAL_RYLG
+
+    control, route, head = shared_fixture(tmp_path)
+
+    lamps = dict(
+        red=False,
+        yellow=False,
+        green=True,
+        left_arrow=True,
+    )
+
+    evidence = dict(
+        layout=HORIZONTAL_RYLG,
+        valid=True,
+        lamps=lamps,
+    )
+
+    for i in range(5):
+        now = 10**9 + i * 150_000_000
+
+        observe(
+            control, now, 'green',
+            lamp_evidence=evidence,
+        )
+
+        first = control.gate.payload['detections'][0]
+        first['box_xyxy'] = [327.5, 128., 354.5, 136.]
+
+        second = dict(
+            first,
+            class_name='left_green',
+            confidence=.75,
+            box_xyxy=[327.8, 128.1, 354.2, 136.1],
+            lamp_evidence=dict(evidence),
+        )
+
+        if scenario == 'same_green_duplicate':
+            second['class_name'] = 'green'
+
+        elif scenario == 'conflicting_red':
+            second['class_name'] = 'red'
+            second['lamp_evidence'] = dict(
+                evidence,
+                lamps=dict(
+                    red=True, yellow=False,
+                    green=False, left_arrow=False,
+                ),
+            )
+
+        elif scenario == 'opencv_disagreement':
+            second['lamp_evidence'] = dict(
+                evidence,
+                lamps=dict(lamps, green=False),
+            )
+
+        elif scenario == 'separate_boxes':
+            second['box_xyxy'] = [
+                337.5, 128., 364.5, 136.
+            ]
+
+        if scenario != 'single_green':
+            control.gate.payload['detections'].append(second)
+
+        control.gate.payload['intersection_view'] = dict(
+            visible=True,
+            stripe=True,
+            lamp_veto=True,
+        )
+
+        result = control.decision(
+            route=route,
+            progress=5.4,
+            speed_kmh=0.,
+            speed_stamp=now,
+            now=now,
+            heading_diff=0.,
+            waypoints=[],
+            ego_yaw=0.,
+            current_link=route['link_ids'][0],
+            camera_pose=(5.4, 0., 0.),
+            path_verified=True,
+            local_points=route['points'],
+        )
+
+    print(
+        scenario,
+        'state=', result.get('state'),
+        'reason=', result.get('reason'),
+        'evidence_reason=', result.get('evidence_reason'),
+        'hold=', result.get('hold'),
+    )
+
+    assert (result['reason'] == 'GREEN_RELEASE') is allowed
+    assert result['hold'] is not allowed
+
+
+def test_shared_duplicate_preserves_entry_permission(tmp_path):
+    from edgenode_planning.signal_fusion import HORIZONTAL_RYLG
+
+    control, route, head = shared_fixture(tmp_path)
+
+    evidence = dict(
+        layout=HORIZONTAL_RYLG,
+        valid=True,
+        lamps=dict(
+            red=False,
+            yellow=False,
+            green=True,
+            left_arrow=True,
+        ),
+    )
+
+    control.gate.config['stop_policy'].update(
+        front_offset_m=3.81,
+        reference_stop_margin_m=1.19,
+    )
+
+    for i, station in enumerate(
+        (12.0, 12.2, 12.4, 12.7, 13.0, 13.4, 13.8, 14.0)
+    ):
+        now = 10**9 + i * 150_000_000
+
+        observe(
+            control, now, 'left_green',
+            lamp_evidence=evidence,
+        )
+
+        width = 320 * 1.6 / (26. - station - 1.85)
+        x = 320 + 320 * 1.2 / (26. - station - 1.85)
+
+        first = control.gate.payload['detections'][0]
+        first['box_xyxy'] = [
+            x-width/2, 100.,
+            x+width/2, 116.,
+        ]
+
+        if i in (4, 6, 7):
+            second = dict(
+                first,
+                class_name='green',
+                confidence=.75,
+                box_xyxy=[
+                    x-width/2+.3, 100.1,
+                    x+width/2+.3, 116.1,
+                ],
+            )
+            control.gate.payload['detections'].append(second)
+
+        control.gate.payload['intersection_view'] = dict(
+            visible=True,
+            stripe=True,
+            lamp_veto=True,
+        )
+
+        result = control.decision(
+            route=route,
+            progress=station,
+            speed_kmh=3.,
+            speed_stamp=now,
+            now=now,
+            heading_diff=0.,
+            waypoints=[],
+            ego_yaw=0.,
+            current_link=route['link_ids'][0],
+            camera_pose=(station, 0., 0.),
+            path_verified=True,
+            local_points=route['points'],
+        )
+
+        print(
+            'step=', i,
+            'front=', result.get('front_distance_to_stopline_m'),
+            'state=', result.get('state'),
+            'reason=', result.get('reason'),
+            'hold=', result.get('hold'),
+            'green_frames=', result.get('green_frames'),
+        )
+
+        if i >= 2:
+            assert result['reason'] == 'GREEN_RELEASE'
+            assert not result['hold']
+
+    assert result['intersection_stage'] == 'ENTRY_AUTHORIZED'

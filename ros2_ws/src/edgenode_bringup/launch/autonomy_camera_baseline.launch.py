@@ -19,6 +19,10 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('trial_timer_enabled', default_value='true'),
         DeclareLaunchArgument('drive_duration_sec', default_value='15.0'),
+        DeclareLaunchArgument('morai_camera_first_unreviewed', default_value='false'),
+        DeclareLaunchArgument('morai_unprotected_right', default_value='false'),
+        DeclareLaunchArgument('morai_small_signal_recovery', default_value='false'),
+        DeclareLaunchArgument('morai_pavement_exit', default_value='false'),
         DeclareLaunchArgument('signal_catalog', default_value=''),
         DeclareLaunchArgument('speed_sign_enabled', default_value='false'),
         DeclareLaunchArgument('morai_speed_sign_distance_demo', default_value='false'),
@@ -62,6 +66,12 @@ def generate_launch_description():
                      LaunchConfiguration('max_drive_speed_kmh'), value_type=float),
                  'trial_timer_enabled': ParameterValue(LaunchConfiguration('trial_timer_enabled'), value_type=bool),
                  'drive_duration_sec': ParameterValue(LaunchConfiguration('drive_duration_sec'), value_type=float),
+                 'morai_camera_first_unreviewed': ParameterValue(
+                     LaunchConfiguration('morai_camera_first_unreviewed'), value_type=bool),
+                 'morai_small_signal_recovery': ParameterValue(
+                     LaunchConfiguration('morai_small_signal_recovery'), value_type=bool),
+                 'morai_unprotected_right': ParameterValue(
+                     LaunchConfiguration('morai_unprotected_right'), value_type=bool),
                  'traffic_light_associations_file': ParameterValue(LaunchConfiguration('signal_catalog'), value_type=str),
                  'traffic_light_hdmap_dir': ParameterValue(LaunchConfiguration('signal_hdmap_dir'), value_type=str),
              }], additional_env=limits),
@@ -72,7 +82,11 @@ def generate_launch_description():
              }], additional_env=limits),
         Node(package='edgenode_recognition', executable='traffic_light_detector',
              parameters=[config('edgenode_recognition', 'traffic_light_recognition_only.yaml'),
-                         {'opencv_lamp_layout': 'horizontal_rylg'}], additional_env=limits),
+                         {'opencv_lamp_layout': 'horizontal_rylg',
+                          'camera_topic': ParameterValue(PythonExpression([
+                              "'/camera/native/compressed' if '", LaunchConfiguration('morai_camera_first_unreviewed'),
+                              "'.lower() == 'true' and '", LaunchConfiguration('speed_sign_roi'),
+                              "'.lower() == 'true' else '/camera/image/compressed'"]), value_type=str)}], additional_env=limits),
         Node(package='edgenode_recognition', executable='sign_cone_yolo_live',
              condition=IfCondition(PythonExpression([
                  "'", LaunchConfiguration('speed_sign_enabled'), "'.lower() == 'true' or '",
@@ -97,6 +111,8 @@ def generate_launch_description():
         Node(package='edgenode_recognition', executable='obstacle_live_viewer',
              condition=IfCondition(LaunchConfiguration('object_fusion_viewer')),
              additional_env=limits),
-        *[Node(package='edgenode_recognition', executable=name, additional_env=limits)
+        *[Node(package='edgenode_recognition', executable=name, additional_env=limits,
+               parameters=[{'morai_pavement_exit': ParameterValue(
+                   LaunchConfiguration('morai_pavement_exit'), value_type=bool)}])
           for name in ('school_zone_yolo_node', 'school_zone_road_node', 'school_zone_manager')],
     ])

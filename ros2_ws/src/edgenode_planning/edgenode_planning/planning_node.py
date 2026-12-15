@@ -172,6 +172,9 @@ class PlanningNode(Node):
             'trial_timer_enabled', True, ParameterDescriptor(read_only=True))
         self.trial_timer_enabled = self.get_parameter('trial_timer_enabled').value
         self.declare_parameter('camera_behaviors_enabled', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('morai_camera_first_unreviewed', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('morai_unprotected_right', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('morai_small_signal_recovery', False, ParameterDescriptor(read_only=True))
         self.declare_parameter('traffic_light_associations_file', '', ParameterDescriptor(read_only=True))
         self.declare_parameter('traffic_light_hdmap_dir', '', ParameterDescriptor(read_only=True))
         self.declare_parameter('school_zone_exit_file', '', ParameterDescriptor(read_only=True))
@@ -203,6 +206,17 @@ class PlanningNode(Node):
                 require_lamp_fusion=True, morai_straight_speed_trial=straight_trial,
                 morai_straight_sign_trial=self.straight_sign_trial,
                 reviewed_clear_speed_kmh=self.get_parameter('reviewed_clear_speed_kmh').value)
+            gate = self.signal_control.gate
+            gate.camera_first_unreviewed = (
+                self.get_parameter('morai_camera_first_unreviewed').value
+                and bool(getattr(gate, 'road_limits', None)))
+            gate.morai_small_signal_recovery = (
+                self.get_parameter('morai_small_signal_recovery').value
+                and gate.camera_first_unreviewed
+            )
+            gate.morai_unprotected_right = (
+                self.get_parameter('morai_unprotected_right').value
+                and gate.camera_first_unreviewed)
             self.road_profile = None
             self.normal_road = (not straight_trial and not self.trial_timer_enabled
                                 and self.signal_control.reviewed_clear_speed_kmh > 20.)
@@ -647,6 +661,7 @@ class PlanningNode(Node):
                 speed_kmh=self.observed_speed_kmh, speed_stamp=self.pose_stamp_ns, now=now_ns,
                 heading_diff=heading_diff, waypoints=route_node_ids,
                 ego_yaw=self.latest_pose[2] if self.latest_pose else None, camera_pose=self.latest_pose,
+                local_points=active_local_points if local_result is not None else None,
                 current_link=current_link, map_distance=distance,
                 path_verified=(status_value == 'MATCHED' and local_result is not None
                                and state_value == 'GLOBAL_PATH_READY'))
@@ -661,6 +676,25 @@ class PlanningNode(Node):
                       and traffic.get('lamp_permissions', {}).get('left_turn_allowed')
                       and traffic.get('outgoing_end_arc_m') is not None):
                     turn = (traffic['stop_arc_m'], traffic['outgoing_end_arc_m'])
+                elif (
+                    crossing.get('movement') == 'right'
+                    and crossing.get('unprotected_right') is True
+                    and traffic.get('intersection_stage') == 'INTERSECTION_TRAVERSAL'
+                ):
+                    turn = (
+                        crossing['stop_arc_m'],
+                        crossing['exit_arc_m'],
+                    )
+                elif (
+                    traffic.get('movement') == 'right'
+                    and traffic.get('phase') == 'MORAI_RIGHT_ENTRY'
+                    and traffic.get('right_turn_policy') == 'MORAI_UNPROTECTED_RIGHT'
+                    and traffic.get('outgoing_end_arc_m') is not None
+                ):
+                    turn = (
+                        traffic['stop_arc_m'],
+                        traffic['outgoing_end_arc_m'],
+                    )
                 if turn:
                     recommended_speed, speed_curvature = self.road_profile.preview(
                         self._progress_arc_m, self.speed_planner, turn)
@@ -722,6 +756,7 @@ class PlanningNode(Node):
             target_before_zone = target_speed.data
             target_speed.data = self.school_zone.limit(target_speed.data, now_ns)
             self.school_zone_pub.publish(String(data=json.dumps(dict(
+                planning_school_latch=self.school_zone.latched,
                 observed_state=self.school_zone.state, speed_cap_kmh=self.school_zone.cap(now_ns),
                 auto_exit_ready=auto_exit_ready, auto_exit_station_m=self.school_exit.station,
                 target_before_school_zone_kmh=target_before_zone,

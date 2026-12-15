@@ -1,7 +1,8 @@
 """Opt-in route/stop-line gate; evidence is never a drive-enable command."""
 import hashlib,json,math
 from pathlib import Path
-from .map_signal_coverage import distant_head, projected_head
+from .map_signal_coverage import distant_head, follows_connector, projected_head, match_route_head
+from .route_stopline_fallback import route_stopline_candidates
 from .signal_fusion import signal_permissions, HORIZONTAL_RYLG
 from .stop_line_geometry import resolve,stop_speed_cap
 from .route_stopline_fallback import (
@@ -22,6 +23,9 @@ def route_digest(points):return hashlib.sha256(json.dumps(points,separators=(','
 class TrafficLightGate:
     def __init__(self,config=None):
         self.config=config;self.payload=None;self.received=None;self.observed_state="UNKNOWN";self.state_received=None;self._fallback_cache=None;self._route_digest=None
+        self.camera_first_unreviewed = False
+        self.morai_unprotected_right = False
+        self.morai_small_signal_recovery = False
         self.crosswalk=CrosswalkStopCorrection()
         self.empty_scene_since = self.scene_stamp = self.scene_received = None
         self.reset()
@@ -30,6 +34,41 @@ class TrafficLightGate:
     def morai_right_trial(self):
         return (isinstance(self.config, dict) and self.config.get('mode') == REVIEWED_MODE
                 and self.config.get('morai_empty_scene_right_trial') is True)
+
+    def unprotected_right_allowed(self, entry, path_verified):
+        """MORAI-only right-turn signal policy eligibility."""
+        return bool(
+            self.morai_unprotected_right
+            and self.camera_first_unreviewed
+            and self.config.get('mode') == MAP_MODE
+            and path_verified
+            and entry.get('geometric_movement') == 'right'
+            and entry.get('movement', 'right') == 'right'
+            and entry.get('outgoing_link_id')
+            and self.current_link == entry.get('controlled_link_id')
+        )
+
+    def right_turn_entry_ready(self, entry, path_verified, progress):
+        """Validate a physical right-turn entry in MORAI."""
+        if not self.unprotected_right_allowed(entry, path_verified):
+            return False
+
+        stopline = (
+            entry.get('physical_stopline_id')
+            or entry.get('stop_line_id')
+        )
+        stop_arc = entry.get('stop_arc_m')
+        exit_arc = entry.get('outgoing_end_arc_m')
+
+        return bool(
+            stopline
+            and finite(progress)
+            and finite(stop_arc)
+            and finite(exit_arc)
+            and finite(entry.get('front_offset_m'))
+            and entry['front_offset_m'] >= 0.
+            and progress + entry['front_offset_m'] < stop_arc < exit_arc
+        )
 
     def observe_morai_objects(self, msg, now, expected_signs=()):
         stamp = msg.header.stamp.sec*1_000_000_000 + msg.header.stamp.nanosec
@@ -67,11 +106,27 @@ class TrafficLightGate:
         self.green_edge_box = None
         self.right_full_stop = False
         self.boundary_hold = False
+        self.boundary_hold_reason = None
+        self.approach_recovery_key = None
+        self.small_signal_approach_key = None
+        self.small_signal_stop_reason = None
+        self.small_signal_recovery_key = None
+        self.small_signal_recovery_since = None
+        self.small_signal_recovery_stamp = None
+        self.small_signal_recovery_count = 0
+        self.boundary_key = self.detected_hold_key = None
+        self.passed_candidates = set()
+        self.camera_stamp = 0
+        self.veto_recovery = None
         self.view_start = self.view_stamp = self.stripe_stamp = None
         self.unsignalled_stop = False
         self.unsignalled_blocked = False
+        self.veto_stop = False
         self.stoplines_observed_ahead = set()
+        self.previous_line = None
+        self.pending_crossing = None
         self.entry_evidence = None
+        self.right_entry_evidence = None
         self.interrupted_entry = None
         self.traversal = None
 
@@ -105,6 +160,77 @@ class TrafficLightGate:
                 intersection_view=p.get('intersection_view'), state=p.get('state','UNKNOWN')),now)
         except (AttributeError,KeyError,TypeError,ValueError):self.observe(None,now)
 
+    def fresh_visible_view(self, now):
+        frame = self.payload or {}
+        if not isinstance(frame, dict):
+            return False
+        stamp = frame.get('source_stamp_ns')
+        if (type(stamp) is not int or stamp <= 0 or stamp < self.camera_stamp
+                or not 0 <= now-stamp <= 500_000_000 or not finite(self.received)
+                or not 0 <= now-self.received <= 500_000_000):
+            return False
+        self.camera_stamp = stamp
+        roi = self.config['ego_roi']
+        view = frame.get('intersection_view')
+        return (frame.get('schema') == 1 and frame.get('status') == 'OK'
+                and frame.get('source_topic') == roi['camera_topic']
+                and frame.get('frame_id') == roi['camera_frame_id']
+                and frame.get('image_size') == roi['image_size']
+                and isinstance(view, dict) and view.get('visible') is True
+                and type(view.get('lamp_veto')) is bool)
+
+    def fresh_empty_view(self, now):
+        return (self.fresh_visible_view(now) and self.payload.get('detections') == []
+                and self.payload.get('state') == 'UNKNOWN'
+                and self.payload['intersection_view']['lamp_veto'] is False)
+
+    def camera_boundaries(self, ordered, progress, now, context):
+        empty = self.fresh_empty_view(now)
+        # After a lamp-only warning require distinct clear observations before
+        # dropping an anonymous boundary. Repeated planning ticks do not count.
+        if not empty:
+            if (self.fresh_visible_view(now) and self.payload.get('detections') == []
+                    and self.payload['intersection_view']['lamp_veto']):
+                self.veto_recovery = []
+            elif self.veto_recovery is not None:
+                self.veto_recovery = []
+        elif self.veto_recovery is not None:
+            stamps = self.veto_recovery
+            if stamps and self.camera_stamp - stamps[-1] > 500_000_000:
+                stamps.clear()
+            if not stamps or self.camera_stamp > stamps[-1]:
+                stamps.append(self.camera_stamp)
+            if len(stamps) >= 3:
+                self.veto_recovery = None
+            else:
+                empty = False
+        active = []
+        for entry in ordered:
+            if entry_key(entry) in self.cleared:
+                continue
+            if not entry.get('blocker'):
+                active.append(entry)
+                continue
+            link = entry['controlled_link_id']
+            key = entry_key(entry)
+            if (entry['blocker'] == 'UNREVIEWED_SIGNAL_LINK'
+                    and (entry['outgoing_link_id'] or not getattr(self, 'terminal_lines', {}).get(link))):
+                if key in self.passed_candidates:
+                    continue
+                # A physical line and nearby heads still need positive authority.
+                if (entry.get('approach_line_id')
+                        or entry.get('physical_stopline_id')):
+                    active.append(entry)
+                    break
+                if empty and key != self.detected_hold_key:
+                    context.setdefault('deferred_unreviewed_link', link)
+                    if progress > entry['stop_arc_m']:
+                        self.passed_candidates.add(key)
+                    continue
+            active.append(entry)
+            break
+        return active
+
     def reset_green(self):self.green_since=None;self.green_count=0
 
     def signal(self,a,now,*,near_stop=False,expected_x=.5):
@@ -117,18 +243,99 @@ class TrafficLightGate:
                 and source>=self.last_source):return 'UNKNOWN',None,'MISSING_STALE_OR_UNORDERED_EVIDENCE'
             if p['source_topic']!=a['camera_topic'] or p['frame_id']!=a['camera_frame_id'] or p['image_size']!=a['image_size']:return 'UNKNOWN',None,'CAMERA_BINDING_MISMATCH'
             if a.get('inferred') == 'no_mapped_head':
-                # A small remote green is not permission. Only exclude a
+                # A distant lamp is not permission. Only exclude a
                 # geometrically distinct mapped head from the local search.
-                remote = self.remote_green(a, p)
+                remote = self.remote_head(a, p)
                 if remote:
                     self.selection_diagnostics = dict(other_intersection_head=remote)
                     return 'UNKNOWN', source, 'OTHER_INTERSECTION_HEAD'
-            if a.get('inferred') == 'direct_head':
+            if a.get('inferred') in ('direct_head', 'shared_head'):
+                if a['inferred'] == 'shared_head' and (
+                        self.current_link not in (a['controlled_link_id'], a['outgoing_link_id'])
+                        or not follows_connector(a, getattr(self, 'local_points', None))):
+                    return 'UNKNOWN', None, 'LOCAL_CONNECTOR_UNCONFIRMED'
                 if not getattr(self, 'require_lamp_fusion', False):
                     return 'UNKNOWN', None, 'LAMP_FUSION_REQUIRED'
-                u = projected_head(a, getattr(self, 'camera_pose', None))
+                width = None
+                if a['inferred'] == 'shared_head':
+                    if not p['detections'] and p.get('state') == 'UNKNOWN':
+                        self.selection_diagnostics = dict(detection_count=0)
+                        return 'UNKNOWN', source, 'NO_ELIGIBLE_EGO_ROI_DETECTION'
+                    # Reject overlapping/conflicting boxes; a box can be excluded
+                    # only if it uniquely projects onto a different mapped head.
+                    local = []
+                    for row in p['detections']:
+                        left, _, right, _ = row['box_xyxy']
+                        center = (left+right)/2
+                        owners = []
+                        for head in a['nearby_heads']:
+                            u = projected_head(dict(a, map_signal_candidates=[head]),
+                                               getattr(self, 'camera_pose', None), right-left)
+                            if u is not None and abs(center-640*u) <= 16:
+                                owners.append(head)
+                        if len(owners) != 1:
+                            return 'UNKNOWN', None, 'MAP_HEAD_PROJECTION_AMBIGUOUS'
+                        if owners[0]['id'] == a['map_signal_candidates'][0]['id']:
+                            local.append(row)
+                        elif not owners[0].get('owner_line') or owners[0]['owner_line'] == a['stop_line_id']:
+                            return 'UNKNOWN', None, 'MAP_HEAD_NOT_UNIQUE'
+                    if len(local) > 1:
+                        from edgenode_planning.traffic_light_candidates import iou
+
+                        def compatible_green(row):
+                            evidence = row.get('lamp_evidence') or {}
+                            lamps = evidence.get('lamps') or {}
+                            return (
+                                row.get('class_name') in ('green', 'left_green')
+                                and evidence.get('layout') == HORIZONTAL_RYLG
+                                and evidence.get('valid') is True
+                                and lamps.get('green') is True
+                                and lamps.get('red') is False
+                                and lamps.get('yellow') is False
+                                and isinstance(lamps.get('left_arrow'), bool)
+                                and (
+                                    row['class_name'] != 'left_green'
+                                    or lamps['left_arrow'] is True
+                                )
+                            )
+
+                        same_physical_head = (
+                            a.get('movement') == 'straight'
+                            and len(a.get('map_signal_candidates', [])) == 1
+                            and all(compatible_green(row) for row in local)
+                            and all(
+                                row['lamp_evidence']['lamps']
+                                == local[0]['lamp_evidence']['lamps']
+                                for row in local
+                            )
+                            and all(
+                                iou(first['box_xyxy'], second['box_xyxy']) >= .80
+                                for i, first in enumerate(local)
+                                for second in local[i+1:]
+                            )
+                        )
+
+                        if same_physical_head:
+                            local = [max(
+                                local,
+                                key=lambda row: (
+                                    row['class_name'] == 'left_green'
+                                    if row['lamp_evidence']['lamps']['left_arrow']
+                                    else row['class_name'] == 'green',
+                                    row['confidence'],
+                                ),
+                            )]
+
+                    if len(local) != 1:
+                        return 'UNKNOWN', None, 'MAP_HEAD_NOT_UNIQUE'
+                    p = dict(p, detections=local)
+                    left, _, right, _ = local[0]['box_xyxy']
+                    width = right-left
+                u = projected_head(a, getattr(self, 'camera_pose', None), width)
                 if u is None:
                     return 'UNKNOWN', None, 'MAP_HEAD_PROJECTION_AMBIGUOUS'
+                if width is not None and abs((left+right)/2 - 640*u) > 16:
+                    return 'UNKNOWN', None, 'HEAD_POSITION_MISMATCH'
                 expected_x = u
                 a = dict(a, roi_xyxy_norm=[u-.04, 0., u+.04, .45])
                 if sum(abs((d['box_xyxy'][0]+d['box_xyxy'][2])/1280.-u) <= .04
@@ -210,6 +417,7 @@ class TrafficLightGate:
                 or not 0 <= now-proof[3] <= 400_000_000 or entry.get('signal_release_pending')):
             return None
         if (context.get('detection_count') == 0 and not restored
+                and (entry.get('inferred') != 'shared_head' or self.fresh_empty_view(now))
                 and context.get('evidence_reason') == 'NO_ELIGIBLE_EGO_ROI_DETECTION'
                 and self.last_source == gap_stamp > proof[3]):
             return interrupted
@@ -227,25 +435,40 @@ class TrafficLightGate:
         mapped = mode == MAP_MODE
         reviewed = mode in (REVIEWED_MODE, MAP_MODE)
         track_traversal = mapped and path_verified is not None
+        self.current_link = current_link
         active_entry = None
         traversal_transition = None
         context=dict(signal_id=None,state='UNKNOWN',distance_to_stopline_m=None,front_distance_to_stopline_m=None,
             distance_to_stop_m=None,waiting=False,phase='DISABLED',binding_failure_reason=None,
             route_association_verified=False,stop_feasible=None,required_stop_distance_m=None)
-        context.update(self.crosswalk.diagnostics(now))
+        context.update(self.crosswalk.diagnostics(now), route_progress_m=progress,
+                       previous_intersection_id=self.previous_line)
         def result(reason,hold=False,cap=None,phase=None):
             if track_traversal:
                 distance = context['front_distance_to_stopline_m']
                 authorized = (phase in ('GO_ON_GREEN', 'YELLOW_COMMITTED',
-                                        'STRAIGHT_ENTRY_COMMITTED', 'LEFT_ENTRY_COMMITTED', 'UNSIGNALLED_ENTRY')
+                                        'STRAIGHT_ENTRY_COMMITTED', 'LEFT_ENTRY_COMMITTED',
+                                        'UNSIGNALLED_ENTRY', 'MORAI_RIGHT_ENTRY')
                               and not hold and cap is None)
                 previous = self.entry_evidence
+                self.right_entry_evidence = None
                 interrupted = self.interrupted_entry
                 self.entry_evidence = self.interrupted_entry = None
                 if (authorized and path_verified and active_entry is not None
                         and current_link == active_entry['controlled_link_id'] and distance is not None
                         and distance > 0.):
-                    self.entry_evidence = (entry_key(active_entry), distance, now, self.last_source)
+                    evidence_stamp = (
+                        now if phase == 'MORAI_RIGHT_ENTRY'
+                        else self.last_source
+                    )
+                    self.entry_evidence = (
+                        entry_key(active_entry),
+                        distance,
+                        now,
+                        evidence_stamp,
+                    )
+                    if phase == 'MORAI_RIGHT_ENTRY':
+                        self.right_entry_evidence = self.entry_evidence
                 elif (reason == 'SIGNAL_PERMISSION_UNCONFIRMED' and path_verified
                       and active_entry and current_link == active_entry['controlled_link_id']
                       and distance is not None and 0 < distance <= .5 and speed > .3
@@ -272,15 +495,38 @@ class TrafficLightGate:
                     stage = 'INTERSECTION_APPROACH'
                 else:
                     stage = 'ROAD_CRUISE'
+                if (
+                    self.traversal
+                    and self.traversal.get('unprotected_right')
+                    and traversal_transition != 'INTERSECTION_EXITED'
+                ):
+                    context['entry_cap_kmh'] = min(
+                        context.get('entry_cap_kmh', 20.0),
+                        20.0,
+                    )
+                    context['right_turn_policy'] = 'MORAI_UNPROTECTED_RIGHT'
+
                 context.update(intersection_stage=stage, intersection_crossing=self.traversal)
                 if traversal_transition == 'INTERSECTION_EXITED':
+                    self.approach_recovery_key = None
                     self.traversal = None
+            context.update(active_intersection_id=context.get('stop_line_id'),
+                           active_stopline_id=context.get('stop_line_id'),
+                           active_signal_id=context.get('signal_id'),
+                           crossing_verified=self.traversal is not None or traversal_transition == 'INTERSECTION_EXITED')
             return dict(context,enabled=enabled,hold=hold,speed_cap_kmh=cap,signal_speed_cap_kmh=cap,
                 reason=reason,phase=phase or context['phase'],waiting=hold,green_frames=self.green_count,
                 stop_requested=cap is not None,evidence_count=context.get('red_frames',0),
                 stopline=context.get('stop_line_id'),association=context.get('association_id'),
                 green_stable_sec=(now-self.green_since)/1e9 if self.green_since is not None else 0.)
         def fault(reason):
+            self.small_signal_recovery_key = None
+            self.small_signal_recovery_since = None
+            self.small_signal_recovery_stamp = None
+            self.small_signal_recovery_count = 0
+            if reason == 'UNVERIFIED_STOP_LINE_CROSSING':
+                context.setdefault('crossing_failure_reason', 'MISSING_OR_STALE_PERMISSION')
+            self.pending_crossing = None
             context['binding_failure_reason']=reason
             if reviewed:
                 self.reset_green()
@@ -318,10 +564,16 @@ class TrafficLightGate:
             if not finite(decel) or not 0<decel<=1.5 or not finite(reaction) or not 0<reaction<=5:return fault('INVALID_STOPPING_POLICY')
             if unverified_camera:
                 cache_key = (route_identity, tuple(route_node_ids or []),
-                             tuple(map(tuple, route['link_point_ranges'])) if mapped else ())
+                             tuple(map(tuple, route['link_point_ranges'])) if mapped else (),
+                             self.camera_first_unreviewed)
                 if self._fallback_cache is None or self._fallback_cache[0]!=cache_key:
                     if mapped:
-                        entries = map_associations(c, route, getattr(self, 'road_limits', None))
+                        self.route_stopline_index = route_stopline_candidates(
+                            route,
+                            getattr(self, 'road_limits', None),
+                        )
+                        entries = map_associations(c, route, getattr(self, 'road_limits', None),
+                                                   camera_first=self.camera_first_unreviewed)
                     elif reviewed:
                         entries = reviewed_associations(c, route, route_node_ids, digest)
                     else:
@@ -356,6 +608,30 @@ class TrafficLightGate:
             if self.last_progress is not None:
                 dt=(now-self.last_now)/1e9
                 if not 0<=dt<=.6 or progress<self.last_progress-1 or progress-self.last_progress>max(2.,speed*dt+1.):return fault('PROGRESS_DISCONTINUITY')
+            if (mapped and self.camera_first_unreviewed and path_verified and self.last_progress is None
+                    and self.boundary_key is None and len(ordered) >= 2
+                    and ordered[0].get('blocker') == 'UNREVIEWED_SIGNAL_LINK'
+                    and ordered[0]['route_link_index'] == 0 and ordered[0]['stop_arc_m'] == 0.
+                    and current_link == ordered[0]['controlled_link_id']
+                    and current_link in getattr(self.road_limits, 'clear_connector_interiors', ())
+                    and ordered[1]['controlled_link_id'] == ordered[0]['outgoing_link_id']
+                    and progress > ordered[0]['front_offset_m'] + ordered[0]['buffer_m']
+                    and (
+                        (
+                            ordered[1].get('inferred') == 'shared_head'
+                            and progress < ordered[1]['stop_arc_m']
+                        )
+                        or (
+                            ordered[1].get('blocker') == 'UNREVIEWED_SIGNAL_LINK'
+                            and ordered[1].get('physical_stopline_id')
+                            and ordered[1].get('physical_signal_id')
+                            and finite(ordered[1].get('physical_stop_arc_m'))
+                            and progress + ordered[1]['front_offset_m']
+                                + ordered[1]['buffer_m']
+                                < ordered[1]['physical_stop_arc_m']
+                        )
+                    )):
+                self.passed_candidates.add(entry_key(ordered[0]))
             self.last_progress=progress;self.last_now=now
             if track_traversal and self.traversal and path_verified:
                 exit_arc = self.traversal['exit_arc_m']
@@ -363,8 +639,85 @@ class TrafficLightGate:
                 following = self.traversal['following_link']
                 if progress >= exit_arc and current_link in (outgoing, following):
                     traversal_transition = 'INTERSECTION_EXITED'
+            if mapped and self.camera_first_unreviewed:
+                ordered = self.camera_boundaries(ordered, progress, now, context)
             # Prior stoplines at startup do not imply that we observed an entry.
             for entry in ordered:
+                right_key = entry_key(entry)
+                right_proof = self.right_entry_evidence
+
+                # MORAI-only crossing with previously recorded route authority.
+                if (
+                    mapped
+                    and track_traversal
+                    and self.morai_unprotected_right
+                    and self.camera_first_unreviewed
+                    and path_verified
+                    and right_key not in self.cleared
+                    and entry.get('geometric_movement') == 'right'
+                    and entry.get('movement', 'right') == 'right'
+                    and right_proof
+                    and right_proof[0] == right_key
+                    and right_proof[1] > 0.
+                    and 0 <= now-right_proof[2] <= 500_000_000
+                    and current_link in (
+                        entry['controlled_link_id'],
+                        entry['outgoing_link_id'],
+                    )
+                    and progress + entry['front_offset_m'] >= entry['stop_arc_m']
+                    and finite(entry.get('outgoing_end_arc_m'))
+                    and progress < entry['outgoing_end_arc_m']
+                    and self.fresh_visible_view(now)
+                ):
+                    line_id = (
+                        entry.get('physical_stopline_id')
+                        or entry.get('stop_line_id')
+                    )
+
+                    if not line_id:
+                        return fault('RIGHT_STOPLINE_UNVERIFIED')
+
+                    self.traversal = dict(
+                        unsignalled=False,
+                        unprotected_right=True,
+                        confirmed_green=False,
+                        stopline=line_id,
+                        crossed_at_m=progress,
+                        movement='right',
+                        stop_arc_m=entry['stop_arc_m'],
+                        front_distance_before_m=right_proof[1],
+                        outgoing_link=entry['outgoing_link_id'],
+                        following_link=entry.get('following_link_id'),
+                        exit_arc_m=entry['outgoing_end_arc_m'],
+                    )
+
+                    self.previous_line = line_id
+                    self.cleared.add(right_key)
+                    self.right_entry_evidence = None
+                    self.entry_evidence = None
+                    self.pending_crossing = None
+                    self.interrupted_entry = None
+                    self.entry_authorized = False
+                    self.stop_latched = False
+                    self.boundary_hold = False
+                    self.yellow_committed = False
+                    self.active_signal = None
+                    self._selected_track_id = None
+                    self.reset_green()
+
+                    context.update(
+                        previous_intersection_id=line_id,
+                        crossed_stopline_id=line_id,
+                        right_turn_policy='MORAI_UNPROTECTED_RIGHT',
+                        entry_cap_kmh=20.0,
+                    )
+
+                    traversal_transition = 'STOP_LINE_CROSSED'
+                    continue
+
+                if right_key in self.cleared:
+                    continue
+
                 if mapped and entry.get('blocker'):
                     break  # Never auto-clear an unknown boundary at startup.
                 key = entry_key(entry)
@@ -376,11 +729,26 @@ class TrafficLightGate:
                         self.stoplines_observed_ahead.add(key)
                     continue
                 if track_traversal and key in self.stoplines_observed_ahead:
+                    context.update(stop_line_id=entry['stop_line_id'], stop_arc_m=entry['stop_arc_m'],
+                                   route_link_index=entry.get('route_link_index'),
+                                   signal_id=(entry['map_signal_candidates'][0]['id']
+                                              if entry.get('inferred') == 'shared_head' else entry.get('signal_id')),
+                                   distance_to_stopline_m=front+entry['front_offset_m'],
+                                   front_distance_to_stopline_m=front, crossing_threshold_m=entry['front_offset_m'])
                     proof = self.entry_evidence
+                    pending = self.pending_crossing
+                    self.pending_crossing = None
                     recovered = self.interrupted_entry
+                    if pending and pending[0][0] == key:
+                        proof = pending[0]
+                    if (not proof and recovered and entry.get('inferred') == 'shared_head'
+                            and not recovered[3] and recovered[0][0] == key):
+                        proof = recovered[0]
+                        pending = (proof, recovered[1], recovered[2])
                     if (not proof and recovered and recovered[3]
                             and 0 <= now-recovered[0][2] <= 300_000_000):
                         proof = recovered[0]
+                    context['permission_before_crossing'] = bool(proof and proof[0] == key)
                     if (not path_verified or current_link not in (
                             entry['controlled_link_id'], entry['outgoing_link_id'])
                             or not proof or proof[0] != key or not 0 <= now-proof[2] <= 500_000_000
@@ -393,9 +761,28 @@ class TrafficLightGate:
                         if (crossing_source is None or context.get('crosswalk_detected') or not self.unsignalled_stop
                                 or not self.clear_view(now, entry, crossing_state, self.payload, progress)):
                             return fault('UNVERIFIED_STOP_LINE_CROSSING')
-                    elif entry.get('inferred') == 'direct_head':
+                    elif entry.get('inferred') in ('direct_head', 'shared_head'):
+                        if entry['inferred'] == 'shared_head':
+                            # Only one fresh empty exposure may interrupt a proven
+                            # crossing. Hold while waiting; never synthesize green.
+                            diagnostics = self.selection_diagnostics
+                            empty = (diagnostics.get('detection_count') == 0 and self.fresh_empty_view(now))
+                            if pending and (now-proof[2] > 300_000_000 or now-proof[3] > 400_000_000):
+                                context['crossing_failure_reason'] = 'CROSSING_RECOVERY_EXPIRED'
+                                return fault('UNVERIFIED_STOP_LINE_CROSSING')
+                            if (empty and crossing_source > proof[3] and self._selected_track_id is not None
+                                    and proof[1] <= .75 and speed > .3 and now-proof[2] <= 300_000_000
+                                    and (not pending or pending[2] == crossing_source)):
+                                self.pending_crossing = (proof, self._selected_track_id, crossing_source)
+                                return result('CROSSING_EVIDENCE_PENDING', True, 0., 'WAITING_SIGNAL')
+                            if (diagnostics.get('target_switched') or (pending and (
+                                    not crossing_source or crossing_source <= pending[2]
+                                    or diagnostics.get('selected_track_id') != pending[1]))):
+                                context['crossing_failure_reason'] = 'CROSSING_TRACK_LOST'
+                                return fault('UNVERIFIED_STOP_LINE_CROSSING')
                         direction = {'straight': 'straight_allowed', 'left': 'left_turn_allowed'}.get(entry['movement'])
                         if not self.selection_diagnostics.get('lamp_permissions', {}).get(direction):
+                            context['crossing_failure_reason'] = 'DIRECTION_NOT_CONFIRMED'
                             return fault('UNVERIFIED_STOP_LINE_CROSSING')
                     permissions = self.selection_diagnostics.get('lamp_permissions', {})
                     candidate = self.selection_diagnostics.get('selected_candidate') or {}
@@ -425,6 +812,16 @@ class TrafficLightGate:
                                           outgoing_link=entry['outgoing_link_id'],
                                           following_link=entry['following_link_id'],
                                           exit_arc_m=entry['outgoing_end_arc_m'])
+                    self.previous_line = entry['stop_line_id']
+                    context.update(previous_intersection_id=self.previous_line,
+                                   crossed_stopline_id=self.previous_line)
+                    for field in ('stop_line_id', 'stop_arc_m', 'route_link_index', 'crossing_threshold_m'):
+                        context.pop(field, None)
+                    context.update(signal_id=None, distance_to_stopline_m=None, front_distance_to_stopline_m=None)
+                    self.reset_green()
+                    self.entry_authorized = self.stop_latched = self.yellow_committed = False
+                    self._selected_track_id = None
+                    self.active_signal = None
                     traversal_transition = 'STOP_LINE_CROSSED'
                 elif (reviewed and self.active_signal == key
                         and self.approached and not (self.entry_authorized or self.yellow_committed
@@ -433,10 +830,21 @@ class TrafficLightGate:
                 self.cleared.add(key)
             a=next((a for a in ordered if entry_key(a) not in self.cleared),None)
             if track_traversal and (not path_verified or current_link not in route['link_ids']):
+                if self.small_signal_approach_key is not None:
+                    self.small_signal_approach_key = None
+                    self.stop_latched = True
+                    self.entry_authorized = False
+                    context['small_signal_interrupted'] = True
                 return fault('PATH_UNVERIFIED')
             # An earlier green must not remove the braking limit for a nearby
             # unresolved boundary, even before the earlier line is crossed.
-            if mapped and ordered and ordered[-1].get('blocker') and a is not ordered[-1]:
+            if (
+                mapped
+                and ordered
+                and ordered[-1].get('blocker')
+                and entry_key(ordered[-1]) not in self.cleared
+                and a is not ordered[-1]
+            ):
                 boundary = ordered[-1]
                 remaining = (boundary['stop_arc_m'] - progress - boundary['front_offset_m']
                              - boundary['buffer_m'])
@@ -445,6 +853,8 @@ class TrafficLightGate:
                 context['boundary_cap_kmh'] = stop_speed_cap(remaining, decel, reaction)
             active_entry = a
             if a is None:
+                if 'deferred_unreviewed_link' in context:
+                    return result('UNREVIEWED_LINK_EMPTY_VIEW', phase='MONITORING')
                 context['route_association_verified'] = mapped
                 return result('ROUTE_STOPLINES_PASSED' if unverified_camera else 'VERIFIED_SIGNALS_CLEARED',phase='CLEARED')
             if mapped and a.get('blocker'):
@@ -452,16 +862,73 @@ class TrafficLightGate:
                 if isinstance(frame, dict):
                     context.update(unbound_detections=len(frame.get('detections') or []),
                                    unbound_signal_state=frame.get('state'), map_evidence='unresolved')
-                front = a['stop_arc_m'] - progress - a['front_offset_m']
+                key = entry_key(a)
+                stop_arc = a['stop_arc_m']
+
+                # Route-based signal diagnostics.
+                # Do not change existing stop or release authority.
+                route_lines = getattr(self, 'route_stopline_index', [])
+
+                next_line = next((
+                    row for row in route_lines
+                    if row['stop_arc_m'] >= progress
+                ), None)
+
+                if next_line is not None:
+                    context.update(
+                        route_next_stopline_id=next_line['stop_line_id'],
+                        route_next_stopline_arc_m=next_line['stop_arc_m'],
+                        route_next_stopline_distance_m=(
+                            next_line['stop_arc_m'] - progress
+                        ),
+                        route_next_signal_ids=[
+                            h['id']
+                            for h in next_line['signal_candidates']
+                        ],
+                    )
+
+                    heads = getattr(
+                        self.road_limits,
+                        'vehicle_signal_heads',
+                        [],
+                    )
+
+                    matches = []
+
+                    if self.fresh_visible_view(now):
+                        for detection in frame.get('detections', []):
+                            kind, head_id = match_route_head(
+                                next_line,
+                                heads,
+                                getattr(self, 'camera_pose', None),
+                                detection,
+                            )
+
+                            matches.append(dict(
+                                kind=kind,
+                                signal_id=head_id,
+                                state=detection.get('class_name'),
+                            ))
+
+                    context['route_signal_matches'] = matches
+
+                if self.camera_first_unreviewed and a.get('approach_line_id'):
+                    stop_arc = a['marking_arc_m']
+                    context.update(stop_line_id=a['approach_line_id'], search_arc_m=a['stop_arc_m'],
+                                   map_evidence='unresolved_marking')
+                front = stop_arc - progress - a['front_offset_m']
                 distance = front - a['buffer_m']
                 required = speed*reaction + speed*speed/(2*decel)
                 context.update(geometric_movement=a.get('geometric_movement'),
                                geometric_turn_deg=a.get('geometric_turn_deg'),
                                outgoing_link=a.get('outgoing_link_id'),
-                               unreviewed_link=a['controlled_link_id'], stop_arc_m=a['stop_arc_m'],
-                               distance_to_stopline_m=a['stop_arc_m']-progress,
+                               unreviewed_link=a['controlled_link_id'], stop_arc_m=stop_arc,
+                               distance_to_stopline_m=stop_arc-progress,
                                front_distance_to_stopline_m=front, distance_to_stop_m=distance,
                                required_stop_distance_m=required, stop_feasible=distance >= required)
+                if self.camera_first_unreviewed and self.boundary_key != key:
+                    self.boundary_hold = False
+                    self.boundary_key = key
                 terminal = getattr(self, 'terminal_lines', {}).get(a['controlled_link_id'])
                 if (terminal and a['controlled_link_id'] == route['link_ids'][-1]
                         and a['blocker'] == 'UNREVIEWED_SIGNAL_LINK'):
@@ -473,9 +940,46 @@ class TrafficLightGate:
                     cap = 0. if self.boundary_hold else stop_speed_cap(distance, .75*decel, reaction+.75)
                     return result('TERMINAL_STOP_LINE', self.boundary_hold, cap,
                                   'WAITING_SIGNAL' if self.boundary_hold else 'APPROACH_STOP')
+                # MORAI-only right turn at a mapped physical stopline.
+                if (
+                    a.get('physical_stopline_id')
+                    and self.right_turn_entry_ready(a, path_verified, progress)
+                    and self.fresh_visible_view(now)
+                ):
+                    self.boundary_hold = False
+                    self.entry_authorized = True
+                    self.reset_green()
+                    context.update(
+                        stop_line_id=a['physical_stopline_id'],
+                        movement='right',
+                        outgoing_end_arc_m=a['outgoing_end_arc_m'],
+                        right_turn_policy='MORAI_UNPROTECTED_RIGHT',
+                        entry_cap_kmh=20.0,
+                    )
+                    return result(
+                        'MORAI_UNPROTECTED_RIGHT',
+                        phase='MORAI_RIGHT_ENTRY',
+                    )
+
+                if a.get('approach_line_id') and (
+                        not self.fresh_visible_view(now) or (speed <= .08 and
+                        context.get('unbound_signal_state') in ('RED', 'LEFT_RED', 'YELLOW'))):
+                    if not self.boundary_hold:
+                        self.boundary_hold_reason = (
+                            'CAMERA_VIEW_UNAVAILABLE'
+                            if not self.fresh_visible_view(now)
+                            else 'STATIONARY_UNBOUND_SIGNAL'
+                        )
+                    self.boundary_hold = True
                 # Allow extra tracking lag on approaches with no release authority.
                 # Once braking requires a full stop, falling speed cannot re-arm it.
                 if distance <= .5 or distance < required:
+                    if not self.boundary_hold:
+                        self.boundary_hold_reason = (
+                            'STOP_TARGET_REACHED'
+                            if distance <= .5
+                            else 'INSUFFICIENT_BRAKING_DISTANCE'
+                        )
                     self.boundary_hold = True
                 # During a turn the speed estimate and pedal response lag the
                 # falling target. Brake earlier without changing the hold test.
@@ -483,15 +987,98 @@ class TrafficLightGate:
                     cap = stop_speed_cap(distance, .75*decel, reaction + 1.)
                 else:
                     cap = stop_speed_cap(distance, decel, reaction + .5)
+                if context.get('map_evidence') == 'unresolved_marking':
+                    cap = min(cap, 10.)
+                # Recover approach only, never authorize a crossing.
+                previous = self.traversal or {}
+                matches = context.get('route_signal_matches', [])
+                recovery = (
+                    self.boundary_hold
+                    and getattr(self, 'boundary_hold_reason', None)
+                        == 'INSUFFICIENT_BRAKING_DISTANCE'
+                    and mapped
+                    and self.morai_unprotected_right
+                    and self.camera_first_unreviewed
+                    and path_verified
+                    and previous.get('confirmed_green') is True
+                    and previous.get('movement') == 'straight'
+                    and current_link == previous.get('outgoing_link')
+                    and a['controlled_link_id'] == previous.get('following_link')
+                    and a.get('geometric_movement') == 'right'
+                    and a.get('movement', 'right') == 'right'
+                    and a.get('physical_stopline_id')
+                    and a.get('physical_signal_id')
+                    and context.get('route_next_stopline_id')
+                        == a['physical_stopline_id']
+                    and context.get('route_next_signal_ids')
+                        == [a['physical_signal_id']]
+                    and len(matches) == 1
+                    and matches[0].get('kind') == 'LOCAL_HEAD'
+                    and matches[0].get('signal_id')
+                        == a['physical_signal_id']
+                    and self.fresh_visible_view(now)
+                    and finite(previous.get('exit_arc_m'))
+                    and progress < previous['exit_arc_m']
+                    and previous['exit_arc_m'] + 2.
+                        < stop_arc - a['front_offset_m'] - a['buffer_m']
+                    and speed <= .08
+                    and distance >= max(5., required + 2.)
+                    and not a.get('approach_line_id')
+                )
+
+                if recovery:
+                    self.approach_recovery_key = key
+                    self.boundary_hold = False
+                    self.boundary_hold_reason = None
+                    self.entry_authorized = False
+                    context['approach_recovery'] = (
+                        'MORAI_VERIFIED_CONNECTOR_EXIT'
+                    )
+                    cap = min(cap, 5.0)
+
+                if self.approach_recovery_key == key:
+                    if (
+                        not path_verified
+                        or not self.fresh_visible_view(now)
+                        or len(matches) != 1
+                        or matches[0].get('kind') != 'LOCAL_HEAD'
+                        or matches[0].get('signal_id')
+                            != a.get('physical_signal_id')
+                    ):
+                        self.boundary_hold = True
+                        self.boundary_hold_reason = 'RECOVERY_EVIDENCE_LOST'
+                        self.approach_recovery_key = None
+                    elif (
+                        previous
+                        and current_link == previous.get('outgoing_link')
+                        and progress < previous['exit_arc_m']
+                    ):
+                        cap = min(cap, 5.0)
+                        context['approach_recovery_active'] = True
+                    else:
+                        self.approach_recovery_key = None
+
                 if self.boundary_hold:
                     cap = 0.
+                    context['boundary_hold_reason'] = getattr(
+                        self, 'boundary_hold_reason', 'UNKNOWN'
+                    )
+                if self.boundary_hold and context.get('unbound_detections'):
+                    self.detected_hold_key = key
                 return result(a['blocker'], self.boundary_hold, cap,
                               'WAITING_SIGNAL' if self.boundary_hold else 'APPROACH_STOP')
+            context.update(route_link_index=a.get('route_link_index'), crossing_threshold_m=a['front_offset_m'])
             if self.active_signal!=entry_key(a):
+                self.small_signal_recovery_key = None
+                self.small_signal_recovery_since = None
+                self.small_signal_recovery_stamp = None
+                self.small_signal_recovery_count = 0
+                self.small_signal_stop_reason = None
                 self.active_signal=entry_key(a);self.reset_green()
                 self.view_start = self.view_stamp = self.stripe_stamp = None
                 self.unsignalled_stop = False
                 self.unsignalled_blocked = False
+                self.veto_stop = False
                 self.candidate_selector=TrafficLightCandidateSelector();self._selected_track_id=None
                 self.red_since=None;self.red_count=0;self.red_last=None;self.stable_red=False
                 self.sample_source=None;self.sample_color=None;self.last_source=0;self.stop_latched=False
@@ -502,7 +1089,7 @@ class TrafficLightGate:
             stop = a['stop_arc_m'] if mapped else resolve(route['points'], a['stop_line_xy'], a['stop_arc_m'])['arc_m']
             front_distance=stop-progress-a['front_offset_m'];distance=front_distance-a['buffer_m']
             required=speed*reaction+speed*speed/(2*decel)
-            context.update(signal_id=a['signal_id'],route_association_verified=not fallback,
+            context.update(signal_id=a['signal_id'],route_association_verified=not fallback and a.get('inferred') != 'shared_head',
                 movement=a['movement'],camera_binding_verified=not unverified_camera,
                 outgoing_end_arc_m=a.get('outgoing_end_arc_m'),
                 geometric_movement=a.get('geometric_movement'),
@@ -540,8 +1127,29 @@ class TrafficLightGate:
                 self.stable_red=False;self.stop_latched=False
                 return result('BEFORE_VERIFIED_APPROACH',phase='CRUISE_BEFORE_APPROACH')
             if abs(heading_diff)>a['max_heading_error_deg']:return fault('CAMERA_POSE_OUTSIDE_CALIBRATION')
+
+            # MORAI-only right-turn entry, independent of vehicle lamp color.
+            if (
+                self.right_turn_entry_ready(a, path_verified, progress)
+                and self.fresh_visible_view(now)
+            ):
+                self.entry_authorized = True
+                self.stop_latched = False
+                self.reset_green()
+                context.update(
+                    right_turn_policy='MORAI_UNPROTECTED_RIGHT',
+                    entry_cap_kmh=20.0,
+                )
+                return result(
+                    'MORAI_UNPROTECTED_RIGHT',
+                    phase='MORAI_RIGHT_ENTRY',
+                )
             if a.get('inferred'):
                 context.update(map_evidence=a['inferred'], outgoing_link=a['outgoing_link_id'])
+                if a['inferred'] == 'shared_head':
+                    verified = bool(source and context.get('lamp_permissions', {}).get('valid'))
+                    context.update(signal_id=a['map_signal_candidates'][0]['id'],
+                                   route_association_verified=verified, camera_binding_verified=verified)
                 if a['inferred'] == 'no_mapped_head':
                     if source is None or not path_verified or context.get('crosswalk_detected'):
                         self.view_start = self.stripe_stamp = None
@@ -550,20 +1158,39 @@ class TrafficLightGate:
                              and self.clear_view(now, a, state, self.payload, progress))
                     context.update(view_confirmed=bool(clear),
                                    intersection_view=(self.payload or {}).get('intersection_view'))
+                    # A lamp-only interruption may recover at rest after a new
+                    # full clear_view interval. Actual boxes or data loss stay latched.
+                    if self.veto_stop:
+                        if (not path_verified or source is None or context.get('crosswalk_detected')
+                                or not self.fresh_visible_view(now) or self.payload.get('detections')
+                                or self.payload.get('state') != 'UNKNOWN'):
+                            self.veto_stop = False
+                        elif clear and speed <= .08:
+                            self.veto_stop = self.unsignalled_blocked = False
                     if not clear:
                         # A live conflict after departure must not create repeated
                         # stop/creep cycles on subsequent blank detector frames.
                         if self.unsignalled_stop and speed > .08:
                             self.unsignalled_blocked = True
+                            self.veto_stop = bool(self.camera_first_unreviewed and source is not None
+                                and path_verified and not context.get('crosswalk_detected')
+                                and self.fresh_visible_view(now) and self.payload.get('detections') == []
+                                and self.payload.get('state') == 'UNKNOWN'
+                                and self.payload['intersection_view']['lamp_veto'])
                         self.unsignalled_stop = False
                     if self.unsignalled_blocked:
                         self.entry_authorized = False
                         return result('ENTRY_EVIDENCE_LOST', True, 0., 'WAITING_SIGNAL')
-                    if clear and 0 < front_distance <= a['buffer_m'] + 1. and speed <= .08:
+                    # Only a mapped head-free connector with sustained clear
+                    # view and a visible stripe can enter at walking speed.
+                    rolling = self.camera_first_unreviewed and speed <= 5./3.6
+                    if clear and 0 < front_distance <= a['buffer_m'] + 1. and (speed <= .08 or rolling):
                         self.unsignalled_stop = True
                     if clear and self.unsignalled_stop:
                         self.last_source = source
                         self.entry_authorized = True
+                        if self.camera_first_unreviewed:
+                            context['entry_cap_kmh'] = 5.
                         return result('MAP_AND_VIEW_UNSIGNALLED', phase='UNSIGNALLED_ENTRY')
                     self.entry_authorized = False
                     cap = stop_speed_cap(distance, decel, reaction + .7) if distance > .25 else 0.
@@ -598,8 +1225,9 @@ class TrafficLightGate:
             if self.red_last is None or not 0<=now-self.red_last<=800_000_000:
                 self.stable_red=False;self.stop_latched=False
             context.update(red_frames=self.red_count,red_confirmed=self.stable_red)
-            correction=self.crosswalk.apply(now=now,state=state,red_confirmed=self.stable_red,
-                reference_distance=stop-progress,front_offset=a['front_offset_m'],buffer=a['buffer_m'])
+            correction=self.map_stop_distance(
+                now=now, reference_distance=stop-progress,
+                front_offset=a['front_offset_m'], buffer=a['buffer_m'])
             context.update(correction)
             if not self.stable_red:
                 reason=('GREEN_RELEASE' if fallback else 'VERIFIED_GREEN') if state=='GREEN' and self.green_count>=3 else 'RED_CONFIRMING' if state=='RED' else 'NO_CONFIRMED_RED'
@@ -613,6 +1241,60 @@ class TrafficLightGate:
         except (AttributeError,IndexError,KeyError,TypeError,ValueError,OverflowError,StopIteration) as exc:
             reason=str(exc) if isinstance(exc,ValueError) else 'INVALID_ASSOCIATION_OR_EVIDENCE'
             return fault(reason)
+
+    def remote_head(self, entry, payload):
+        # Never transfer the distant lamp's permission to this intersection.
+        if not self.camera_first_unreviewed:
+            return self.remote_green(entry, payload)
+        rows = payload.get('detections')
+        if not isinstance(rows, list) or len(rows) != 1:
+            return None
+        row = rows[0]
+        if not isinstance(row, dict) or not isinstance(row.get('class_name'), str):
+            return None
+        label = row['class_name'].upper()
+        if label not in ('RED', 'YELLOW', 'GREEN', 'LEFT_RED', 'LEFT_GREEN') or label != payload.get('state'):
+            return None
+        evidence = row.get('lamp_evidence') or {}
+        if (not isinstance(evidence, dict) or evidence.get('reason') != 'INSUFFICIENT_RESOLUTION_OR_ASPECT'
+                or evidence.get('lamps') != {} or not finite(row.get('confidence'))
+                or row['confidence'] < entry.get('min_confidence', .5)):
+            return None
+        if entry.get('inferred') != 'no_mapped_head':
+            return None
+
+        heads = getattr(
+            getattr(self, 'road_limits', None),
+            'vehicle_signal_heads', ()
+        )
+
+        if heads:
+            stopline = dict(
+                stop_line_id=entry['stop_line_id'],
+                signal_candidates=entry.get('map_signal_candidates', [])
+            )
+
+            kind, match = match_route_head(
+                stopline,
+                heads,
+                getattr(self, 'camera_pose', None),
+                row
+            )
+
+            if kind != 'OTHER_HEAD':
+                return None
+        else:
+            match = distant_head(
+                entry, getattr(self, 'camera_pose', None), row
+            )
+            heads = entry.get('distant_heads', ())
+
+        for head in heads:
+            if (match and head['id'] == match and head.get('owner_line')
+                    and head['owner_line'] != entry['stop_line_id']
+                    and head['link_id'] not in (entry['controlled_link_id'], entry['outgoing_link_id'])):
+                return match
+        return None
 
     def remote_green(self, entry, payload):
         detections = payload.get('detections')
@@ -630,6 +1312,70 @@ class TrafficLightGate:
             return None
         return distant_head(entry, getattr(self, 'camera_pose', None), d)
 
+    def remote_lamp_components_match(self, entry, payload):
+        """Diagnostic association only; does not authorize entry."""
+        if entry.get('inferred') != 'no_mapped_head':
+            return False
+
+        if not self.remote_head(entry, payload):
+            return False
+
+        view = payload.get('intersection_view') or {}
+        components = view.get('lamp_components')
+
+        if not isinstance(components, list) or not components:
+            return False
+
+        rows = payload.get('detections', [])
+        if len(rows) != 1:
+            return False
+
+        box = rows[0].get('box_xyxy', ())
+        if len(box) != 4 or not all(finite(v) for v in box):
+            return False
+
+        l, t, r, b = box
+
+        if not (0 <= l < r <= 640 and 0 <= t < b <= 480):
+            return False
+
+        for component in components:
+            if not isinstance(component, (list, tuple)):
+                return False
+            if len(component) != 4:
+                return False
+            if not all(finite(v) for v in component):
+                return False
+
+            x1, y1, x2, y2 = component
+
+            if not (0 <= x1 < x2 <= 640
+                    and 0 <= y1 < y2 <= 480):
+                return False
+
+            if not (l <= x1 < x2 <= r
+                    and t <= y1 < y2 <= b):
+                return False
+
+        return True
+
+    def map_stop_distance(self, now, reference_distance,
+                          front_offset, buffer):
+        """Use only the mapped stopline for the stopping target."""
+        base = reference_distance - front_offset - buffer
+
+        d = self.crosswalk.diagnostics(now)
+
+        d.update(
+            mgeo_stopline_distance=reference_distance,
+            mgeo_stop_distance=base,
+            final_stop_distance=base,
+            stop_distance_source='MGEO_FALLBACK',
+            crosswalk_correction_reason='MAP_STOPLINE_ONLY'
+        )
+
+        return d
+
     def clear_view(self, now, entry, state, payload, progress):
         # Only for a topologically verified, head-free connector. A blank
         # detection list cannot substitute for a visible road and marking.
@@ -639,7 +1385,7 @@ class TrafficLightGate:
         if (not isinstance(view, dict) or view.get('visible') is not True
                 or view.get('lamp_veto') is not False or state != 'UNKNOWN'
                 or not ((p.get('detections') == [] and p.get('state') == 'UNKNOWN')
-                        or self.remote_green(entry, p))
+                        or self.remote_head(entry, p))
                 or not isinstance(stamp, int) or not 0 <= now-stamp <= 500_000_000
                 or not finite(self.received) or not 0 <= now-self.received <= 500_000_000
                 or p.get('frame_id') != entry['camera_frame_id'] or p.get('image_size') != entry['image_size']
@@ -736,20 +1482,267 @@ class TrafficLightGate:
         if self.yellow_committed:
             return result('YELLOW_CLEAR_INTERSECTION',phase='YELLOW_COMMITTED')
         if self.entry_authorized:
+            self.small_signal_approach_key = None
+            self.small_signal_stop_reason = None
+            self.small_signal_recovery_key = None
+            self.small_signal_recovery_since = None
+            self.small_signal_recovery_stamp = None
+            self.small_signal_recovery_count = 0
             self.stop_latched = False
             return result('GREEN_RELEASE',phase='GO_ON_GREEN')
 
         red = state in ('RED','LEFT_RED')
-        correction = self.crosswalk.apply(now=now,state='RED' if red else state,red_confirmed=red,
-            reference_distance=context['distance_to_stopline_m'],front_offset=a['front_offset_m'],buffer=a['buffer_m'])
+
+        permissions = context.get('lamp_permissions') or {}
+        evidence = permissions.get('opencv') or {}
+        candidate = context.get('selected_candidate') or {}
+
+        small_signal_candidate = (
+            self.camera_first_unreviewed
+            and context.get('association_mode') == MAP_MODE
+            and a.get('inferred') == 'shared_head'
+            and movement in ('straight', 'left')
+            and self.current_link == a['controlled_link_id']
+            and follows_connector(a, getattr(self, 'local_points', None))
+            and source is not None
+            and self.fresh_visible_view(now)
+            and state == 'UNKNOWN'
+            and context.get('evidence_reason') == 'OPENCV_EVIDENCE_UNAVAILABLE'
+            and evidence.get('reason') == 'INSUFFICIENT_RESOLUTION_OR_ASPECT'
+            and evidence.get('valid') is False
+            and permissions.get('valid') is False
+            and context.get('detection_count') == 1
+            and context.get('candidate_count') == 1
+            and len(a.get('map_signal_candidates', [])) == 1
+            and bool(candidate)
+            and not context.get('ambiguous')
+            and not a.get('signal_release_pending')
+            and not was_authorized
+            and not self.stop_latched
+            and context.get('stop_feasible') is True
+            and context['distance_to_stop_m'] > .25
+        )
+
+        small_signal_approach = (
+            small_signal_candidate
+            and not context.get('target_switched')
+        )
+
+        small_signal_initial_wait = (
+            small_signal_candidate
+            and context.get('target_switched') is True
+            and context.get('selected_track_id') == 1
+            and speed <= .08
+        )
+
+        approach_key = (
+            entry_key(a),
+            context.get('selected_track_id'),
+        )
+
+        previous_approach = self.small_signal_approach_key
+
+        verified_signal_transition = (
+            previous_approach is not None
+            and previous_approach == approach_key
+            and state in ('RED', 'LEFT_RED', 'YELLOW', 'GREEN', 'LEFT_GREEN')
+            and source is not None
+            and self.fresh_visible_view(now)
+            and context.get('route_association_verified') is True
+            and context.get('camera_binding_verified') is True
+            and permissions.get('valid') is True
+            and evidence.get('valid') is True
+            and context.get('candidate_count') == 1
+            and not context.get('ambiguous')
+            and not context.get('target_switched')
+            and context.get('stop_feasible') is True
+            and context['distance_to_stop_m'] > .25
+            and self.current_link == a['controlled_link_id']
+            and follows_connector(a, getattr(self, 'local_points', None))
+            and not self.stop_latched
+        )
+
+        if verified_signal_transition:
+            self.small_signal_approach_key = None
+            previous_approach = None
+            context['small_signal_verified_transition'] = True
+
+        if previous_approach is not None:
+            if previous_approach[0] != entry_key(a):
+                self.small_signal_approach_key = None
+            elif (
+                not small_signal_approach
+                or previous_approach != approach_key
+            ):
+                self.small_signal_approach_key = None
+                self.stop_latched = True
+                self.entry_authorized = False
+                context['small_signal_approach'] = False
+                context['small_signal_interrupted'] = True
+
+                braking_only = (
+                    context.get('stop_feasible') is False
+                    and previous_approach == approach_key
+                    and source is not None
+                    and self.fresh_visible_view(now)
+                    and state == 'UNKNOWN'
+                    and context.get('evidence_reason') == 'OPENCV_EVIDENCE_UNAVAILABLE'
+                    and evidence.get('reason') == 'INSUFFICIENT_RESOLUTION_OR_ASPECT'
+                    and context.get('detection_count') == 1
+                    and context.get('candidate_count') == 1
+                    and bool(candidate)
+                    and not context.get('ambiguous')
+                    and not context.get('target_switched')
+                    and self.current_link == a['controlled_link_id']
+                    and follows_connector(a, getattr(self, 'local_points', None))
+                    and context['distance_to_stop_m'] > .25
+                )
+
+                self.small_signal_stop_reason = (
+                    'INSUFFICIENT_BRAKING_DISTANCE'
+                    if braking_only
+                    else 'APPROACH_EVIDENCE_INTERRUPTED'
+                )
+                self.small_signal_recovery_key = (
+                    previous_approach if braking_only else None
+                )
+                self.small_signal_recovery_since = None
+                self.small_signal_recovery_stamp = None
+                self.small_signal_recovery_count = 0
+
+                context['small_signal_stop_reason'] = (
+                    self.small_signal_stop_reason
+                )
+
+                return result(
+                    'SMALL_SIGNAL_APPROACH_INTERRUPTED',
+                    True, 0., 'WAITING_SIGNAL'
+                )
+
+        recovery_ready = False
+
+        if self.small_signal_recovery_key is not None:
+            recovery_evidence_valid = (
+                self.morai_small_signal_recovery
+                and self.camera_first_unreviewed
+                and context.get('association_mode') == MAP_MODE
+                and self.small_signal_stop_reason == 'INSUFFICIENT_BRAKING_DISTANCE'
+                and self.small_signal_recovery_key == approach_key
+                and self.stop_latched
+                and not self.entry_authorized
+                and a.get('inferred') == 'shared_head'
+                and movement in ('straight', 'left')
+                and self.current_link == a['controlled_link_id']
+                and follows_connector(a, getattr(self, 'local_points', None))
+                and source is not None
+                and self.fresh_visible_view(now)
+                and context.get('candidate_count') == 1
+                and context.get('detection_count') == 1
+                and bool(candidate)
+                and not context.get('ambiguous')
+                and not context.get('target_switched')
+                and not a.get('signal_release_pending')
+                and len(a.get('map_signal_candidates', [])) == 1
+                and context['distance_to_stop_m'] >= 3.0
+            )
+
+            recovery_signal_verified = (
+                recovery_evidence_valid
+                and state in ('RED', 'LEFT_RED', 'YELLOW', 'GREEN', 'LEFT_GREEN')
+                and context.get('route_association_verified') is True
+                and context.get('camera_binding_verified') is True
+                and permissions.get('valid') is True
+                and evidence.get('valid') is True
+            )
+
+            if not recovery_evidence_valid:
+                self.small_signal_recovery_key = None
+                self.small_signal_recovery_since = None
+                self.small_signal_recovery_stamp = None
+                self.small_signal_recovery_count = 0
+
+            elif (
+                not recovery_signal_verified
+                or speed > .08
+                or context.get('stop_feasible') is not True
+            ):
+                self.small_signal_recovery_since = None
+                self.small_signal_recovery_stamp = None
+                self.small_signal_recovery_count = 0
+
+            else:
+                stamp = self.small_signal_recovery_stamp
+
+                if stamp is not None and source < stamp:
+                    self.small_signal_recovery_key = None
+                    self.small_signal_recovery_since = None
+                    self.small_signal_recovery_stamp = None
+                    self.small_signal_recovery_count = 0
+
+                elif source != stamp:
+                    if stamp is None or source - stamp > 500_000_000:
+                        self.small_signal_recovery_since = source
+                        self.small_signal_recovery_count = 0
+
+                    self.small_signal_recovery_stamp = source
+                    self.small_signal_recovery_count += 1
+
+                recovery_ready = (
+                    self.small_signal_recovery_key is not None
+                    and self.small_signal_recovery_count >= 3
+                    and self.small_signal_recovery_since is not None
+                    and source - self.small_signal_recovery_since >= 300_000_000
+                )
+
+        context['small_signal_recovery_ready'] = bool(recovery_ready)
+        context['small_signal_recovery_count'] = (
+            self.small_signal_recovery_count
+        )
+
+        if small_signal_approach:
+            self.small_signal_approach_key = approach_key
+
+        context['small_signal_approach'] = bool(small_signal_approach)
+        context['small_signal_initial_wait'] = bool(small_signal_initial_wait)
+
+        if small_signal_initial_wait:
+            return result(
+                'SMALL_SIGNAL_TRACK_CONFIRMING',
+                True, 0., 'WAITING_SIGNAL'
+            )
+
+        if (a.get('inferred') == 'shared_head' and speed <= .08
+                and not small_signal_approach
+                and self.current_link == a['controlled_link_id']
+                and follows_connector(a, getattr(self, 'local_points', None))
+                and (
+                    not red
+                    or source is None
+                    or not context.get('route_association_verified')
+                    or not context.get('camera_binding_verified')
+                    or context['distance_to_stopline_m']
+                        - a['front_offset_m'] - a['buffer_m'] <= .25
+                )):
+            # Do not restart a stationary vehicle on an unconfirmed phase.
+            self.stop_latched = True
+        correction = self.map_stop_distance(
+            now=now,
+            reference_distance=context['distance_to_stopline_m'],
+            front_offset=a['front_offset_m'], buffer=a['buffer_m'])
         context.update(correction,red_confirmed=red)
         distance = correction['final_stop_distance']
         # Latch within the stop target's position tolerance so small pose
         # changes after a restart cannot command creep against a red signal.
         # Keep the original feasibility test, with additional PID tracking
         # reserve in the approach command before the final stop buffer.
-        reserve = .7 if context.get('association_mode') == MAP_MODE else 0.
-        cap = 0. if self.stop_latched or distance <= .25 else stop_speed_cap(distance,decel,reaction+reserve)
+        reserve = 1.4 if context.get('association_mode') == MAP_MODE else 0.
+        confirming = (self.camera_first_unreviewed and allowed and source is not None
+                      and speed > .08 and distance >= required and not self.stop_latched)
+        tolerance = 0. if confirming else .25
+        cap = 0. if self.stop_latched or distance <= tolerance else stop_speed_cap(distance,decel,reaction+reserve)
+        if small_signal_approach:
+            cap = min(cap, 5.0)
+
         self.stop_latched = cap <= .05
         reason = {'right':'RIGHT_CROSSING_CLEARANCE_UNVERIFIED',
                   'unknown':'MOVEMENT_UNVERIFIED'}.get(movement)

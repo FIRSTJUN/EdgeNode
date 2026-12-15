@@ -56,3 +56,16 @@ def test_weak_arrow_component_is_independent_of_neighboring_slot(left_edge, isol
     assert result['reason'] == 'WEAK_LAMP'
     assert result['weak_slots'] == ['left_arrow']
     assert result['isolated_arrow'] is isolated
+
+
+def test_native_inspection_before_camera_coordinate_conversion():
+    from edgenode_recognition.traffic_light_detector import inspect_frame
+
+    frame = np.full((960, 1280, 3), 19, dtype=np.uint8)
+    frame[:80, :120] = image((3,))
+    row = dict(BOX)
+    small = inspect_frame(frame, [row], HORIZONTAL_RYLG, native=True)
+    assert small.shape == (480, 640, 3)
+    assert row['lamp_evidence']['valid'] and row['lamp_evidence']['lamps']['green']
+    assert [row[k] for k in ('x', 'y', 'w', 'h')] == [30., 20., 32., 9.]
+    assert inspect_lamps(small, row, HORIZONTAL_RYLG)['reason'] == 'INSUFFICIENT_RESOLUTION_OR_ASPECT'

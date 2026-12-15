@@ -101,8 +101,9 @@ class SignalControl:
 
     def decision(self, *, route, progress, speed_kmh, speed_stamp, now,
                  heading_diff, waypoints, ego_yaw, current_link=None, map_distance=None,
-                 path_verified=None, camera_pose=None):
+                 path_verified=None, camera_pose=None, local_points=None):
         self.gate.camera_pose = camera_pose
+        self.gate.local_points = local_points if path_verified else None
         fresh_speed = (finite(speed_stamp) and 0 <= now - speed_stamp <= 600_000_000
                        and finite(speed_kmh))
         speed = speed_kmh / 3.6 if fresh_speed else None
@@ -141,6 +142,8 @@ class SignalControl:
                                 signal_speed_cap_kmh=0., straight_trial_blocker=reason)
             else:
                 decision['validation_limit_kmh'] = 50.0
+        if 'entry_cap_kmh' in decision:
+            decision['validation_limit_kmh'] = min(decision['validation_limit_kmh'], decision['entry_cap_kmh'])
         return decision
 
     def road_limit(self, decision, now, speed):

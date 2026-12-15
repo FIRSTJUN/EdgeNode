@@ -47,10 +47,44 @@ def classify_road(frame):
     return raw_label, red_ratio, gray_ratio, (x1, y1, x2, y2)
 
 
+def plain_pavement(frame, rect):
+    """Reject dark shadows, bright stripes and red remnants in the exit ROI."""
+    x1, y1, x2, y2 = rect
+    if x2 <= x1 or y2 <= y1:
+        return False
+    hsv = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
+    sat, value = hsv[:, :, 1], hsv[:, :, 2]
+    neutral = (sat <= 55) & (value >= 65) & (value <= 210)
+    # Ignore isolated white arrows in the contrast estimate, but reject
+    # crosswalk bars, shadows and saturated pavement on either side.
+    red = ((hsv[:, :, 0] <= 18) | (hsv[:, :, 0] >= 170)) & (sat >= 70)
+    if red.mean() > .02 or not neutral.any() or (value < 65).mean() > .05:
+        return False
+    # Require road in both halves and reject transverse markings.
+    return (all(part.mean() >= .65 for part in np.array_split(neutral, 2, axis=1))
+            and neutral.mean(axis=1).min() >= .35
+            and np.percentile(value[neutral], 95) - np.percentile(value[neutral], 5) < 70)
+
+
+def pavement_observation(frame):
+    label, red, gray, rect = classify_road(frame)
+    if label == 'RED':
+        x1, y1, x2, y2 = rect
+        # Low-light color casts are inconclusive, including during an exit.
+        if np.median(frame[y1:y2, x1:x2].max(axis=2)) < 65:
+            return 'UNKNOWN', red, gray, rect
+        return label, red, gray, rect
+    # Near ego lane only, above the hood. Preserve the original RED entry ROI.
+    h, w = frame.shape[:2]
+    rect = (int(.36*w), int(.485*h), int(.64*w), int(.575*h))
+    return ('GRAY' if plain_pavement(frame, rect) else 'UNKNOWN'), red, gray, rect
+
+
 class SchoolZoneRoadNode(Node):
     def __init__(self):
         super().__init__('school_zone_road_node')
         self.declare_parameter('camera_topic', '/camera/image/compressed')
+        self.pavement_exit = self.declare_parameter('morai_pavement_exit', False).value
         topic = self.get_parameter('camera_topic').value
         self.sub = self.create_subscription(
             CompressedImage, topic, self.on_image, qos_profile_sensor_data
@@ -58,6 +92,8 @@ class SchoolZoneRoadNode(Node):
         self.state_pub = self.create_publisher(
             String, '/perception/road_color/state', 10
         )
+        self.dark_pub = self.create_publisher(Int64, '/perception/road_color/dark_stamp', 10)
+        self.gray_pub = self.create_publisher(Float32, '/perception/road_color/gray_ratio', 10)
         self.red_pub = self.create_publisher(
             Float32, '/perception/road_color/red_ratio', 10
         )
@@ -98,7 +134,12 @@ class SchoolZoneRoadNode(Node):
             self.get_logger().warning('Camera image decoding failed', throttle_duration_sec=2.0)
             return
 
-        raw_label, red_ratio, gray_ratio, (x1, y1, x2, y2) = classify_road(frame)
+        observe = pavement_observation if self.pavement_exit else classify_road
+        raw_label, red_ratio, gray_ratio, (x1, y1, x2, y2) = observe(frame)
+        if self.pavement_exit:
+            road = frame[y1:y2, x1:x2]
+            dark = road.size and np.median(road.max(axis=2)) < 65
+            self.dark_pub.publish(Int64(data=stamp if dark else 0))
         self.history.append(raw_label)
         counts = Counter(self.history)
         # Stable decision only after at least five of the latest seven agree.
@@ -106,7 +147,10 @@ class SchoolZoneRoadNode(Node):
                  next((label for label, count in counts.items()
                        if count >= 5 and label != 'UNKNOWN'), 'UNKNOWN'))
 
+        if self.pavement_exit and state == 'GRAY' and raw_label != 'GRAY':
+            state = 'UNKNOWN'
         self.state_pub.publish(String(data=state))
+        self.gray_pub.publish(Float32(data=gray_ratio))
         self.red_pub.publish(Float32(data=red_ratio))
         if state != self.last_state:
             self.get_logger().info(

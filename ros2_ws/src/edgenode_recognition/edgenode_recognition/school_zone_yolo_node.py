@@ -13,6 +13,29 @@ from std_msgs.msg import Int64, Bool
 from ultralytics import YOLO
 
 
+def sign_score(frame, boxes):
+    """Exclude paired overhead dark panels with blue-green illumination only."""
+    h, w = frame.shape[:2]
+    panels = {}
+    for i, (x, y, right, bottom, score) in enumerate(boxes):
+        dx, dy = right-x, bottom-y
+        if not (0 < dy < .12*h and .55*dy <= dx <= 1.4*dy and bottom < .20*h):
+            continue
+        roi = frame[max(0,int(y)):int(bottom), max(0,int(x)):int(right)]
+        if not roi.size:
+            continue
+        hue, sat, value = cv2.split(cv2.cvtColor(roi, cv2.COLOR_BGR2HSV))
+        red = ((hue < 15) | (hue > 165)) & (sat > 90) & (value > 95)
+        lit = (hue >= 35) & (hue <= 115) & (sat > 60) & (value > 100)
+        if (value < 100).mean() > .75 and red.mean() < .02 and lit.mean() > .01:
+            panels[i] = (x, bottom, dx)
+    excluded = {i for i, (x, y, width) in panels.items()
+                for j, (u, v, size) in panels.items()
+                if i != j and 2*width < abs(x-u) < 7*width
+                and abs(y-v) < width and .65 < size/width < 1.5}
+    return max((box[4] for i, box in enumerate(boxes) if i not in excluded), default=0.0)
+
+
 class SchoolZoneYOLONode(Node):
 
     def __init__(self):
@@ -33,6 +56,8 @@ class SchoolZoneYOLONode(Node):
             qos_profile_sensor_data
         )
 
+        self.pavement_exit = self.declare_parameter('morai_pavement_exit', False).value
+        self.clear_pub = self.create_publisher(Int64, '/perception/school_zone/sign_clear_stamp', 10)
         self.sign_pub = self.create_publisher(
             Bool,
             '/perception/school_zone/sign_detected',
@@ -103,10 +128,18 @@ class SchoolZoneYOLONode(Node):
             verbose=False
         )[0]
 
-        detected = len(result.boxes) > 0
+        score = float(result.boxes.conf.max()) if len(result.boxes) else 0.0
+        if self.pavement_exit:
+            boxes = [row[:5] for row in result.boxes.data.tolist()]
+            score = sign_score(frame, boxes)
+            if self.get_clock().now().nanoseconds - source > 500_000_000:
+                self.history.clear()
+                return
+            self.clear_pub.publish(Int64(data=0 if score else source))
+        detected = score > 0
 
         # 최근 5프레임 인식 결과 저장
-        self.history.append(float(result.boxes.conf.max()) if detected else 0.0)
+        self.history.append(score)
 
         if detected:
             self.missing_frames = 0

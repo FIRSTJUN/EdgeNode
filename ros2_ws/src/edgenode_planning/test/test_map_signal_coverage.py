@@ -72,3 +72,29 @@ def test_projected_head_rejects_overlapping_directions():
     assert projected_head(entry, (0., 0., 0.)) == .5
     entry['nearby_heads'].append(dict(id='other', xy=[45., 2.]))
     assert projected_head(entry, (0., 0., 0.)) is None
+
+
+@pytest.mark.parametrize('conflict', [False, True])
+def test_single_lane_shared_motor_head_requires_unique_owner(tmp_path, conflict):
+    (tmp_path / 'global_info.json').write_text(json.dumps(dict(local_origin_in_global=[0, 0, 0])))
+    links = [dict(idx='in', from_node_idx='start', to_node_idx='stop',
+                  ngii=dict(LinkType='6', LaneNo='1'), points=[[0, 0], [18, 0]])]
+    for name, end in [('straight', [48, 0]), ('turn', [25, -25])]:
+        links.append(dict(idx=name, from_node_idx='stop', to_node_idx=name,
+                          ngii=dict(LinkType='1'), points=[[18, 0], end]))
+    (tmp_path / 'link_set.json').write_text(json.dumps(links))
+    with shapefile.Writer(str(tmp_path / 'B2_SURFACELINEMARK')) as layer:
+        layer.field('Kind', 'C')
+        layer.field('ID', 'C')
+        layer.line([[[18, -2], [18, 2]]])
+        layer.record('530', 'line')
+    with shapefile.Writer(str(tmp_path / 'C1_TRAFFICLIGHT')) as layer:
+        for key in ('ID', 'LinkID', 'Type'):
+            layer.field(key, 'C')
+        layer.field('Ref_Lane', 'N')
+        layer.point(26, -1)
+        layer.record('head', 'turn', '1', 1)
+        layer.point(26, 2)
+        layer.record('second', 'turn', '2' if conflict else '11', 1)
+    limits = road_limits(tmp_path, tmp_path)
+    assert (('in', 'straight') in limits.shared_heads) == (not conflict)
