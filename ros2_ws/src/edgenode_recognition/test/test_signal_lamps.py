@@ -69,3 +69,31 @@ def test_native_inspection_before_camera_coordinate_conversion():
     assert row['lamp_evidence']['valid'] and row['lamp_evidence']['lamps']['green']
     assert [row[k] for k in ('x', 'y', 'w', 'h')] == [30., 20., 32., 9.]
     assert inspect_lamps(small, row, HORIZONTAL_RYLG)['reason'] == 'INSUFFICIENT_RESOLUTION_OR_ASPECT'
+
+
+@pytest.mark.parametrize('case', ['round', 'arrow', 'both', 'red', 'yellow', 'speck',
+                                  'wrong_label', 'low_contrast', 'layout', 'clipped'])
+def test_native_small_head_requires_isolated_round_green(case):
+    from edgenode_recognition.traffic_light_detector import inspect_frame
+
+    frame = np.full((960, 1280, 3), 20, dtype=np.uint8)
+    row = dict(label='green', x=100, y=50, w=18, h=6)
+    frame[49:52, 105:108] = (0, 220, 0)
+    if case in ('arrow', 'both'):
+        frame[49:52, 101:104] = (0, 220, 0)
+        if case == 'arrow':
+            frame[49:52, 105:108] = 20
+    if case in ('red', 'yellow'):
+        frame[49:52, 92:95] = (0, 0 if case == 'red' else 220, 220)
+    if case == 'speck':
+        frame[49:51, 105:108] = 20
+    if case == 'low_contrast':
+        frame[:] = np.maximum(frame, 124)
+    if case == 'wrong_label':
+        row['label'] = 'left_green'
+    if case == 'clipped':
+        row['x'] = 6
+    inspect_frame(frame, [row], 'unknown' if case == 'layout' else HORIZONTAL_RYLG, native=True)
+    evidence = row['lamp_evidence']
+    assert not evidence['valid']
+    assert ('native_round_green' in evidence) == (case == 'round')

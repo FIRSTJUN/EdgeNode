@@ -98,3 +98,61 @@ def test_single_lane_shared_motor_head_requires_unique_owner(tmp_path, conflict)
         layer.record('second', 'turn', '2' if conflict else '11', 1)
     limits = road_limits(tmp_path, tmp_path)
     assert (('in', 'straight') in limits.shared_heads) == (not conflict)
+
+
+@pytest.mark.parametrize('case', ['foreign', 'unknown_owner', 'crossing', 'local_line', 'junction', 'mixed'])
+def test_exit_road_near_foreign_lamp(tmp_path, case):
+    (tmp_path / 'global_info.json').write_text(json.dumps(dict(local_origin_in_global=[0, 0, 0])))
+
+    def link(name, kind, start, end, points):
+        return dict(idx=name, ngii=dict(LinkType=kind), from_node_idx=start,
+                    to_node_idx=end, points=points)
+
+    links = [
+        link('entry', '1', 'a', 'b', [[-15, 0], [0, 0]]),
+        link('exit', '6', 'b', 'c', [[0, 0], [25, 0]]),
+        link('road', '1' if case == 'junction' else '6', 'c', 'd', [[25, 0], [45, 0]]),
+        link('other', '1', 'u', 'v', [[5, 6], [5, -6] if case == 'crossing' else [-10, 6]]),
+    ]
+    (tmp_path / 'link_set.json').write_text(json.dumps(links))
+    with shapefile.Writer(str(tmp_path / 'B2_SURFACELINEMARK')) as layer:
+        layer.field('Kind', 'C')
+        layer.field('ID', 'C')
+        layer.line([[[5, 4], [5, 8]]])
+        layer.record('530', 'other_line')
+        if case == 'local_line':
+            layer.line([[[22, -2], [22, 2]]])
+            layer.record('530', 'local')
+    with shapefile.Writer(str(tmp_path / 'C1_TRAFFICLIGHT')) as layer:
+        for field in ('ID', 'LinkID', 'Type'):
+            layer.field(field, 'C')
+        layer.point(.5, 6)
+        layer.record('lamp', 'missing' if case == 'unknown_owner' else 'other', '1')
+        if case == 'mixed':
+            layer.point(10, 4)
+            layer.record('extra', 'unknown', '1')
+    limits = road_limits(tmp_path, tmp_path)
+    assert (limits['exit'] is None) == (case == 'foreign')
+
+
+@pytest.mark.parametrize('extra_line', [False, True])
+def test_connector_origin_head_requires_clear_interior(tmp_path, extra_line):
+    (tmp_path / 'global_info.json').write_text(json.dumps(dict(local_origin_in_global=[0, 0, 0])))
+    (tmp_path / 'link_set.json').write_text(json.dumps([
+        dict(idx='connector', ngii=dict(LinkType='1'), points=[[0, 0], [20, 0]])]))
+    with shapefile.Writer(str(tmp_path / 'B2_SURFACELINEMARK')) as layer:
+        layer.field('Kind', 'C')
+        layer.field('ID', 'C')
+        layer.line([[[0, -2], [0, 2]]])
+        layer.record('530', 'origin')
+        if extra_line:
+            layer.line([[[16, -2], [16, 2]]])
+            layer.record('530', 'inside')
+    with shapefile.Writer(str(tmp_path / 'C1_TRAFFICLIGHT')) as layer:
+        for field in ('ID', 'LinkID', 'Type'):
+            layer.field(field, 'C')
+        layer.point(6, 0)
+        layer.record('lamp', 'connector', '1')
+    limits = road_limits(tmp_path, tmp_path)
+    assert limits.connector_origin_lines == ({} if extra_line else {'connector': 'origin'})
+    assert 'connector' not in limits.clear_connector_interiors

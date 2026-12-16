@@ -84,7 +84,7 @@ def route_stopline_candidates(route, road_limits):
 
 
 def physical_stopline_for_link(
-        points, incoming, outgoing, road_limits):
+        points, incoming, outgoing, road_limits, *, geometry_only=False):
     """Identify a physical line without granting passage."""
 
     if not outgoing:
@@ -111,24 +111,21 @@ def physical_stopline_for_link(
 
     heads = marking['signal_candidates']
 
-    if len(heads) != 1:
-        return None
+    verified_head = (
+        len(heads) == 1
+        and not marking['unresolved_heads']
+        and heads[0].get('id')
+        and heads[0].get('owner_line') == line_id
+        and heads[0].get('link_id') in (incoming, outgoing)
+    )
 
-    if marking['unresolved_heads']:
-        return None
-
-    head = heads[0]
-
-    if head.get('owner_line') != line_id:
-        return None
-
-    if head.get('link_id') not in (incoming, outgoing):
+    if not verified_head and not geometry_only:
         return None
 
     return dict(
         stop_line_id=line_id,
         offset_m=hit['arc_m'],
-        signal_id=head['id'],
+        signal_id=heads[0]['id'] if verified_head else None,
         route_heading_rad=hit['route_heading_rad'],
     )
 
@@ -172,6 +169,14 @@ def map_associations(config, route, road_limits=None, *, camera_first=False):
             inferred = getattr(road_limits, 'movements', {}).get((incoming, outgoing))
             if camera_first and not inferred:
                 inferred = getattr(road_limits, 'shared_heads', {}).get((incoming, outgoing))
+            if camera_first and not inferred and outgoing and last > first:
+                group = getattr(road_limits, 'route_heads', {}).get((incoming, outgoing))
+                if group:
+                    start, end = ranges[index+1]
+                    dx, dy = (b-a for a, b in zip(points[last-1][:2], points[last][:2]))
+                    movement, _ = connector_geometry(math.atan2(dy, dx), points[start:end+1])
+                    if movement in ('straight', 'left'):
+                        inferred = group
             if inferred:
                 marking = dict(inferred, camera_roi=config['ego_roi'])
         if marking is None:
@@ -210,12 +215,16 @@ def map_associations(config, route, road_limits=None, *, camera_first=False):
                                 stop_arc_m=min(stations[last], stations[first]+offset),
                                 front_offset_m=policy['front_offset_m'],
                                 buffer_m=policy['reference_stop_margin_m']))
-            if camera_first and reason == 'UNREVIEWED_SIGNAL_LINK':
+            if camera_first and reason in (
+                'UNREVIEWED_SIGNAL_LINK',
+                'UNREVIEWED_SIGNAL_MOVEMENT',
+            ):
                 physical = physical_stopline_for_link(
                     points[first:last + 1],
                     incoming,
                     outgoing,
                     road_limits,
+                    geometry_only=(turn == 'right'),
                 )
 
                 if physical is not None:
@@ -235,6 +244,7 @@ def map_associations(config, route, road_limits=None, *, camera_first=False):
                 # a mapped right-turn connector without another stopline.
                 if (
                     entries[-1].get('physical_stopline_id')
+                    and entries[-1].get('physical_signal_id')
                     and turn == 'right'
                     and outgoing
                     and outgoing not in controlled
@@ -261,6 +271,17 @@ def map_associations(config, route, road_limits=None, *, camera_first=False):
                 line = getattr(road_limits, 'approach_lines', {}).get((incoming, outgoing))
                 if line and turn == 'straight':
                     entries[-1].update(approach_line_id=line, marking_arc_m=stations[last])
+                boundary = entries[-1]
+                # A missing public stop_line_id alone does not imply a virtual
+                # boundary. Preserve even ambiguous physical route crossings.
+                if not boundary.get('approach_line_id'):
+                    if (index == 0 and first == 0 and boundary.get('physical_stopline_id')
+                            and boundary['stop_arc_m'] == 0.):
+                        boundary['origin_link_end_arc_m'] = stations[last]
+                    elif not boundary.get('physical_stopline_id') and not any(
+                            stations[first] <= row['stop_arc_m'] <= stations[last]
+                            for row in physical_lines):
+                        boundary['search_link_end_arc_m'] = stations[last]
                 # Keep downstream reviewed lines available when this candidate is deferred.
                 continue
             break
@@ -302,7 +323,7 @@ def map_associations(config, route, road_limits=None, *, camera_first=False):
                      front_offset_m=policy['front_offset_m'], buffer_m=policy['reference_stop_margin_m'],
                      clearance_m=0., approach_m=policy['approach_m'], max_heading_error_deg=45.)
         if inferred:
-            if inferred['kind'] == 'shared_head':
+            if inferred['kind'] in ('shared_head', 'route_heads'):
                 entry['connector_points'] = points[next_first:next_last+1]
             entry.update(inferred=inferred['kind'], nearby_heads=inferred['nearby_heads'],
                          distant_heads=inferred['distant_heads'],

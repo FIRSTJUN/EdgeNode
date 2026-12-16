@@ -203,7 +203,7 @@ class PlanningNode(Node):
             self.signal_control = SignalControl(self.get_parameter('traffic_light_associations_file').value,
                 mgeo_dir=self.get_parameter('mgeo_dir').value,
                 boundary_dir=self.get_parameter('traffic_light_hdmap_dir').value,
-                require_lamp_fusion=True, morai_straight_speed_trial=straight_trial,
+                require_lamp_fusion=False, morai_straight_speed_trial=straight_trial,
                 morai_straight_sign_trial=self.straight_sign_trial,
                 reviewed_clear_speed_kmh=self.get_parameter('reviewed_clear_speed_kmh').value)
             gate = self.signal_control.gate

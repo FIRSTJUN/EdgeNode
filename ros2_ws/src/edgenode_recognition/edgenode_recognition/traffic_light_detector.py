@@ -22,7 +22,7 @@ from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 
 
-from .signal_lamps import inspect_lamps
+from .signal_lamps import inspect_lamps, native_round_green
 
 
 def intersection_view(frame):
@@ -82,6 +82,10 @@ def inspect_frame(frame, detections, layout, *, native=False):
         if layout:
             start = time.perf_counter()
             detection['lamp_evidence'] = inspect_lamps(frame, detection, layout)
+            if native and detection['lamp_evidence']['reason'] == 'INSUFFICIENT_RESOLUTION_OR_ASPECT':
+                extra = native_round_green(frame, detection)
+                if extra:
+                    detection['lamp_evidence']['native_round_green'] = extra
             detection['lamp_evidence']['processing_ms'] = (time.perf_counter()-start)*1000
         if native:
             for field in ('x', 'y', 'w', 'h'):

@@ -85,3 +85,40 @@ def inspect_lamps(frame, detection, layout):
     if not any(lamps.values()) or sum(lamps[key] for key in ('red', 'yellow', 'green')) > 1:
         return dict(evidence, reason='DARK_OR_INCONSISTENT_LAMPS', component_areas=areas)
     return dict(evidence, valid=True, reason='OBSERVED', component_areas=areas)
+
+
+def native_round_green(frame, detection):
+    """Check only the rightmost circular lamp on a small native RYLG crop.
+
+    No resizing or inferred arrow. Reject stray light, ambiguous slots,
+    clipped housings and isolated pixels before returning positive evidence.
+    """
+    x, y, w, h = (detection[k] for k in ('x', 'y', 'w', 'h'))
+    if (frame.shape != (960, 1280, 3) or detection.get('label') != 'green'
+            or not 17 <= w < 40 or h < 5 or not 2.8 <= w/h <= 4.5):
+        return None
+    l, t, r, b = math.floor(x-w/2), math.floor(y-h/2), math.ceil(x+w/2), math.ceil(y+h/2)
+    if not (0 < l < r < 1280 and 0 < t < b < 960):
+        return None
+    crop = frame[t:b, l:r]
+    hue, sat, val = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    lit = (sat >= 75) & (val >= 125)
+    green = lit & (hue >= 40) & (hue <= 96)
+    if np.any(lit & ~green) or np.any(green[:, :int(.75*w)]):
+        return None
+    count, _, stats, centers = cv2.connectedComponentsWithStats(green.astype(np.uint8), connectivity=8)
+    if count != 2:
+        return None
+    _, _, width, height, area = stats[1]
+    cx, cy = centers[1]
+    if not (area >= max(9, .06*w*h) and min(width, height) >= 3
+            and .65 <= width/height <= 1.5 and .80 <= (l+cx-x)/w+.5 <= .95
+            and abs(t+cy-y) <= .22*h):
+        return None
+    # Verify the dark body behind all three unlit slots, including the arrow.
+    body = val[round(y-t-.24*h):round(y-t+.24*h)+1, :int(.75*w)]
+    if not body.size or np.max(body) >= 125 or np.mean(val[green]) - np.mean(body) < 100:
+        return None
+    return dict(layout=HORIZONTAL_RYLG, valid=True, reason='NATIVE_ROUND_GREEN',
+                lamps=dict(red=False, yellow=False, left_arrow=False, green=True),
+                component_area=int(area))

@@ -7,7 +7,9 @@ class MapCoverage(dict):
     def __init__(self):
         super().__init__()
         self.shared_heads = {}
+        self.route_heads = {}
         self.clear_connector_interiors = set()
+        self.connector_origin_lines = {}
         self.movements = {}
         self.approach_lines = {}
 
@@ -112,12 +114,22 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
         key = link['idx']
         # A route can start partway through a connector. Its zero-station
         # search boundary is behind the car only if no further line exists.
-        if link['ngii']['LinkType'] == '1' and key not in bound:
+        if link['ngii']['LinkType'] == '1':
             shape = LineString([p[:2] for p in link['points']])
+            nearby_lines = markings.query(shape, predicate='dwithin', distance=2.)
             if (shape.is_simple and shape.length > 0 and all(
                     shape.project(nearest_points(shape, lines[j])[0]) < .05
-                    for j in markings.query(shape, predicate='dwithin', distance=2.))):
-                limits.clear_connector_interiors.add(key)
+                    for j in nearby_lines)):
+                if key not in bound:
+                    limits.clear_connector_interiors.add(key)
+                elif len(nearby_lines) == 1:
+                    # A head on a connector may govern its entrance. Keep that
+                    # physical line distinct from an anonymous search boundary.
+                    origin = line_ids[nearby_lines[0]]
+                    linked = [h for h in records if h['link_id'] == key]
+                    if (origin and line_ids.count(origin) == 1 and len(linked) == 1
+                            and linked[0]['id'] and linked[0].get('owner_line') == origin):
+                        limits.connector_origin_lines[key] = origin
         # Only ordinary roads qualify. Never infer connector permission.
         if link['ngii']['LinkType'] != '6' or key in bound:
             continue
@@ -139,9 +151,26 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
             stops.append(road.project(nearest_points(road, lines[i])[0]))
         # A nearby head without a known governing line is not evidence of clearance.
         first_marking = min(stops, default=None)
+        # On a connector exit continuing onto an ordinary road, a nearby
+        # lamp can face a different approach. Exclude it only with positive
+        # ownership and separation evidence, never on an empty image alone.
+        incoming = arrivals.get(link.get('from_node_idx'), [])
+        onward = starts.get(link.get('to_node_idx'), [])
+        exit_road = (first_marking is None and link.get('from_node_idx') and link.get('to_node_idx')
+                     and any(r['ngii']['LinkType'] == '1' for r in incoming)
+                     and onward and all(r['ngii']['LinkType'] == '6' for r in onward))
         for i in signals.query(road, predicate='dwithin', distance=12.):
             station = road.project(heads[i])
             if station > 0.:  # Heads behind the link origin belong to the prior approach.
+                head = records[i]
+                if (exit_road and head['id'] and head['type'] in ('1', '2')
+                        and head.get('owner_line') and line_ids.count(head['owner_line']) == 1):
+                    owner = by_id[head['link_id']]
+                    connector = LineString([p[:2] for p in owner['points']])
+                    if (connector.is_simple and connector.length > 0.
+                            and road.distance(connector) > 2.
+                            and road.distance(heads[i]) > 2.):
+                        continue
                 stops.append(max(0., station - 40.))
         if not all(map(isfinite, stops)):
             continue
@@ -199,6 +228,17 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
                     id=at_end[0], xy=list(line.coords), kind='shared_head',
                     signal_candidates=motors, distant_heads=[],
                     nearby_heads=[h for h in nearby if h['type'] in ('1', '2')])
+            # Multiple vehicle heads can govern one directed connector.
+            # Never pool siblings merely because they share a stop marking.
+            owned = [h for h in motors if h['link_id'] == branch['idx']]
+            if (len(owned) > 1 and len({h['id'] for h in owned}) == len(owned)
+                    and not limits.stopline_index[at_end[0]]['unresolved_heads']
+                    and all(h['id'] and h.get('owner_line') == at_end[0]
+                            and h['type'] in ('1', '2') and h in nearby for h in owned)
+                    and not any(h['link_id'] == key for h in motors)):
+                limits.route_heads[key, branch['idx']] = dict(
+                    id=at_end[0], xy=list(line.coords), kind='route_heads',
+                    signal_candidates=owned, nearby_heads=nearby, distant_heads=[])
             if (len(relevant) == 1 and relevant[0]['type'] in ('1', '2') and relevant[0]['id']
                     and all(road.distance(Point(h['xy'])) > 12. or road.project(Point(h['xy'])) == 0.
                             or road.length - road.project(Point(h['xy'])) < 2. for h in records)):
@@ -333,10 +373,12 @@ def projected_head(entry, pose, box_width=None):
     if pose is None or not all(math.isfinite(v) for v in pose):
         return None
     x, y, yaw = pose
-    # Camera-1 is 1.85 m forward of the localization reference (K-City mount).
-    if entry.get('inferred') == 'shared_head':
-        x += 1.85*math.cos(yaw)
-        y += 1.85*math.sin(yaw)
+
+    # Camera-1 extrinsic translation relative to localization reference.
+    # Apply consistently to direct_head and shared_head projections.
+    camera_forward_offset = 1.85
+    x += camera_forward_offset * math.cos(yaw)
+    y += camera_forward_offset * math.sin(yaw)
     target, others = None, []
     for head in entry['nearby_heads']:
         dx, dy = head['xy'][0] - x, head['xy'][1] - y

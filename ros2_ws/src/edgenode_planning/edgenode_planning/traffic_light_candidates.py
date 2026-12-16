@@ -132,7 +132,19 @@ class TrafficLightCandidateSelector:
         second = ranked[1]['score'] if len(ranked) > 1 else None
         margin = best['score'] - second if second is not None else None
         diagnostics.update(selected_score=best['score'], second_best_score=second, ambiguity_margin=margin)
-        if directional:
+        if directional and association.get('yolo_only_trial') is True:
+            movement = association.get('movement')
+            allowed_classes = {
+                'straight': {'green', 'left_green'},
+                'left': {'left_green', 'left_red'},
+            }.get(movement, set())
+
+            permissions = {
+                row['class_name'] in allowed_classes
+                for row in ranked
+            }
+            ambiguous = len(permissions) > 1
+        elif directional:
             ambiguous = len(ranked) > 1 and (
                 association.get('unanimous_signal_group') is not True
                 or any(row['class_name'] != best['class_name'] for row in ranked))
