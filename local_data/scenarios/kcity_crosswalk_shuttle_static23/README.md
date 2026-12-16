@@ -1,7 +1,7 @@
 # K-City 횡단보도 왕복 시나리오
 
 현재 저장 구성에는 라바콘 5개, 제한속도 표지판 1개,
-고정 K7 2대와 보행자 1명이 포함된다. 공사차량과 목재 상자는 제외했다.
+고정 K7 2대, 보행자 1명과 반복 주행 K7 1대가 포함된다. 공사차량과 목재 상자는 제외했다.
 
 사용자가 배치한 `Man1` 보행자(actor `4`)를 현재 횡단보도에서 왕복시키고,
 양쪽 끝에서 각각 10초간 대기한다. 이동 속도는 1.0 m/s이며 중지할 때까지 반복한다.
@@ -14,6 +14,13 @@
 실제 속도가 0.01 m/s를 넘은 차량만 저장 좌표로 복원하고 정지 설정을 다시 적용한다.
 Ego는 제어하지 않는다.
 
+반복 차량 `saved_overtake_k7_10kph`는 장애물 3 이후의 기본 경로 중심
+`A219BS010314`에서 대기한다. Ego가 시작점 65~95 m 전방 범위에 같은 방향으로
+접근하면 MORAI 네이티브 AI를 한 번 활성화해 10 km/h로 출발하고,
+`A219BS010301`의 저장된 끝점까지 147 m를 이동한 뒤 정지한다. Ego가 끝점보다
+100 m 이상 앞서고 시작점이 비어 있을 때만 한 번 시작점으로 복원한다. 이동 중에는
+차량에 `SetTransform`을 사용하지 않는다.
+
 ## 적용 및 실행
 
 MORAI를 다시 실행하고 K-City 장면 로딩이 끝난 뒤 다음 한 줄로 전체 객체를
@@ -21,6 +28,13 @@ MORAI를 다시 실행하고 K-City 장면 로딩이 끝난 뒤 다음 한 줄�
 
 ```bash
 bash /workspace/local_data/scenarios/kcity_crosswalk_shuttle_static23/start_saved_scenario.sh
+```
+
+반복 추월 차량만 제외하려면 동일 명령 앞에 다음 환경변수를 지정한다. 이 경우
+시나리오가 소유한 반복 차량만 제거하며 정적 K7과 다른 객체는 유지한다.
+
+```bash
+KCITY_DISABLE_OVERTAKE_VEHICLE=1 bash /workspace/local_data/scenarios/kcity_crosswalk_shuttle_static23/start_saved_scenario.sh
 ```
 
 동일한 동작을 단계별로 실행하려면 다음 명령을 사용한다.

@@ -109,5 +109,36 @@
       "pause": true,
       "avoidance_side": "left"
     }
-  ]
+  ],
+  "moving_overtake_vehicle": {
+    "actor_id": "saved_overtake_k7_10kph",
+    "model_name": "2014_Kia_K7",
+    "control_mode": "morai_native_ai",
+    "velocity_kmh": 10.0,
+    "start_link_id": "A219BS010314",
+    "end_link_id": "A219BS010301",
+    "start_route_progress_m": 1668.0,
+    "end_route_progress_m": 1815.0,
+    "start": {
+      "x": 202.2847373503622,
+      "y": 1541.3342606261056,
+      "z": -0.109151926579554,
+      "yaw_deg": -89.97798827117103
+    },
+    "end": {
+      "x": 202.717699943814,
+      "y": 1394.3417433881423,
+      "z": -0.1228329792328216,
+      "yaw_deg": -89.81725134616735
+    },
+    "segment_length_m": 147.0,
+    "ego_trigger_before_start_min_m": 65.0,
+    "ego_trigger_before_start_max_m": 95.0,
+    "ego_heading_tolerance_deg": 45.0,
+    "endpoint_tolerance_m": 5.0,
+    "reset_after_ego_ahead_m": 100.0,
+    "start_clearance_m": 6.0,
+    "poll_period_seconds": 0.5,
+    "repeat_forever": true
+  }
 }

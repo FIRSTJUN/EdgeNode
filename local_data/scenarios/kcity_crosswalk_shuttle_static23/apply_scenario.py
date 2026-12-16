@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -92,6 +93,106 @@ def freeze_vehicle(actor_id):
         if reply.get('status') != 'STATUS_CODE_SUCCESS':
             raise RuntimeError(actor_id + ' ' + name + ' failed: ' + str(reply))
     return replies
+
+
+def moving_vehicle_enabled():
+    return os.environ.get('KCITY_DISABLE_OVERTAKE_VEHICLE', '0') != '1'
+
+
+def moving_vehicle_info():
+    spec = CONFIG['moving_overtake_vehicle']
+    return actor_info(spec['actor_id'], 'OBJECT_TYPE_VEHICLE')
+
+
+def moving_vehicle_distance_xy(state, point):
+    location = state['transform']['location']
+    return math.hypot(location['x'] - point['x'], location['y'] - point['y'])
+
+
+def configure_moving_vehicle_waiting(actor_id):
+    info = actor_info(actor_id, 'OBJECT_TYPE_VEHICLE')
+    replies = {
+        'pause_on': call('actor.Actor', 'SetPause', {
+            'actor_info': info, 'enable': True}),
+        'ai_off': call('actor.Actor', 'SetAI', {
+            'actor_info': info, 'enable': False}),
+        'velocity_0': call('actor.Actor', 'SetVelocity', {
+            'actor_info': info, 'velocity': 0.0}),
+        'speed_limit_0': call('actor.Actor', 'SetVehicleDynamicsSpeedLimit', {
+            'actor_info': info, 'speed_limiter': True,
+            'speed_limit': 0.0, 'reset': False}),
+        'physics_off': call('actor.Actor', 'SetPhysics', {
+            'actor_info': info, 'enable': False}),
+    }
+    for name, reply in replies.items():
+        if reply.get('status') != 'STATUS_CODE_SUCCESS':
+            raise RuntimeError(actor_id + ' ' + name + ' failed: ' + str(reply))
+    return replies
+
+
+def ensure_moving_vehicle(states):
+    """Place the scenario-owned K7 at its saved start, paused for a new run."""
+    spec = CONFIG['moving_overtake_vehicle']
+    actor_id = spec['actor_id']
+    start = spec['start']
+    existing = states.get(actor_id)
+    if existing is not None:
+        if existing['actor_info']['object_type'] != 'OBJECT_TYPE_VEHICLE':
+            raise RuntimeError(actor_id + ' is not a vehicle')
+        model = call('actor.Actor', 'GetOptionName',
+                     existing['actor_info']).get('value')
+        if model != spec['model_name']:
+            raise RuntimeError(actor_id + ' model mismatch: ' + str(model))
+        if moving_vehicle_distance_xy(existing, start) <= 0.10:
+            return {'status': 'EXISTING_AT_START_REFROZEN',
+                    'waiting_replies': configure_moving_vehicle_waiting(actor_id)}
+        ego = states.get('Ego')
+        if ego is not None:
+            ego_location = ego['transform']['location']
+            if min(math.hypot(ego_location['x'] - start['x'],
+                              ego_location['y'] - start['y']),
+                   moving_vehicle_distance_xy(ego, spec['end'])) < 120.0:
+                raise RuntimeError(
+                    actor_id + ' reset refused while Ego is near the segment')
+        reply = call('actor.Actor', 'DestroyActor', moving_vehicle_info())
+        if reply.get('status') != 'STATUS_CODE_SUCCESS':
+            raise RuntimeError(actor_id + ' recreate destroy failed: ' + str(reply))
+        states = inventory()
+    for state in states.values():
+        if state['actor_info']['id']['value'] == 'Ego':
+            continue
+        if moving_vehicle_distance_xy(state, start) < spec['start_clearance_m']:
+            raise RuntimeError(actor_id + ' start is occupied')
+    request = {
+        'spawn_info': {
+            'actor_info': moving_vehicle_info(),
+            'transform': {
+                'location': {key: start[key] for key in ('x', 'y', 'z')},
+                'rotation': {'z': start['yaw_deg']},
+            },
+            'model_name': spec['model_name'],
+            'label': actor_id,
+        },
+        'velocity': 0.0,
+        'pause': True,
+    }
+    reply = call('actor.Actor', 'SpawnVehicle', request)
+    if reply.get('status') != 'STATUS_CODE_SUCCESS':
+        observed = inventory().get(actor_id)
+        if observed is None or moving_vehicle_distance_xy(observed, start) > 0.10:
+            raise RuntimeError('moving SpawnVehicle failed: ' + str(reply))
+    return {'spawn_reply': reply,
+            'waiting_replies': configure_moving_vehicle_waiting(actor_id)}
+
+
+def remove_disabled_moving_vehicle(states):
+    spec = CONFIG['moving_overtake_vehicle']
+    if spec['actor_id'] not in states:
+        return {'status': 'ALREADY_ABSENT'}
+    reply = call('actor.Actor', 'DestroyActor', moving_vehicle_info())
+    if reply.get('status') != 'STATUS_CODE_SUCCESS':
+        raise RuntimeError('disabled moving vehicle removal failed: ' + str(reply))
+    return {'status': 'REMOVED_BY_DISABLE_OPTION', 'reply': reply}
 
 
 def ensure_static_vehicle(spec, states):
@@ -226,6 +327,11 @@ def main():
     for spec in CONFIG['static_vehicles']:
         replies[spec['actor_id']] = ensure_static_vehicle(spec, before)
         before = inventory()
+    if moving_vehicle_enabled():
+        replies['moving_overtake_vehicle'] = ensure_moving_vehicle(before)
+    else:
+        replies['moving_overtake_vehicle'] = remove_disabled_moving_vehicle(before)
+    before = inventory()
     replies['pedestrian'] = configure_pedestrian(before)
     time.sleep(0.6)
     after = inventory()
@@ -247,6 +353,19 @@ def main():
             raise RuntimeError(spec['actor_id'] + ' is not stationary')
         verified[spec['actor_id']] = state
         first_vehicle_positions[spec['actor_id']] = state['transform']['location']
+    moving_spec = CONFIG['moving_overtake_vehicle']
+    moving_state = after.get(moving_spec['actor_id'])
+    if moving_vehicle_enabled():
+        if (moving_state is None or
+                moving_vehicle_distance_xy(moving_state,
+                                           moving_spec['start']) > 0.10):
+            raise RuntimeError('moving vehicle start verification failed')
+        velocity = moving_state.get('velocity', {})
+        speed = math.sqrt(sum(float(velocity.get(k, 0.0)) ** 2 for k in 'xyz'))
+        if speed > 0.01:
+            raise RuntimeError('moving vehicle is not waiting at zero speed')
+    elif moving_state is not None:
+        raise RuntimeError('moving vehicle remains despite disable option')
     time.sleep(2.0)
     held = inventory()
     for spec in CONFIG['static_vehicles']:
@@ -265,12 +384,19 @@ def main():
             raise RuntimeError(spec['actor_id'] +
                                ' moved during stationary hold')
         verified[spec['actor_id']] = state
+    if moving_vehicle_enabled():
+        state = held.get(moving_spec['actor_id'])
+        if (state is None or
+                moving_vehicle_distance_xy(state, moving_spec['start']) > 0.10):
+            raise RuntimeError('moving vehicle drifted during waiting hold')
     receipt = {
         'scenario': CONFIG['name'],
         'applied_unix_time': time.time(),
         'replies': replies,
         'verified_static_obstacles': verified_obstacles,
         'verified_static_vehicles': verified,
+        'moving_overtake_vehicle_state': held.get(moving_spec['actor_id']),
+        'moving_overtake_vehicle_enabled': moving_vehicle_enabled(),
         'pedestrian_state_after_apply': after.get(CONFIG['pedestrian']['actor_id'])
     }
     (ROOT / 'last_apply_receipt.json').write_text(
