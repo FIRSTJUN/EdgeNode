@@ -67,6 +67,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'enable_school_zone_visualization', default_value='false'),
         DeclareLaunchArgument('enable_pedestrian', default_value='false'),
+        DeclareLaunchArgument('enable_crosswalk_lidar', default_value='false'),
         DeclareLaunchArgument(
             'enable_pedestrian_visualization', default_value='false'),
         DeclareLaunchArgument('enable_overtaking', default_value='false'),
@@ -95,6 +96,8 @@ def generate_launch_description():
                     'enable_school_zone'),
                 'enable_pedestrian': LaunchConfiguration(
                     'enable_pedestrian'),
+                'enable_crosswalk_lidar': LaunchConfiguration(
+                    'enable_crosswalk_lidar'),
                 'enable_overtaking': LaunchConfiguration(
                     'enable_overtaking'),
                 'enable_traffic_light': LaunchConfiguration(
@@ -199,6 +202,9 @@ def generate_launch_description():
                     LaunchConfiguration('enable_school_zone'), value_type=bool),
                 'pedestrian_enabled': ParameterValue(
                     LaunchConfiguration('enable_pedestrian'), value_type=bool),
+                'crosswalk_lidar_enabled': ParameterValue(
+                    LaunchConfiguration('enable_crosswalk_lidar'),
+                    value_type=bool),
                 'overtaking_enabled': ParameterValue(
                     LaunchConfiguration('enable_overtaking'), value_type=bool),
                 'traffic_light_enabled': ParameterValue(

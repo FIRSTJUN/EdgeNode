@@ -82,6 +82,7 @@ class OverloadDiagnosticsNode(Node):
                 ('construction_enabled', False),
                 ('school_zone_enabled', False),
                 ('pedestrian_enabled', False),
+                ('crosswalk_lidar_enabled', False),
                 ('overtaking_enabled', False),
                 ('traffic_light_enabled', False),
                 ('control_gap_event_sec', .15),
@@ -135,6 +136,7 @@ class OverloadDiagnosticsNode(Node):
                 ('construction_enabled', 'construction'),
                 ('school_zone_enabled', 'school_zone'),
                 ('pedestrian_enabled', 'pedestrian'),
+                ('crosswalk_lidar_enabled', 'crosswalk_lidar'),
                 ('overtaking_enabled', 'D'),
                 ('traffic_light_enabled', 'traffic_light')):
             if bool(self.get_parameter(parameter).value):

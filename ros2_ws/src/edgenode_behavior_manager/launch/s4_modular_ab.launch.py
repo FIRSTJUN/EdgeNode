@@ -4,6 +4,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -27,6 +28,7 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_construction', default_value='false'),
         DeclareLaunchArgument('enable_school_zone', default_value='false'),
         DeclareLaunchArgument('enable_pedestrian', default_value='false'),
+        DeclareLaunchArgument('enable_crosswalk_lidar', default_value='false'),
         DeclareLaunchArgument('enable_overtaking', default_value='false'),
         DeclareLaunchArgument('enable_traffic_light', default_value='false'),
         DeclareLaunchArgument('enable_overload_diagnostics', default_value='false'),
@@ -64,6 +66,17 @@ def generate_launch_description():
             }],
             additional_env=env, output='screen'),
         Node(
+            package='edgenode_planning',
+            executable='crosswalk_lidar_safety_node',
+            condition=IfCondition(
+                LaunchConfiguration('enable_crosswalk_lidar')),
+            parameters=[{
+                'mgeo_dir': '/workspace/local_data/kcity_mgeo',
+                'hdmap_dir': '/workspace/local_data/kcity_hdmap',
+                'lidar_frame_topic': '/perception/lidar_frame',
+                'selected_plan_topic': '/behavior/selected_plan',
+            }], additional_env=env, output='screen'),
+        Node(
             package='edgenode_behavior_manager',
             executable='behavior_manager_node', parameters=[{
                 'external_speed_cap_enabled': ParameterValue(
@@ -76,6 +89,11 @@ def generate_launch_description():
                 'pedestrian_enabled': ParameterValue(
                     LaunchConfiguration('enable_pedestrian'), value_type=bool),
                 'pedestrian_speed_cap_topic': '/pedestrian/speed_cap',
+                'crosswalk_lidar_enabled': ParameterValue(
+                    LaunchConfiguration('enable_crosswalk_lidar'),
+                    value_type=bool),
+                'crosswalk_lidar_speed_cap_topic':
+                    '/crosswalk_lidar/speed_cap',
                 'dynamic_overtaking_enabled': ParameterValue(
                     LaunchConfiguration('enable_overtaking'), value_type=bool),
                 'traffic_light_enabled': ParameterValue(

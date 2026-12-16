@@ -33,6 +33,7 @@ setup(
             'route_editor_node = edgenode_planning.route_editor_node:main',
             'planning_visualization_node = edgenode_planning.planning_visualization_node:main',
             'traffic_light_safety_node = edgenode_planning.traffic_light_safety_node:main',
+            'crosswalk_lidar_safety_node = edgenode_planning.crosswalk_lidar_node:main',
         ],
     },
 )
