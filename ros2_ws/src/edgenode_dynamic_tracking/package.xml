@@ -10,6 +10,7 @@
   <exec_depend>edgenode_behavior_manager</exec_depend>
   <exec_depend>edgenode_construction</exec_depend>
   <exec_depend>edgenode_dynamic_behavior</exec_depend>
+  <exec_depend>edgenode_diagnostics</exec_depend>
   <exec_depend>edgenode_planning</exec_depend>
   <exec_depend>edgenode_recognition</exec_depend>
   <exec_depend>launch</exec_depend>

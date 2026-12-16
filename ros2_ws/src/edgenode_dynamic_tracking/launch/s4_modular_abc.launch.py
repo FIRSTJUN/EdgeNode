@@ -73,6 +73,8 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_traffic_light', default_value='false'),
         DeclareLaunchArgument(
             'enable_traffic_light_visualization', default_value='false'),
+        DeclareLaunchArgument(
+            'enable_overload_diagnostics', default_value='false'),
         DeclareLaunchArgument('dynamic_config', default_value=dynamic_config),
         DeclareLaunchArgument(
             'planning_profile_file',
@@ -97,6 +99,8 @@ def generate_launch_description():
                     'enable_overtaking'),
                 'enable_traffic_light': LaunchConfiguration(
                     'enable_traffic_light'),
+                'enable_overload_diagnostics': LaunchConfiguration(
+                    'enable_overload_diagnostics'),
             }.items()),
         Node(
             package='edgenode_dynamic_tracking',
@@ -181,6 +185,24 @@ def generate_launch_description():
                 ],
                 'maximum_clear_cap_kmh': 60.0,
                 'input_timeout_sec': 0.5,
+            }], additional_env=env, output='screen'),
+        Node(
+            package='edgenode_diagnostics',
+            executable='overload_diagnostics_node',
+            condition=IfCondition(
+                LaunchConfiguration('enable_overload_diagnostics')),
+            parameters=[{
+                'output_dir': '/workspace/local_data/diagnostics',
+                'construction_enabled': ParameterValue(
+                    LaunchConfiguration('enable_construction'), value_type=bool),
+                'school_zone_enabled': ParameterValue(
+                    LaunchConfiguration('enable_school_zone'), value_type=bool),
+                'pedestrian_enabled': ParameterValue(
+                    LaunchConfiguration('enable_pedestrian'), value_type=bool),
+                'overtaking_enabled': ParameterValue(
+                    LaunchConfiguration('enable_overtaking'), value_type=bool),
+                'traffic_light_enabled': ParameterValue(
+                    LaunchConfiguration('enable_traffic_light'), value_type=bool),
             }], additional_env=env, output='screen'),
         Node(
             package='edgenode_construction',

@@ -29,6 +29,7 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_pedestrian', default_value='false'),
         DeclareLaunchArgument('enable_overtaking', default_value='false'),
         DeclareLaunchArgument('enable_traffic_light', default_value='false'),
+        DeclareLaunchArgument('enable_overload_diagnostics', default_value='false'),
         Node(
             package='edgenode_localization', executable='localization_node',
             parameters=['/workspace/config/s4_a/localization_node.yaml'],
@@ -80,6 +81,9 @@ def generate_launch_description():
                 'traffic_light_enabled': ParameterValue(
                     LaunchConfiguration('enable_traffic_light'), value_type=bool),
                 'traffic_light_speed_cap_topic': '/traffic_light/speed_cap',
+                'diagnostics_enabled': ParameterValue(
+                    LaunchConfiguration('enable_overload_diagnostics'),
+                    value_type=bool),
             }], output='screen'),
         Node(
             package='edgenode_control', executable='control_node',

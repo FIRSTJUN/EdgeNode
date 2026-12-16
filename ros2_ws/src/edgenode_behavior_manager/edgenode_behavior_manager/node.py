@@ -79,6 +79,11 @@ class BehaviorManagerNode(Node):
         self.declare_parameter('dynamic_overtaking_enabled', False)
         self.dynamic_overtaking_enabled = bool(
             self.get_parameter('dynamic_overtaking_enabled').value)
+        self.declare_parameter('diagnostics_enabled', False)
+        self.diagnostics_pub = None
+        if self.get_parameter('diagnostics_enabled').value:
+            self.diagnostics_pub = self.create_publisher(
+                String, '/behavior/diagnostics', 10)
 
         self.plan_pub = self.create_publisher(
             BehaviorPlan, '/behavior/selected_plan', 10)
@@ -264,6 +269,7 @@ class BehaviorManagerNode(Node):
                 message.data, self.get_clock().now().nanoseconds)
 
     def _publish_plan(self, message):
+        processing_started = time.perf_counter()
         output = message
         now_ns = self.get_clock().now().nanoseconds
         speed_sign_limit = getattr(self, 'speed_sign_limit', None)
@@ -301,6 +307,14 @@ class BehaviorManagerNode(Node):
                     output = deepcopy(message)
                 output.target_speed_kmh = limited
         self.plan_pub.publish(output)
+        diagnostics_pub = getattr(self, 'diagnostics_pub', None)
+        if diagnostics_pub is not None:
+            diagnostics_pub.publish(String(data=json.dumps({
+                'processing_ms': (time.perf_counter()-processing_started)*1000.,
+                'selected_module': output.module_id,
+                'input_target_speed_kmh': float(message.target_speed_kmh),
+                'output_target_speed_kmh': float(output.target_speed_kmh),
+            }, separators=(',', ':'))))
 
     def _publish_selection(self, reason):
         actual = self.selector.selected

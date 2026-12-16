@@ -18,6 +18,8 @@ __pycache__/
 logs/
 bags/
 debug_frames/
+local_data/diagnostics/*
+!local_data/diagnostics/.gitkeep
 /Ultra-Fast-Lane-Detection-v2/
 
 # Root-level build artifacts
