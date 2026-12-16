@@ -5,6 +5,7 @@ import math
 
 NORMAL = 'phase_a_normal'
 STATIC = 'phase_b_static'
+DYNAMIC = 'phase_d_dynamic'
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,28 @@ class StaticCandidate:
         return self.handoff_ready and self.valid and not self.active
 
 
+@dataclass(frozen=True)
+class DynamicCandidate:
+    active: bool
+    valid: bool
+    path_point_count: int
+    target_speed_kmh: float
+    received_ns: int
+    handoff_ready: bool = False
+
+    @property
+    def usable(self) -> bool:
+        return (
+            self.active and self.valid and self.path_point_count >= 2
+            and math.isfinite(self.target_speed_kmh)
+            and self.target_speed_kmh >= 0.0
+        )
+
+    @property
+    def safe_handoff(self) -> bool:
+        return self.handoff_ready and self.valid and not self.active
+
+
 class ExclusiveSelector:
     """Switch to B on a usable plan and back only on explicit safe handoff."""
 
@@ -43,12 +66,21 @@ class ExclusiveSelector:
         self.candidate_timeout_ns = candidate_timeout_ns
         self.selected = NORMAL
         self.static_candidate = None
+        self.dynamic_candidate = None
 
     def accept_static(self, candidate: StaticCandidate) -> str:
         self.static_candidate = candidate
         if self.selected == NORMAL and candidate.usable:
             self.selected = STATIC
         elif self.selected == STATIC and candidate.safe_handoff:
+            self.selected = NORMAL
+        return self.selected
+
+    def accept_dynamic(self, candidate: DynamicCandidate) -> str:
+        self.dynamic_candidate = candidate
+        if self.selected == NORMAL and candidate.usable:
+            self.selected = DYNAMIC
+        elif self.selected == DYNAMIC and candidate.safe_handoff:
             self.selected = NORMAL
         return self.selected
 

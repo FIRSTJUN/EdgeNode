@@ -13,7 +13,9 @@ from std_msgs.msg import String
 from edgenode_planning.school_zone_limit import SchoolZoneLimit
 from edgenode_planning.speed_sign_limit import SpeedSignLimit
 from .pedestrian_speed_limit import PedestrianSpeedLimit
-from .selection import ExclusiveSelector, NORMAL, STATIC, StaticCandidate
+from .selection import (
+    DYNAMIC, DynamicCandidate, ExclusiveSelector, NORMAL, STATIC,
+    StaticCandidate)
 
 
 class BehaviorManagerNode(Node):
@@ -62,21 +64,34 @@ class BehaviorManagerNode(Node):
                 String, self.get_parameter('pedestrian_speed_cap_topic').value,
                 self._observe_pedestrian_speed_cap, 10)
 
+        self.declare_parameter('dynamic_overtaking_enabled', False)
+        self.dynamic_overtaking_enabled = bool(
+            self.get_parameter('dynamic_overtaking_enabled').value)
+
         self.plan_pub = self.create_publisher(
             BehaviorPlan, '/behavior/selected_plan', 10)
         selection_qos = QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.selection_pub = self.create_publisher(
             String, '/behavior/selected_module', selection_qos)
+        self.motion_selection_pub = None
+        if self.dynamic_overtaking_enabled:
+            self.motion_selection_pub = self.create_publisher(
+                String, '/behavior/selected_motion_module', selection_qos)
 
         self._normal = None
         self._normal_common_stop = False
         self._approach_override_active = False
+        self._dynamic_approach_active = False
         self._awaiting_normal_after_handoff = False
         self.create_subscription(
             BehaviorPlan, '/behavior/normal/plan', self._normal_plan, 10)
         self.create_subscription(
             BehaviorPlan, '/behavior/static/plan', self._static_plan, 10)
+        if self.dynamic_overtaking_enabled:
+            self.create_subscription(
+                BehaviorPlan, '/behavior/dynamic/plan',
+                self._dynamic_plan, 10)
         self.create_timer(0.05, self._poll)
         self._publish_selection('STARTUP_NORMAL')
 
@@ -111,7 +126,8 @@ class BehaviorManagerNode(Node):
             if message.common_stop and message.target_speed_kmh <= 0.05:
                 BehaviorManagerNode._publish_plan(self, message)
             return
-        if self._approach_override_active:
+        if (self._approach_override_active
+                or getattr(self, '_dynamic_approach_active', False)):
             # Keep A selected so it refreshes and checks its normal path.
             # A's collision/common zero target keeps immediate authority;
             # only positive A output is replaced by B's lower approach cap.
@@ -144,6 +160,8 @@ class BehaviorManagerNode(Node):
             # Keeping A selected prevents its live path/safety refresh from
             # freezing while classification and candidate planning finish.
             usable = (
+                self.selector.selected == NORMAL
+                and
                 bool(message.active)
                 and bool(message.valid)
                 and len(message.path.poses) >= 2
@@ -174,6 +192,42 @@ class BehaviorManagerNode(Node):
             self._publish_selection(message.reason or 'STATIC_HANDOFF_COMPLETE')
         if selected != before:
             return
+
+    def _dynamic_plan(self, message):
+        if not self.dynamic_overtaking_enabled:
+            return
+        approach = message.control_state == 'D_UNKNOWN_WAIT'
+        if approach:
+            usable = (
+                self.selector.selected == NORMAL
+                and bool(message.active) and bool(message.valid)
+                and len(message.path.poses) >= 2
+                and math.isfinite(float(message.target_speed_kmh))
+                and float(message.target_speed_kmh) >= 0.0)
+            self._dynamic_approach_active = usable
+            normal_stop = bool(
+                self._normal is not None
+                and float(self._normal[0].target_speed_kmh) <= 0.05)
+            if usable and not normal_stop and not self._approach_override_active:
+                BehaviorManagerNode._publish_plan(self, message)
+            return
+        self._dynamic_approach_active = False
+        before = self.selector.selected
+        selected = self.selector.accept_dynamic(DynamicCandidate(
+            active=bool(message.active), valid=bool(message.valid),
+            path_point_count=len(message.path.poses),
+            target_speed_kmh=float(message.target_speed_kmh),
+            received_ns=self._now_ns(),
+            handoff_ready=bool(message.handoff_ready)))
+        if selected == DYNAMIC and bool(message.active) and bool(message.valid):
+            if selected != before:
+                self._publish_selection(message.reason or 'DYNAMIC_SELECTED')
+            if not self._normal_common_stop:
+                BehaviorManagerNode._publish_plan(self, message)
+        elif before == DYNAMIC and selected == NORMAL:
+            self._awaiting_normal_after_handoff = True
+            self._publish_selection(
+                message.reason or 'DYNAMIC_HANDOFF_COMPLETE')
 
     def _poll(self):
         self.selector.poll(self._now_ns())
@@ -223,12 +277,20 @@ class BehaviorManagerNode(Node):
         self.plan_pub.publish(output)
 
     def _publish_selection(self, reason):
+        actual = self.selector.selected
+        compatibility = STATIC if actual == DYNAMIC else actual
         self.selection_pub.publish(String(data=json.dumps({
-            'selected_module': self.selector.selected,
+            'selected_module': compatibility,
+            'actual_selected_module': actual,
             'reason': reason,
             'new_stop_logic': False,
             'speed_target_modified_by_manager': False,
         }, separators=(',', ':'))))
+        if self.motion_selection_pub is not None:
+            self.motion_selection_pub.publish(String(data=json.dumps({
+                'selected_module': actual,
+                'reason': reason,
+            }, separators=(',', ':'))))
 
 
 def main(args=None):

@@ -18,6 +18,9 @@ def generate_launch_description():
     construction_config = os.path.join(
         get_package_share_directory('edgenode_construction'),
         'config', 'kcity_construction.yaml')
+    dynamic_config = os.path.join(
+        get_package_share_directory('edgenode_dynamic_behavior'),
+        'config', 'dynamic_behavior.yaml')
     env = {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
     construction_runtime = PythonExpression([
         "'", LaunchConfiguration('enable_construction'), "'.lower() == 'true' or '",
@@ -55,6 +58,8 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_pedestrian', default_value='false'),
         DeclareLaunchArgument(
             'enable_pedestrian_visualization', default_value='false'),
+        DeclareLaunchArgument('enable_overtaking', default_value='false'),
+        DeclareLaunchArgument('dynamic_config', default_value=dynamic_config),
         DeclareLaunchArgument(
             'planning_profile_file',
             default_value='/workspace/config/s4_a/planning-normal-only-v3.yaml'),
@@ -74,6 +79,8 @@ def generate_launch_description():
                     'enable_school_zone'),
                 'enable_pedestrian': LaunchConfiguration(
                     'enable_pedestrian'),
+                'enable_overtaking': LaunchConfiguration(
+                    'enable_overtaking'),
             }.items()),
         Node(
             package='edgenode_dynamic_tracking',
@@ -82,6 +89,13 @@ def generate_launch_description():
                 'lidar_frame_topic': '/phase_bc/lidar_frame',
                 'high_body_observation_topic': '/perception/high_body_frame',
             }],
+            additional_env=env,
+            output='screen'),
+        Node(
+            package='edgenode_dynamic_behavior',
+            executable='dynamic_behavior_node',
+            condition=IfCondition(LaunchConfiguration('enable_overtaking')),
+            parameters=[LaunchConfiguration('dynamic_config')],
             additional_env=env,
             output='screen'),
         Node(
@@ -147,6 +161,8 @@ def generate_launch_description():
                 'expected_height': 960,
                 'horizontal_fov_deg': 90.0,
                 'camera_offset_x_m': 1.85,
+                'dynamic_overtaking_enabled': ParameterValue(
+                    LaunchConfiguration('enable_overtaking'), value_type=bool),
             }],
             additional_env=env,
             output='screen'),

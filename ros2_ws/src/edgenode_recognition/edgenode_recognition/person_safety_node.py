@@ -31,7 +31,8 @@ class PersonSafetyNode(Node):
                 ('expected_frame_id', 'Camera-4'),
                 ('expected_width', 1280), ('expected_height', 960),
                 ('horizontal_fov_deg', 90.0), ('camera_offset_x_m', 1.85),
-                ('input_timeout_sec', 0.5), ('plan_timeout_sec', 0.5)):
+                ('input_timeout_sec', 0.5), ('plan_timeout_sec', 0.5),
+                ('dynamic_overtaking_enabled', False)):
             self.declare_parameter(name, value)
         self.manager = PersonSafetyManager()
         self.distance_filter = PersonDistanceFilter(window_size=5)
@@ -63,10 +64,17 @@ class PersonSafetyNode(Node):
         self.create_subscription(
             BehaviorPlan, '/behavior/static/plan',
             lambda message: self.on_plan('phase_b_static', message), 10)
+        dynamic_enabled = bool(
+            self.get_parameter('dynamic_overtaking_enabled').value)
+        if dynamic_enabled:
+            self.create_subscription(
+                BehaviorPlan, '/behavior/dynamic/plan',
+                lambda message: self.on_plan('phase_d_dynamic', message), 10)
         selection_qos = QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(
-            String, '/behavior/selected_module', self.on_selection,
+            String, ('/behavior/selected_motion_module' if dynamic_enabled
+                     else '/behavior/selected_module'), self.on_selection,
             selection_qos)
         self.create_timer(0.1, self.publish_state)
 
@@ -104,7 +112,8 @@ class PersonSafetyNode(Node):
             selected = json.loads(message.data).get('selected_module')
         except (json.JSONDecodeError, AttributeError):
             return
-        if selected in ('phase_a_normal', 'phase_b_static'):
+        if selected in (
+                'phase_a_normal', 'phase_b_static', 'phase_d_dynamic'):
             self.selected = selected
 
     def active_plan(self, now_ns):

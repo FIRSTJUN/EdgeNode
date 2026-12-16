@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 from edgenode_behavior_manager.node import BehaviorManagerNode
 from edgenode_behavior_manager.selection import (
-    ExclusiveSelector, NORMAL, STATIC, StaticCandidate)
+    DYNAMIC, DynamicCandidate, ExclusiveSelector, NORMAL, STATIC,
+    StaticCandidate)
 from edgenode_behavior_msgs.msg import BehaviorPlan
 from geometry_msgs.msg import PoseStamped
 
@@ -88,10 +89,13 @@ def test_a_common_stop_cannot_be_overwritten_by_positive_b_plan():
         _normal=None,
         _normal_common_stop=False,
         _approach_override_active=False,
+        _dynamic_approach_active=False,
         _awaiting_normal_after_handoff=False,
         _now_ns=lambda: 1_000_000_000,
         _normal_usable=BehaviorManagerNode._normal_usable,
         _publish_selection=lambda reason: None,
+        get_clock=lambda: SimpleNamespace(
+            now=lambda: SimpleNamespace(nanoseconds=1_000_000_000)),
     )
     stop = _behavior_plan(NORMAL, 0.0, common_stop=True)
     static = _behavior_plan(STATIC, 20.0, control_state='STATIC_AVOIDANCE')
@@ -113,10 +117,13 @@ def test_pending_classification_keeps_a_selected_and_preserves_a_path_stop():
         _normal=None,
         _normal_common_stop=False,
         _approach_override_active=False,
+        _dynamic_approach_active=False,
         _awaiting_normal_after_handoff=False,
         _now_ns=lambda: 1_000_000_000,
         _normal_usable=BehaviorManagerNode._normal_usable,
         _publish_selection=lambda reason: None,
+        get_clock=lambda: SimpleNamespace(
+            now=lambda: SimpleNamespace(nanoseconds=1_000_000_000)),
     )
     approach = _behavior_plan(
         STATIC, 20.0, control_state='STATIC_CLASSIFICATION_APPROACH')
@@ -141,3 +148,58 @@ def test_only_explicit_b_motion_state_can_take_control_from_a():
     selector = ExclusiveSelector(350_000_000)
     assert selector.accept_static(candidate(motion_ready=False)) == NORMAL
     assert selector.accept_static(candidate(motion_ready=True)) == STATIC
+
+
+def dynamic_candidate(**overrides):
+    values = dict(
+        active=True, valid=True, path_point_count=20,
+        target_speed_kmh=20.0, received_ns=1_000_000_000)
+    values.update(overrides)
+    return DynamicCandidate(**values)
+
+
+def test_dynamic_owner_is_exclusive_and_only_explicit_handoff_returns_a():
+    selector = ExclusiveSelector(350_000_000)
+    assert selector.accept_dynamic(dynamic_candidate()) == DYNAMIC
+    assert selector.accept_static(candidate()) == DYNAMIC
+    assert selector.accept_dynamic(dynamic_candidate(
+        active=False, path_point_count=0, target_speed_kmh=0.0,
+        handoff_ready=True)) == NORMAL
+
+
+def test_unknown_dynamic_plan_slows_without_taking_path_ownership():
+    harness = SimpleNamespace(
+        dynamic_overtaking_enabled=True,
+        selector=ExclusiveSelector(350_000_000),
+        plan_pub=_Publisher(),
+        _normal=(_behavior_plan(NORMAL, 40.0), 1_000_000_000),
+        _normal_common_stop=False,
+        _approach_override_active=False,
+        _dynamic_approach_active=False,
+        _awaiting_normal_after_handoff=False,
+        _now_ns=lambda: 1_000_000_000,
+        _publish_selection=lambda reason: None,
+        speed_sign_limit=None,
+        school_zone_limit=None,
+        pedestrian_speed_limit=None,
+        get_clock=lambda: SimpleNamespace(
+            now=lambda: SimpleNamespace(nanoseconds=1_000_000_000)),
+    )
+    unknown = _behavior_plan(
+        DYNAMIC, 15.0, control_state='D_UNKNOWN_WAIT')
+    BehaviorManagerNode._dynamic_plan(harness, unknown)
+    assert harness.selector.selected == NORMAL
+    assert harness._dynamic_approach_active
+    assert harness.plan_pub.messages == [unknown]
+
+    moving = _behavior_plan(DYNAMIC, 30.0, control_state='D_FOLLOW')
+    BehaviorManagerNode._dynamic_plan(harness, moving)
+    assert harness.selector.selected == DYNAMIC
+    assert harness.plan_pub.messages[-1] is moving
+
+    handoff = _behavior_plan(DYNAMIC, 0.0)
+    handoff.active = False
+    handoff.handoff_ready = True
+    BehaviorManagerNode._dynamic_plan(harness, handoff)
+    assert harness.selector.selected == NORMAL
+    assert harness._awaiting_normal_after_handoff

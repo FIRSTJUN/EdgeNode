@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from edgenode_behavior_manager.node import BehaviorManagerNode
 from edgenode_behavior_manager.pedestrian_speed_limit import PedestrianSpeedLimit
 from edgenode_behavior_msgs.msg import BehaviorPlan
+from geometry_msgs.msg import PoseStamped
 from edgenode_planning.school_zone_limit import SchoolZoneLimit
 from edgenode_planning.speed_sign_limit import SpeedSignLimit
 from edgenode_recognition.person_path_risk import PersonPathRiskTracker
@@ -183,3 +184,29 @@ def test_launch_default_off_and_one_shared_camera_process():
     assert shared.count("'actual_model_period_ms': actual_period_ms") == 3
     assert shared.index('self.publish_road(frame, message, stamp_ns)') < shared.index(
         'selected = self._scheduled_model(started)')
+
+
+def test_pedestrian_release_can_follow_raw_dynamic_plan():
+    from edgenode_recognition.person_safety_node import PersonSafetyNode
+
+    plan = BehaviorPlan()
+    plan.module_id = 'phase_d_dynamic'
+    plan.active = True
+    plan.valid = True
+    plan.target_speed_kmh = 25.0
+    first = PoseStamped()
+    second = PoseStamped()
+    first.pose.position.x = 0.0
+    first.pose.position.y = 0.0
+    second.pose.position.x = 10.0
+    second.pose.position.y = 0.0
+    plan.path.poses = [first, second]
+    now = 50_000_000_000
+    harness = SimpleNamespace(
+        selected='phase_d_dynamic',
+        plans={'phase_d_dynamic': (plan, now)},
+        get_parameter=lambda name: SimpleNamespace(value=0.5),
+    )
+    path, safe = PersonSafetyNode.active_plan(harness, now)
+    assert path == [(0.0, 0.0), (10.0, 0.0)]
+    assert safe
