@@ -1,0 +1,22 @@
+construction_node:
+  ros__parameters:
+    expected_frame_id: Camera-4
+    # Read-only coordinates from the saved five-cone + sign scenario. Camera
+    # confirmation is still mandatory; position alone can never activate it.
+    sign_x: 200.03541564941406
+    sign_y: 1356.3277587890625
+    site_x: 202.59542236328125
+    site_y: 1344.6099853515625
+    recognition_radius_m: 100.0
+    core_radius_m: 30.0
+    release_radius_m: 60.0
+    speed_cap_kmh: 30.0
+    sign_confidence: 0.70
+    cone_confidence: 0.25
+    sign_confirmation_frames: 2
+    confirmation_window_sec: 1.0
+    approach_timeout_sec: 4.0
+    exit_clear_frames: 3
+    release_clear_frames: 5
+    max_frame_age_sec: 0.5
+    sign_roi: [0.0, 0.0, 1.0, 1.0]

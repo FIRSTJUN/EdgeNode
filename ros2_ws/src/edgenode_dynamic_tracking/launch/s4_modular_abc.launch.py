@@ -4,18 +4,46 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
     ab_launch = os.path.join(
         get_package_share_directory('edgenode_behavior_manager'),
         'launch', 's4_modular_ab.launch.py')
+    construction_config = os.path.join(
+        get_package_share_directory('edgenode_construction'),
+        'config', 'kcity_construction.yaml')
     env = {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
+    construction_runtime = PythonExpression([
+        "'", LaunchConfiguration('enable_construction'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_construction_visualization'),
+        "'.lower() == 'true'",
+    ])
+    school_runtime = PythonExpression([
+        "'", LaunchConfiguration('enable_school_zone'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_school_zone_visualization'),
+        "'.lower() == 'true'",
+    ])
+    camera_runtime = IfCondition(PythonExpression([
+        "'", LaunchConfiguration('enable_construction'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_construction_visualization'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_school_zone'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_school_zone_visualization'),
+        "'.lower() == 'true'",
+    ]))
     return LaunchDescription([
         DeclareLaunchArgument('enable_drive', default_value='false'),
+        DeclareLaunchArgument('enable_construction', default_value='false'),
+        DeclareLaunchArgument(
+            'enable_construction_visualization', default_value='false'),
+        DeclareLaunchArgument('enable_school_zone', default_value='false'),
+        DeclareLaunchArgument(
+            'enable_school_zone_visualization', default_value='false'),
         DeclareLaunchArgument(
             'planning_profile_file',
             default_value='/workspace/config/s4_a/planning-normal-only-v3.yaml'),
@@ -29,6 +57,10 @@ def generate_launch_description():
                 'planning_profile_file': LaunchConfiguration(
                     'planning_profile_file'),
                 'dynamic_classification_enabled': 'true',
+                'enable_construction': LaunchConfiguration(
+                    'enable_construction'),
+                'enable_school_zone': LaunchConfiguration(
+                    'enable_school_zone'),
             }.items()),
         Node(
             package='edgenode_dynamic_tracking',
@@ -37,6 +69,50 @@ def generate_launch_description():
                 'lidar_frame_topic': '/phase_bc/lidar_frame',
                 'high_body_observation_topic': '/perception/high_body_frame',
             }],
+            additional_env=env,
+            output='screen'),
+        Node(
+            package='edgenode_recognition',
+            executable='shared_camera_perception',
+            name='shared_camera_perception',
+            condition=camera_runtime,
+            parameters=[{
+                'enable_construction_model': ParameterValue(
+                    construction_runtime, value_type=bool),
+                'enable_school_zone_model': ParameterValue(
+                    school_runtime, value_type=bool),
+                'model_path': '/workspace/models/sign_cone_v3/best.pt',
+                'school_zone_model_path':
+                    '/workspace/runs/school_zone/school_zone_v1/weights/best.pt',
+                'camera_topic': '/camera/image/compressed',
+                'expected_frame_id': 'Camera-4',
+                'device': '0',
+                'confidence': 0.25,
+                'image_size': 640,
+                'max_fps': 5.0,
+                'high_resolution_roi': True,
+                'visualization_enabled': ParameterValue(
+                    LaunchConfiguration('enable_construction_visualization'),
+                    value_type=bool),
+                'school_zone_visualization_enabled': ParameterValue(
+                    LaunchConfiguration('enable_school_zone_visualization'),
+                    value_type=bool),
+                'school_zone_max_fps': 5.0,
+                'morai_pavement_exit': True,
+                'half_precision': True,
+            }], additional_env=env, output='screen'),
+        Node(
+            package='edgenode_construction',
+            executable='construction_node',
+            condition=IfCondition(LaunchConfiguration('enable_construction')),
+            parameters=[construction_config],
+            additional_env=env,
+            output='screen'),
+        Node(
+            package='edgenode_recognition',
+            executable='school_zone_manager',
+            condition=IfCondition(LaunchConfiguration('enable_school_zone')),
+            parameters=[{'morai_pavement_exit': True}],
             additional_env=env,
             output='screen'),
     ])

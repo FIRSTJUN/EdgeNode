@@ -1,0 +1,113 @@
+{
+  "format_version": 1,
+  "name": "kcity_crosswalk_shuttle_static23",
+  "map": "K-City",
+  "crosswalk_surface_mark_ids": [
+    "B319BS010056",
+    "B319BS010057"
+  ],
+  "pedestrian": {
+    "actor_id": "4",
+    "model_name": "Man1",
+    "spawn_yaw_deg": 0.0,
+    "start": {
+      "x": 139.1414794921875,
+      "y": 1414.3426513671875,
+      "z": -0.504205048084259
+    },
+    "opposite": {
+      "x": 147.85,
+      "y": 1414.3426513671875,
+      "z": -0.504205048084259
+    },
+    "control_mode": "paused_set_transform_interpolation",
+    "speed_mps": 1.0,
+    "pause_seconds_each_side": 10.0,
+    "update_hz": 10.0,
+    "repeat_forever": true
+  },
+  "static_obstacles": [
+    {
+      "actor_id": "5",
+      "model_name": "Color_Cone",
+      "transform": {
+        "location": {"x": 201.99703979492188, "y": 1349.964111328125, "z": -0.39910924434661865},
+        "rotation": {"x": -182.24676513671875, "y": 75.96248626708984, "z": 90.30496215820312}
+      },
+      "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
+    },
+    {
+      "actor_id": "6",
+      "model_name": "Color_Cone",
+      "transform": {
+        "location": {"x": 202.621826171875, "y": 1345.645263671875, "z": -0.5910176634788513},
+        "rotation": {"x": -359.376220703125, "y": 0.2436084896326065, "z": -87.28648376464844}
+      },
+      "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
+    },
+    {
+      "actor_id": "fixed_demo_static_3",
+      "model_name": "Color_Cone",
+      "transform": {
+        "location": {"x": 201.47149658203125, "y": 1354.84716796875, "z": -0.5899415016174316},
+        "rotation": {"x": -359.3388366699219, "y": 359.9735412597656, "z": -87.24504089355469}
+      },
+      "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
+    },
+    {
+      "actor_id": "7",
+      "model_name": "Color_Cone",
+      "transform": {
+        "location": {"x": 203.0283966064453, "y": 1339.5321044921875, "z": -0.6072455048561096},
+        "rotation": {"x": -359.1524658203125, "y": 0.040092792361974716, "z": -87.28211975097656}
+      },
+      "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
+    },
+    {
+      "actor_id": "8",
+      "model_name": "Color_Cone",
+      "transform": {
+        "location": {"x": 203.8583526611328, "y": 1333.061279296875, "z": -0.5997445583343506},
+        "rotation": {"x": -359.31585693359375, "y": 0.02218957431614399, "z": -87.28166198730469}
+      },
+      "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
+    },
+    {
+      "actor_id": "15",
+      "model_name": "KR_Sign_SL_30",
+      "transform": {
+        "location": {"x": 200.03541564941406, "y": 1356.3277587890625, "z": -0.6076804995536804},
+        "rotation": {"x": -0.718725323677063, "y": 0.13257263600826263, "z": 99.44432067871094}
+      },
+      "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
+    }
+  ],
+  "static_vehicles": [
+    {
+      "actor_id": "fixed_demo_static_2",
+      "model_name": "2014_Kia_K7",
+      "x": 140.424591,
+      "y": 1517.696411,
+      "z": -0.044086,
+      "yaw_deg": 91.201385,
+      "spawn_yaw_deg": 89.854125,
+      "velocity_kmh": 0.0,
+      "maximum_speed_kmh": 0.0,
+      "pause": true,
+      "avoidance_side": "right"
+    },
+    {
+      "actor_id": "fixed_demo_static_k7_3",
+      "model_name": "2014_Kia_K7",
+      "x": 202.115311,
+      "y": 1578.706787,
+      "z": -0.098123,
+      "yaw_deg": -88.758713,
+      "spawn_yaw_deg": -90.105973,
+      "velocity_kmh": 0.0,
+      "maximum_speed_kmh": 0.0,
+      "pause": true,
+      "avoidance_side": "left"
+    }
+  ]
+}

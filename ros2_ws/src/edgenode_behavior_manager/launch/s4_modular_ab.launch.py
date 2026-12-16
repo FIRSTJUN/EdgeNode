@@ -14,6 +14,9 @@ def generate_launch_description():
     static_config = os.path.join(
         get_package_share_directory('edgenode_static_avoidance'),
         'config', 'static_avoidance.yaml')
+    school_exit_config = os.path.join(
+        get_package_share_directory('edgenode_planning'),
+        'config', 'kcity_school_exit.yaml')
     return LaunchDescription([
         DeclareLaunchArgument('enable_drive', default_value='false'),
         DeclareLaunchArgument(
@@ -21,6 +24,8 @@ def generate_launch_description():
             default_value='/workspace/config/s4_a/planning-normal-only-v3.yaml'),
         DeclareLaunchArgument(
             'dynamic_classification_enabled', default_value='false'),
+        DeclareLaunchArgument('enable_construction', default_value='false'),
+        DeclareLaunchArgument('enable_school_zone', default_value='false'),
         Node(
             package='edgenode_localization', executable='localization_node',
             parameters=['/workspace/config/s4_a/localization_node.yaml'],
@@ -37,6 +42,14 @@ def generate_launch_description():
                 'behavior_plan_topic': '/behavior/normal/plan',
                 'behavior_module_id': 'phase_a_normal',
                 'behavior_selection_topic': '/behavior/selected_module',
+                'external_speed_cap_enabled': ParameterValue(
+                    LaunchConfiguration('enable_construction'), value_type=bool),
+                'external_speed_cap_topic': '/construction/speed_cap',
+                'external_speed_cap_source': 'construction',
+                'school_zone_enabled': ParameterValue(
+                    LaunchConfiguration('enable_school_zone'), value_type=bool),
+                'school_zone_state_topic': '/school_zone/state',
+                'school_zone_exit_file': school_exit_config,
             }], additional_env=env, output='screen'),
         Node(
             package='edgenode_static_avoidance',
@@ -48,7 +61,15 @@ def generate_launch_description():
             additional_env=env, output='screen'),
         Node(
             package='edgenode_behavior_manager',
-            executable='behavior_manager_node', output='screen'),
+            executable='behavior_manager_node', parameters=[{
+                'external_speed_cap_enabled': ParameterValue(
+                    LaunchConfiguration('enable_construction'), value_type=bool),
+                'external_speed_cap_topic': '/construction/speed_cap',
+                'external_speed_cap_source': 'construction',
+                'school_zone_enabled': ParameterValue(
+                    LaunchConfiguration('enable_school_zone'), value_type=bool),
+                'school_zone_state_topic': '/school_zone/state',
+            }], output='screen'),
         Node(
             package='edgenode_control', executable='control_node',
             parameters=['/workspace/config/s4_a/control_node.yaml', {

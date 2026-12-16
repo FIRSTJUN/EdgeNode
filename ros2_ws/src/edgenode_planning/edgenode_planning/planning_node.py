@@ -24,6 +24,9 @@ from edgenode_planning.local_path_planner import LocalPathPlanner
 from edgenode_planning.map_matcher import MapMatcher
 from edgenode_planning.speed_planner import (SpeedPlanner,
     continued_sharp_curve_speed,release_limited_speed)
+from edgenode_planning.speed_sign_limit import SpeedSignLimit
+from edgenode_planning.school_zone_exit import SchoolZoneExit
+from edgenode_planning.school_zone_limit import SchoolZoneLimit
 
 
 def _finite_number(value):
@@ -121,6 +124,52 @@ class PlanningNode(Node):
         self.declare_parameter('behavior_plan_topic', '')
         self.declare_parameter('behavior_module_id', 'phase_a_normal')
 
+        # Optional behavior modules can contribute only a validated speed
+        # ceiling. With the default false value this creates no subscription,
+        # publisher or runtime work in the preserved ABC stack.
+        self.declare_parameter(
+            'external_speed_cap_enabled', False,
+            ParameterDescriptor(read_only=True))
+        self.declare_parameter(
+            'external_speed_cap_topic', '/construction/speed_cap',
+            ParameterDescriptor(read_only=True))
+        self.declare_parameter(
+            'external_speed_cap_source', 'construction',
+            ParameterDescriptor(read_only=True))
+        self.declare_parameter(
+            'external_speed_cap_timeout_sec', 0.75,
+            ParameterDescriptor(read_only=True))
+        self.declare_parameter(
+            'external_speed_cap_maximum_kmh', 30.0,
+            ParameterDescriptor(read_only=True))
+        self.speed_sign_limit = None
+        self.external_speed_cap_pub = None
+        if self.get_parameter('external_speed_cap_enabled').value:
+            self.speed_sign_limit = SpeedSignLimit(
+                self.get_parameter('external_speed_cap_source').value,
+                self.get_parameter('external_speed_cap_timeout_sec').value,
+                self.get_parameter('external_speed_cap_maximum_kmh').value)
+            self.create_subscription(
+                String, self.get_parameter('external_speed_cap_topic').value,
+                self._observe_external_speed_cap, 1)
+            self.external_speed_cap_pub = self.create_publisher(
+                String, '/planning/external_speed_cap_gate', 10)
+
+        self.declare_parameter(
+            'school_zone_enabled', False,
+            ParameterDescriptor(read_only=True))
+        self.declare_parameter(
+            'school_zone_state_topic', '/school_zone/state',
+            ParameterDescriptor(read_only=True))
+        self.declare_parameter(
+            'school_zone_exit_file', '',
+            ParameterDescriptor(read_only=True))
+        self.school_zone_limit = None
+        self.school_zone_exit = None
+        self.school_zone_exit_client = None
+        self.school_zone_exit_request = None
+        self.school_zone_pub = None
+
         self.declare_parameter(
             'state_topic',
             '/planning/state',
@@ -182,6 +231,18 @@ class PlanningNode(Node):
         )
 
         mgeo_dir = self.get_parameter('mgeo_dir').value
+        if self.get_parameter('school_zone_enabled').value:
+            self.school_zone_limit = SchoolZoneLimit(30.0)
+            self.school_zone_exit = SchoolZoneExit(
+                self.get_parameter('school_zone_exit_file').value,
+                mgeo_dir)
+            self.school_zone_exit_client = self.create_client(
+                Trigger, '/school_zone_manager/confirm_exit')
+            self.create_subscription(
+                String, self.get_parameter('school_zone_state_topic').value,
+                self._observe_school_zone, 10)
+            self.school_zone_pub = self.create_publisher(
+                String, '/planning/school_zone_gate', 10)
         self.map_matcher = MapMatcher(
             mgeo_dir=mgeo_dir,
             search_radius_m=self.get_parameter('map_match_search_radius_m').value,
@@ -803,6 +864,16 @@ class PlanningNode(Node):
         return (
             reason.startswith('NORMAL_')
             or reason in ('PLANNING_NOT_READY', 'WAIT_FRESH_VALIDATION'))
+
+    def _observe_external_speed_cap(self, message):
+        if self.speed_sign_limit is not None:
+            self.speed_sign_limit.observe(
+                message.data, self.get_clock().now().nanoseconds)
+
+    def _observe_school_zone(self, message):
+        if self.school_zone_limit is not None:
+            self.school_zone_limit.observe(
+                message.data, self.get_clock().now().nanoseconds)
 
     def sensor_status_callback(self, msg):
         guard = getattr(self, 'sensor_guard', None)
@@ -1883,6 +1954,54 @@ class PlanningNode(Node):
             target_speed.data = min(requested_target_speed,cap) if cap is not None else requested_target_speed
         else:
             target_speed.data = 0.0
+        if self.speed_sign_limit is not None:
+            before_external_cap = float(target_speed.data)
+            target_speed.data = self.speed_sign_limit.limit(
+                before_external_cap, now_ns)
+            cap_diagnostics = self.speed_sign_limit.diagnostics(now_ns)
+            cap_diagnostics.update(
+                target_before_cap_kmh=before_external_cap,
+                target_after_cap_kmh=float(target_speed.data))
+            self.external_speed_cap_pub.publish(String(
+                data=json.dumps(cap_diagnostics, separators=(',', ':'))))
+        if self.school_zone_limit is not None:
+            auto_exit_ready = self.school_zone_exit.update(
+                route=self._route_result,
+                local=local_result,
+                pose=self.latest_pose,
+                stamp=getattr(self, 'latest_pose_stamp_ns', None),
+                now=now_ns,
+                speed=getattr(self, 'latest_speed_kmh', None),
+                link=current_link,
+                state=self.school_zone_limit.state,
+                active=(drive_status == 'ACTIVE'
+                        and self.school_zone_limit.observed_ns is not None
+                        and 0 <= now_ns-self.school_zone_limit.observed_ns
+                        <= 750_000_000))
+            request = self.school_zone_exit_request
+            if request is not None and request.done():
+                response = request.result()
+                if response is not None and response.success:
+                    self.school_zone_exit.clear_observations()
+                    auto_exit_ready = False
+                self.school_zone_exit_request = None
+            if (auto_exit_ready and self.school_zone_exit_request is None
+                    and self.school_zone_exit_client.service_is_ready()):
+                self.school_zone_exit_request = (
+                    self.school_zone_exit_client.call_async(Trigger.Request()))
+            before_school_zone = float(target_speed.data)
+            target_speed.data = self.school_zone_limit.limit(
+                before_school_zone, now_ns)
+            self.school_zone_pub.publish(String(data=json.dumps({
+                'planning_school_latch': self.school_zone_limit.latched,
+                'observed_state': self.school_zone_limit.state,
+                'speed_cap_kmh': self.school_zone_limit.cap(now_ns),
+                'map_exit_config_valid': self.school_zone_exit.boundary is not None,
+                'auto_exit_ready': auto_exit_ready,
+                'auto_exit_station_m': self.school_zone_exit.station,
+                'target_before_school_zone_kmh': before_school_zone,
+                'target_after_school_zone_kmh': float(target_speed.data),
+            }, separators=(',', ':'))))
         raw_target_speed=float(target_speed.data)
         recovery_limited=False
         if not enable_drive:

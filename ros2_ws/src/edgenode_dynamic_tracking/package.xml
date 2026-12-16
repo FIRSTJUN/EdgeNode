@@ -8,7 +8,9 @@
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>edgenode_behavior_manager</exec_depend>
+  <exec_depend>edgenode_construction</exec_depend>
   <exec_depend>edgenode_planning</exec_depend>
+  <exec_depend>edgenode_recognition</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>nav_msgs</exec_depend>

@@ -1,4 +1,5 @@
 """Route exactly one atomic behavior plan to the existing controller."""
+from copy import deepcopy
 import json
 import math
 import time
@@ -9,6 +10,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 
+from edgenode_planning.school_zone_limit import SchoolZoneLimit
+from edgenode_planning.speed_sign_limit import SpeedSignLimit
 from .selection import ExclusiveSelector, NORMAL, STATIC, StaticCandidate
 
 
@@ -22,6 +25,31 @@ class BehaviorManagerNode(Node):
         if not 0.05 <= timeout <= 0.6:
             raise ValueError('static_candidate_timeout_sec must be in [0.05, 0.6]')
         self.selector = ExclusiveSelector(int(timeout * 1e9))
+
+        self.declare_parameter('external_speed_cap_enabled', False)
+        self.declare_parameter(
+            'external_speed_cap_topic', '/construction/speed_cap')
+        self.declare_parameter('external_speed_cap_source', 'construction')
+        self.declare_parameter('external_speed_cap_timeout_sec', 0.75)
+        self.declare_parameter('external_speed_cap_maximum_kmh', 30.0)
+        self.speed_sign_limit = None
+        if self.get_parameter('external_speed_cap_enabled').value:
+            self.speed_sign_limit = SpeedSignLimit(
+                self.get_parameter('external_speed_cap_source').value,
+                self.get_parameter('external_speed_cap_timeout_sec').value,
+                self.get_parameter('external_speed_cap_maximum_kmh').value)
+            self.create_subscription(
+                String, self.get_parameter('external_speed_cap_topic').value,
+                self._observe_external_speed_cap, 1)
+
+        self.declare_parameter('school_zone_enabled', False)
+        self.declare_parameter('school_zone_state_topic', '/school_zone/state')
+        self.school_zone_limit = None
+        if self.get_parameter('school_zone_enabled').value:
+            self.school_zone_limit = SchoolZoneLimit(30.0)
+            self.create_subscription(
+                String, self.get_parameter('school_zone_state_topic').value,
+                self._observe_school_zone, 10)
 
         self.plan_pub = self.create_publisher(
             BehaviorPlan, '/behavior/selected_plan', 10)
@@ -70,23 +98,23 @@ class BehaviorManagerNode(Node):
             # Only A's common authorities (sensor, enable, goal, emergency)
             # may override the selected B motion. A path-specific limits do not.
             if message.common_stop and message.target_speed_kmh <= 0.05:
-                self.plan_pub.publish(message)
+                BehaviorManagerNode._publish_plan(self, message)
             return
         if self._approach_override_active:
             # Keep A selected so it refreshes and checks its normal path.
             # A's collision/common zero target keeps immediate authority;
             # only positive A output is replaced by B's lower approach cap.
             if message.target_speed_kmh <= 0.05:
-                self.plan_pub.publish(message)
+                BehaviorManagerNode._publish_plan(self, message)
             return
         if self._awaiting_normal_after_handoff:
             if message.common_stop:
-                self.plan_pub.publish(message)
+                BehaviorManagerNode._publish_plan(self, message)
             elif message.active and message.target_speed_kmh > 0.05:
                 self._awaiting_normal_after_handoff = False
-                self.plan_pub.publish(message)
+                BehaviorManagerNode._publish_plan(self, message)
             return
-        self.plan_pub.publish(message)
+        BehaviorManagerNode._publish_plan(self, message)
 
     def _static_plan(self, message):
         before = self.selector.selected
@@ -117,7 +145,7 @@ class BehaviorManagerNode(Node):
                 self._normal is not None
                 and float(self._normal[0].target_speed_kmh) <= 0.05)
             if usable and not normal_stop:
-                self.plan_pub.publish(message)
+                BehaviorManagerNode._publish_plan(self, message)
             return
         self._approach_override_active = False
         if selected == STATIC and bool(message.active) and bool(message.valid):
@@ -127,7 +155,7 @@ class BehaviorManagerNode(Node):
             # valid A plan explicitly clears it. B motion must not overwrite
             # drive-disable, sensor, localization, goal or emergency stops.
             if not self._normal_common_stop:
-                self.plan_pub.publish(message)
+                BehaviorManagerNode._publish_plan(self, message)
         elif before == STATIC and selected == NORMAL:
             # Never replay a cached A plan. Wait for A to observe the ownership
             # edge and publish a newly validated normal plan.
@@ -138,6 +166,36 @@ class BehaviorManagerNode(Node):
 
     def _poll(self):
         self.selector.poll(self._now_ns())
+
+    def _observe_external_speed_cap(self, message):
+        if self.speed_sign_limit is not None:
+            self.speed_sign_limit.observe(message.data, self.get_clock().now().nanoseconds)
+
+    def _observe_school_zone(self, message):
+        if self.school_zone_limit is not None:
+            self.school_zone_limit.observe(
+                message.data, self.get_clock().now().nanoseconds)
+
+    def _publish_plan(self, message):
+        output = message
+        now_ns = self.get_clock().now().nanoseconds
+        speed_sign_limit = getattr(self, 'speed_sign_limit', None)
+        if speed_sign_limit is not None:
+            limited = speed_sign_limit.limit(
+                float(message.target_speed_kmh),
+                now_ns)
+            if limited < float(message.target_speed_kmh):
+                output = deepcopy(message)
+                output.target_speed_kmh = limited
+        school_zone_limit = getattr(self, 'school_zone_limit', None)
+        if school_zone_limit is not None:
+            current = float(output.target_speed_kmh)
+            limited = school_zone_limit.limit(current, now_ns)
+            if limited < current:
+                if output is message:
+                    output = deepcopy(message)
+                output.target_speed_kmh = limited
+        self.plan_pub.publish(output)
 
     def _publish_selection(self, reason):
         self.selection_pub.publish(String(data=json.dumps({
