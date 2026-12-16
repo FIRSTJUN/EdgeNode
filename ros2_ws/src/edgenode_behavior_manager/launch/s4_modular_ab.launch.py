@@ -28,6 +28,7 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_school_zone', default_value='false'),
         DeclareLaunchArgument('enable_pedestrian', default_value='false'),
         DeclareLaunchArgument('enable_overtaking', default_value='false'),
+        DeclareLaunchArgument('enable_traffic_light', default_value='false'),
         Node(
             package='edgenode_localization', executable='localization_node',
             parameters=['/workspace/config/s4_a/localization_node.yaml'],
@@ -76,6 +77,9 @@ def generate_launch_description():
                 'pedestrian_speed_cap_topic': '/pedestrian/speed_cap',
                 'dynamic_overtaking_enabled': ParameterValue(
                     LaunchConfiguration('enable_overtaking'), value_type=bool),
+                'traffic_light_enabled': ParameterValue(
+                    LaunchConfiguration('enable_traffic_light'), value_type=bool),
+                'traffic_light_speed_cap_topic': '/traffic_light/speed_cap',
             }], output='screen'),
         Node(
             package='edgenode_control', executable='control_node',

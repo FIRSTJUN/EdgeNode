@@ -1,3 +1,6 @@
+from glob import glob
+import os
+
 from setuptools import find_packages, setup
 
 
@@ -10,6 +13,7 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        (os.path.join('share', package_name, 'config'), glob('config/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=False,
@@ -22,5 +26,6 @@ setup(
         'shared_camera_perception = edgenode_recognition.shared_camera_perception:main',
         'school_zone_manager = edgenode_recognition.school_zone_manager:main',
         'person_safety_node = edgenode_recognition.person_safety_node:main',
+        'traffic_light_detector = edgenode_recognition.traffic_light_detector:main',
     ]},
 )

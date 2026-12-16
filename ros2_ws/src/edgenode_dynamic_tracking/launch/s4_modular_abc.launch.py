@@ -21,6 +21,9 @@ def generate_launch_description():
     dynamic_config = os.path.join(
         get_package_share_directory('edgenode_dynamic_behavior'),
         'config', 'dynamic_behavior.yaml')
+    traffic_catalog = os.path.join(
+        get_package_share_directory('edgenode_planning'),
+        'config', 'kcity_traffic_signals.json')
     env = {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
     construction_runtime = PythonExpression([
         "'", LaunchConfiguration('enable_construction'), "'.lower() == 'true' or '",
@@ -37,6 +40,11 @@ def generate_launch_description():
         LaunchConfiguration('enable_pedestrian_visualization'),
         "'.lower() == 'true'",
     ])
+    traffic_light_runtime = PythonExpression([
+        "'", LaunchConfiguration('enable_traffic_light'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_traffic_light_visualization'),
+        "'.lower() == 'true'",
+    ])
     camera_runtime = IfCondition(PythonExpression([
         "'", LaunchConfiguration('enable_construction'), "'.lower() == 'true' or '",
         LaunchConfiguration('enable_construction_visualization'), "'.lower() == 'true' or '",
@@ -45,6 +53,9 @@ def generate_launch_description():
         "'.lower() == 'true' or '",
         LaunchConfiguration('enable_pedestrian'), "'.lower() == 'true' or '",
         LaunchConfiguration('enable_pedestrian_visualization'),
+        "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_traffic_light'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_traffic_light_visualization'),
         "'.lower() == 'true'",
     ]))
     return LaunchDescription([
@@ -59,6 +70,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'enable_pedestrian_visualization', default_value='false'),
         DeclareLaunchArgument('enable_overtaking', default_value='false'),
+        DeclareLaunchArgument('enable_traffic_light', default_value='false'),
+        DeclareLaunchArgument(
+            'enable_traffic_light_visualization', default_value='false'),
         DeclareLaunchArgument('dynamic_config', default_value=dynamic_config),
         DeclareLaunchArgument(
             'planning_profile_file',
@@ -81,6 +95,8 @@ def generate_launch_description():
                     'enable_pedestrian'),
                 'enable_overtaking': LaunchConfiguration(
                     'enable_overtaking'),
+                'enable_traffic_light': LaunchConfiguration(
+                    'enable_traffic_light'),
             }.items()),
         Node(
             package='edgenode_dynamic_tracking',
@@ -110,10 +126,14 @@ def generate_launch_description():
                     school_runtime, value_type=bool),
                 'enable_person_model': ParameterValue(
                     pedestrian_runtime, value_type=bool),
+                'enable_traffic_light_model': ParameterValue(
+                    traffic_light_runtime, value_type=bool),
                 'model_path': '/workspace/models/sign_cone_v3/best.pt',
                 'school_zone_model_path':
                     '/workspace/runs/school_zone/school_zone_v1/weights/best.pt',
                 'person_model_path': '/workspace/yolo26n.pt',
+                'traffic_light_model_path':
+                    '/workspace/models/traffic_light_left_turn/train_v1/weights/best.pt',
                 'camera_topic': '/camera/image/compressed',
                 'expected_frame_id': 'Camera-4',
                 'device': '0',
@@ -130,12 +150,37 @@ def generate_launch_description():
                 'person_visualization_enabled': ParameterValue(
                     LaunchConfiguration('enable_pedestrian_visualization'),
                     value_type=bool),
+                'traffic_light_visualization_enabled': ParameterValue(
+                    LaunchConfiguration('enable_traffic_light_visualization'),
+                    value_type=bool),
                 'school_zone_max_fps': 5.0,
                 'person_max_fps': 8.0,
+                'traffic_light_max_fps': 5.0,
+                'traffic_light_confidence': 0.5,
                 'person_confidence': 0.35,
                 'person_post_nms_iou': 0.5,
                 'morai_pavement_exit': True,
                 'half_precision': True,
+            }], additional_env=env, output='screen'),
+        Node(
+            package='edgenode_planning',
+            executable='traffic_light_safety_node',
+            condition=IfCondition(LaunchConfiguration('enable_traffic_light')),
+            parameters=[{
+                'association_file': traffic_catalog,
+                'mgeo_dir': '/workspace/local_data/kcity_mgeo',
+                'hdmap_dir': '/workspace/local_data/kcity_hdmap',
+                'route_start_link_id': 'A219BS010380',
+                'route_node_ids': [
+                    'A119BS010174', 'A119BS010164', 'A119BS010702',
+                    'A119BS010283', 'A119BS010227', 'A119BS010191',
+                    'A119BS010147', 'A119BS010752', 'A119BS010142',
+                    'A119BS010145', 'A119BS010206', 'A119BS010299',
+                    'A119BS010312', 'A119BS010263', 'A119BS010341',
+                    'A119BS010328', 'A119BS010260', 'A119BS010184',
+                ],
+                'maximum_clear_cap_kmh': 60.0,
+                'input_timeout_sec': 0.5,
             }], additional_env=env, output='screen'),
         Node(
             package='edgenode_construction',

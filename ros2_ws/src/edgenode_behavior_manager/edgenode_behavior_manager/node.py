@@ -13,6 +13,7 @@ from std_msgs.msg import String
 from edgenode_planning.school_zone_limit import SchoolZoneLimit
 from edgenode_planning.speed_sign_limit import SpeedSignLimit
 from .pedestrian_speed_limit import PedestrianSpeedLimit
+from .traffic_light_speed_limit import TrafficLightSpeedLimit
 from .selection import (
     DYNAMIC, DynamicCandidate, ExclusiveSelector, NORMAL, STATIC,
     StaticCandidate)
@@ -63,6 +64,17 @@ class BehaviorManagerNode(Node):
             self.create_subscription(
                 String, self.get_parameter('pedestrian_speed_cap_topic').value,
                 self._observe_pedestrian_speed_cap, 10)
+
+        self.declare_parameter('traffic_light_enabled', False)
+        self.declare_parameter(
+            'traffic_light_speed_cap_topic', '/traffic_light/speed_cap')
+        self.traffic_light_speed_limit = None
+        if self.get_parameter('traffic_light_enabled').value:
+            self.traffic_light_speed_limit = TrafficLightSpeedLimit()
+            self.create_subscription(
+                String,
+                self.get_parameter('traffic_light_speed_cap_topic').value,
+                self._observe_traffic_light_speed_cap, 10)
 
         self.declare_parameter('dynamic_overtaking_enabled', False)
         self.dynamic_overtaking_enabled = bool(
@@ -246,6 +258,11 @@ class BehaviorManagerNode(Node):
             self.pedestrian_speed_limit.observe(
                 message.data, self.get_clock().now().nanoseconds)
 
+    def _observe_traffic_light_speed_cap(self, message):
+        if self.traffic_light_speed_limit is not None:
+            self.traffic_light_speed_limit.observe(
+                message.data, self.get_clock().now().nanoseconds)
+
     def _publish_plan(self, message):
         output = message
         now_ns = self.get_clock().now().nanoseconds
@@ -270,6 +287,15 @@ class BehaviorManagerNode(Node):
         if pedestrian_speed_limit is not None:
             current = float(output.target_speed_kmh)
             limited = pedestrian_speed_limit.limit(current, now_ns)
+            if limited < current:
+                if output is message:
+                    output = deepcopy(message)
+                output.target_speed_kmh = limited
+        traffic_light_speed_limit = getattr(
+            self, 'traffic_light_speed_limit', None)
+        if traffic_light_speed_limit is not None:
+            current = float(output.target_speed_kmh)
+            limited = traffic_light_speed_limit.limit(current, now_ns)
             if limited < current:
                 if output is message:
                     output = deepcopy(message)

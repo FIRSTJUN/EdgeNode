@@ -21,6 +21,8 @@ from ultralytics import YOLO
 
 from .school_zone_road_node import SchoolZoneRoadDetector, annotated_road
 from .school_zone_yolo_node import SchoolZoneYoloDetector
+from .signal_lamps import HORIZONTAL_RYLG
+from .traffic_light_detector import inspect_frame, intersection_view
 from .person_postprocess import suppress_duplicates
 from .sign_roi import MAX_FRAME_AGE_NS, NATIVE_SIZE, ROI, camera_stamp, full_frame_box
 from .single_instance import SingleInstanceLock
@@ -46,18 +48,24 @@ class SharedCameraPerception(Node):
                 ('school_zone_model_path',
                  '/workspace/runs/school_zone/school_zone_v1/weights/best.pt'),
                 ('person_model_path', '/workspace/yolo26n.pt'),
+                ('traffic_light_model_path',
+                 '/workspace/models/traffic_light_left_turn/train_v1/weights/best.pt'),
                 ('camera_topic', '/camera/image/compressed'),
                 ('expected_frame_id', 'Camera-4'),
                 ('device', '0'), ('confidence', .25),
                 ('image_size', 640), ('max_fps', 5.0),
                 ('school_zone_max_fps', 5.0),
                 ('person_max_fps', 8.0),
+                ('traffic_light_max_fps', 5.0),
+                ('traffic_light_confidence', 0.5),
                 ('person_confidence', 0.35),
                 ('person_post_nms_iou', 0.5),
                 ('high_resolution_roi', False),
                 ('visualization_enabled', False),
                 ('school_zone_visualization_enabled', False),
                 ('person_visualization_enabled', False),
+                ('traffic_light_visualization_enabled', False),
+                ('enable_traffic_light_model', False),
                 ('morai_pavement_exit', True),
                 ('half_precision', True),
                 ('instance_lock_file', '/tmp/edgenode_sign_cone_yolo.lock')):
@@ -69,8 +77,10 @@ class SharedCameraPerception(Node):
             self.get_parameter('enable_school_zone_model').value)
         self.person_enabled = bool(
             self.get_parameter('enable_person_model').value)
+        self.traffic_light_enabled = bool(
+            self.get_parameter('enable_traffic_light_model').value)
         if not any((self.construction_enabled, self.school_enabled,
-                    self.person_enabled)):
+                    self.person_enabled, self.traffic_light_enabled)):
             raise ValueError('at least one camera behavior must be enabled')
         self.instance_lock = SingleInstanceLock(str(
             self.get_parameter('instance_lock_file').value))
@@ -84,6 +94,10 @@ class SharedCameraPerception(Node):
             self.get_parameter('school_zone_max_fps').value)
         self.person_max_fps = float(
             self.get_parameter('person_max_fps').value)
+        self.traffic_light_max_fps = float(
+            self.get_parameter('traffic_light_max_fps').value)
+        self.traffic_light_confidence = float(
+            self.get_parameter('traffic_light_confidence').value)
         self.person_confidence = float(
             self.get_parameter('person_confidence').value)
         self.person_post_nms_iou = float(
@@ -96,13 +110,18 @@ class SharedCameraPerception(Node):
             self.get_parameter('school_zone_visualization_enabled').value)
         self.person_visualization = bool(
             self.get_parameter('person_visualization_enabled').value)
+        self.traffic_light_visualization = bool(
+            self.get_parameter('traffic_light_visualization_enabled').value)
         if (not 0. < self.max_fps <= 5.
                 or not 0. < self.school_max_fps <= 5.
-                or not 0. < self.person_max_fps <= 8.):
+                or not 0. < self.person_max_fps <= 8.
+                or not 0. < self.traffic_light_max_fps <= 5.):
             raise ValueError(
                 'construction/school FPS must be in (0, 5] and person in (0, 8]')
         if not 0. < self.person_confidence <= 1.:
             raise ValueError('person confidence must be in (0, 1]')
+        if not 0. < self.traffic_light_confidence <= 1.:
+            raise ValueError('traffic-light confidence must be in (0, 1]')
         if self.high_resolution and self.image_size != 640:
             raise ValueError('native Camera ROI requires image_size=640')
         requested_half = bool(self.get_parameter('half_precision').value)
@@ -113,6 +132,8 @@ class SharedCameraPerception(Node):
         self.construction_model = None
         self.school_model = None
         self.person_model = None
+        self.traffic_light_model = None
+        self.traffic_light_model_sha256 = None
         self.person_model_sha256 = None
         self.school_yolo = None
         self.school_road = None
@@ -151,6 +172,20 @@ class SharedCameraPerception(Node):
             if person_name != 'person':
                 raise ValueError(
                     f'incorrect person class 0: {person_name!r}')
+        if self.traffic_light_enabled:
+            traffic_path = Path(str(
+                self.get_parameter('traffic_light_model_path').value))
+            if not traffic_path.is_file():
+                raise FileNotFoundError(
+                    f'traffic-light YOLO model not found: {traffic_path}')
+            self.traffic_light_model_sha256 = hashlib.sha256(
+                traffic_path.read_bytes()).hexdigest()
+            self.traffic_light_model = YOLO(str(traffic_path))
+            labels = tuple(str(name).strip().lower()
+                           for name in model_classes(self.traffic_light_model))
+            if set(labels) != {
+                    'left_red', 'green', 'left_green', 'red', 'yellow'}:
+                raise ValueError(f'incorrect traffic-light classes {labels}')
 
         self.latest = None
         self.latest_lock = threading.Lock()
@@ -164,6 +199,7 @@ class SharedCameraPerception(Node):
             'construction': 1.0 / self.max_fps,
             'school': 1.0 / self.school_max_fps,
             'person': 1.0 / self.person_max_fps,
+            'traffic_light': 1.0 / self.traffic_light_max_fps,
         }
         self.model_next_due = {
             'construction': now,
@@ -172,11 +208,17 @@ class SharedCameraPerception(Node):
             'person': now + (0.5 / self.person_max_fps
                              if (self.construction_enabled
                                  or self.school_enabled) else 0.0),
+            'traffic_light': now + (0.5 / self.traffic_light_max_fps
+                                    if any((self.construction_enabled,
+                                            self.school_enabled,
+                                            self.person_enabled)) else 0.0),
         }
         self.model_last_started = {
-            'construction': None, 'school': None, 'person': None}
+            'construction': None, 'school': None, 'person': None,
+            'traffic_light': None}
         self.model_last_stamp = {
-            'construction': -1, 'school': -1, 'person': -1}
+            'construction': -1, 'school': -1, 'person': -1,
+            'traffic_light': -1}
         self.camera_group = MutuallyExclusiveCallbackGroup()
         self.inference_group = MutuallyExclusiveCallbackGroup()
         camera_qos = QoSProfile(
@@ -229,13 +271,26 @@ class SharedCameraPerception(Node):
                 self.person_debug_pub = self.create_publisher(
                     Image, '/perception/person/debug', 1)
 
+        if self.traffic_light_enabled:
+            self.traffic_detection_pub = self.create_publisher(
+                String, '/recognition/traffic_light/detections', 10)
+            self.traffic_state_pub = self.create_publisher(
+                String, '/recognition/traffic_light/state', 10)
+            self.traffic_timing_pub = self.create_publisher(
+                String, '/diagnostics/traffic_light_timing', 10)
+            self.traffic_debug_pub = None
+            if self.traffic_light_visualization:
+                self.traffic_debug_pub = self.create_publisher(
+                    Image, '/recognition/traffic_light/debug', 1)
+
         self.create_timer(.02, self.infer_latest,
                           callback_group=self.inference_group)
         self.get_logger().info(
             'shared Camera-4 worker ready '
             f'construction={self.construction_enabled} '
             f'school_zone={self.school_enabled} '
-            f'pedestrian={self.person_enabled} fp16={self.half}')
+            f'pedestrian={self.person_enabled} '
+            f'traffic_light={self.traffic_light_enabled} fp16={self.half}')
 
     def fresh(self, stamp_ns):
         return 0 <= self.get_clock().now().nanoseconds - stamp_ns <= MAX_FRAME_AGE_NS
@@ -256,9 +311,10 @@ class SharedCameraPerception(Node):
                     f'expected {NATIVE_SIZE} frame, got '
                     f'{frame.shape[1]}x{frame.shape[0]}')
                 return
-        if self.person_enabled and frame.shape[:2] != NATIVE_SIZE[::-1]:
+        if ((self.person_enabled or self.traffic_light_enabled)
+                and frame.shape[:2] != NATIVE_SIZE[::-1]):
             self.get_logger().error(
-                f'person calibration requires {NATIVE_SIZE}, got '
+                f'native camera calibration requires {NATIVE_SIZE}, got '
                 f'{frame.shape[1]}x{frame.shape[0]}')
             return
         self.last_received_stamp = stamp_ns
@@ -300,13 +356,16 @@ class SharedCameraPerception(Node):
         return tuple(name for name, enabled in (
             ('construction', self.construction_enabled),
             ('school', self.school_enabled),
-            ('person', self.person_enabled)) if enabled)
+            ('person', self.person_enabled),
+            ('traffic_light', self.traffic_light_enabled)) if enabled)
 
     def _scheduled_model(self, now):
         enabled = self._enabled_models()
-        selected = (enabled[0] if len(enabled) == 1
-                    else enabled[self.inference_turn % len(enabled)])
-        return selected if now >= self.model_next_due[selected] else None
+        for offset in range(len(enabled)):
+            selected = enabled[(self.inference_turn + offset) % len(enabled)]
+            if now >= self.model_next_due[selected]:
+                return selected
+        return None
 
     def infer_latest(self):
         started = time.perf_counter()
@@ -327,8 +386,9 @@ class SharedCameraPerception(Node):
         self.model_last_started[selected] = started
         self.model_last_stamp[selected] = stamp_ns
         self.model_next_due[selected] = started + self.model_period[selected]
-        if len(self._enabled_models()) > 1:
-            self.inference_turn += 1
+        enabled = self._enabled_models()
+        if len(enabled) > 1:
+            self.inference_turn = (enabled.index(selected) + 1) % len(enabled)
         if selected == 'construction':
             self.infer_construction(
                 frame, message, stamp_ns, received_at, started,
@@ -337,8 +397,12 @@ class SharedCameraPerception(Node):
             self.infer_school(
                 frame, message, stamp_ns, received_at, started,
                 actual_period_ms)
-        else:
+        elif selected == 'person':
             self.infer_person(
+                frame, message, stamp_ns, received_at, started,
+                actual_period_ms)
+        else:
+            self.infer_traffic_light(
                 frame, message, stamp_ns, received_at, started,
                 actual_period_ms)
 
@@ -473,6 +537,72 @@ class SharedCameraPerception(Node):
                 and self.person_debug_pub.get_subscription_count()):
             self.publish_image(
                 self.person_debug_pub, message.header, result.plot())
+
+    def infer_traffic_light(self, frame, message, stamp_ns, received_at,
+                            started, actual_period_ms):
+        result = self.traffic_light_model.predict(
+            source=frame, conf=self.traffic_light_confidence, imgsz=1280,
+            device=self.device, half=self.half, verbose=False, save=False)[0]
+        inferred = time.perf_counter()
+        detections = []
+        for rectangle, confidence, class_id in zip(
+                result.boxes.xyxy.detach().cpu().tolist(),
+                result.boxes.conf.detach().cpu().tolist(),
+                result.boxes.cls.detach().cpu().tolist()):
+            left, top, right, bottom = map(float, rectangle)
+            index = int(class_id)
+            detections.append({
+                'label': str(result.names[index]).strip().lower(),
+                'confidence': float(confidence),
+                'x': (left + right) / 2.0,
+                'y': (top + bottom) / 2.0,
+                'w': right - left,
+                'h': bottom - top,
+            })
+        detections.sort(key=lambda row: row['confidence'], reverse=True)
+        calibrated = inspect_frame(
+            frame, detections, HORIZONTAL_RYLG, native=True)
+        if not self.fresh(stamp_ns):
+            return
+        state = detections[0]['label'].upper() if detections else 'UNKNOWN'
+        payload = {
+            'state': state,
+            'stamp': {
+                'sec': int(message.header.stamp.sec),
+                'nanosec': int(message.header.stamp.nanosec),
+            },
+            'frame_id': message.header.frame_id,
+            'image_width': 640,
+            'image_height': 480,
+            'intersection_view': intersection_view(calibrated),
+            'prediction_age_sec': (
+                self.get_clock().now().nanoseconds - stamp_ns) / 1e9,
+            'valid': bool(detections),
+            'position_frame': 'image_pixels',
+            'model_sha256': self.traffic_light_model_sha256,
+            'predictions': detections,
+        }
+        self.traffic_detection_pub.publish(String(data=json.dumps(
+            payload, separators=(',', ':'), allow_nan=False)))
+        self.traffic_state_pub.publish(String(data=state))
+        published = time.perf_counter()
+        self.traffic_timing_pub.publish(String(data=json.dumps({
+            'source_stamp_ns': stamp_ns,
+            'queue_ms': (started - received_at) * 1000.0,
+            'actual_model_period_ms': actual_period_ms,
+            'configured_model_period_ms': (
+                self.model_period['traffic_light'] * 1000.0),
+            'inference_and_postprocess_ms': (inferred - started) * 1000.0,
+            'lamp_inspection_and_publish_ms': (published - inferred) * 1000.0,
+            'source_age_ms': (
+                self.get_clock().now().nanoseconds - stamp_ns) / 1e6,
+            'skipped_pending_total': self.skipped_pending,
+            'fp16': self.half,
+        }, separators=(',', ':'), allow_nan=False)))
+        if (self.traffic_debug_pub is not None
+                and self.traffic_debug_pub.get_subscription_count()):
+            self.publish_image(
+                self.traffic_debug_pub, message.header, calibrated)
 
     def publish_road(self, frame, message, stamp_ns):
         with self.school_road_lock:

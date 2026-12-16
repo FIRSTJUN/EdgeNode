@@ -15,6 +15,7 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
+        (os.path.join('share', package_name, 'config'), glob('config/*.json')),
         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
         (os.path.join('share', package_name, 'rviz'), glob('rviz/*.rviz')),
         (os.path.join('share', package_name, 'docs'), glob('docs/*.md')),
@@ -31,6 +32,7 @@ setup(
             'planning_node = edgenode_planning.planning_node:main',
             'route_editor_node = edgenode_planning.route_editor_node:main',
             'planning_visualization_node = edgenode_planning.planning_visualization_node:main',
+            'traffic_light_safety_node = edgenode_planning.traffic_light_safety_node:main',
         ],
     },
 )
