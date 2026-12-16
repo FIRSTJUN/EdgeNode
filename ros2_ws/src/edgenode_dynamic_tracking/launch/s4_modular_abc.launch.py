@@ -29,11 +29,19 @@ def generate_launch_description():
         LaunchConfiguration('enable_school_zone_visualization'),
         "'.lower() == 'true'",
     ])
+    pedestrian_runtime = PythonExpression([
+        "'", LaunchConfiguration('enable_pedestrian'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_pedestrian_visualization'),
+        "'.lower() == 'true'",
+    ])
     camera_runtime = IfCondition(PythonExpression([
         "'", LaunchConfiguration('enable_construction'), "'.lower() == 'true' or '",
         LaunchConfiguration('enable_construction_visualization'), "'.lower() == 'true' or '",
         LaunchConfiguration('enable_school_zone'), "'.lower() == 'true' or '",
         LaunchConfiguration('enable_school_zone_visualization'),
+        "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_pedestrian'), "'.lower() == 'true' or '",
+        LaunchConfiguration('enable_pedestrian_visualization'),
         "'.lower() == 'true'",
     ]))
     return LaunchDescription([
@@ -44,6 +52,9 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_school_zone', default_value='false'),
         DeclareLaunchArgument(
             'enable_school_zone_visualization', default_value='false'),
+        DeclareLaunchArgument('enable_pedestrian', default_value='false'),
+        DeclareLaunchArgument(
+            'enable_pedestrian_visualization', default_value='false'),
         DeclareLaunchArgument(
             'planning_profile_file',
             default_value='/workspace/config/s4_a/planning-normal-only-v3.yaml'),
@@ -61,6 +72,8 @@ def generate_launch_description():
                     'enable_construction'),
                 'enable_school_zone': LaunchConfiguration(
                     'enable_school_zone'),
+                'enable_pedestrian': LaunchConfiguration(
+                    'enable_pedestrian'),
             }.items()),
         Node(
             package='edgenode_dynamic_tracking',
@@ -81,9 +94,12 @@ def generate_launch_description():
                     construction_runtime, value_type=bool),
                 'enable_school_zone_model': ParameterValue(
                     school_runtime, value_type=bool),
+                'enable_person_model': ParameterValue(
+                    pedestrian_runtime, value_type=bool),
                 'model_path': '/workspace/models/sign_cone_v3/best.pt',
                 'school_zone_model_path':
                     '/workspace/runs/school_zone/school_zone_v1/weights/best.pt',
+                'person_model_path': '/workspace/yolo26n.pt',
                 'camera_topic': '/camera/image/compressed',
                 'expected_frame_id': 'Camera-4',
                 'device': '0',
@@ -97,7 +113,13 @@ def generate_launch_description():
                 'school_zone_visualization_enabled': ParameterValue(
                     LaunchConfiguration('enable_school_zone_visualization'),
                     value_type=bool),
+                'person_visualization_enabled': ParameterValue(
+                    LaunchConfiguration('enable_pedestrian_visualization'),
+                    value_type=bool),
                 'school_zone_max_fps': 5.0,
+                'person_max_fps': 8.0,
+                'person_confidence': 0.35,
+                'person_post_nms_iou': 0.5,
                 'morai_pavement_exit': True,
                 'half_precision': True,
             }], additional_env=env, output='screen'),
@@ -113,6 +135,19 @@ def generate_launch_description():
             executable='school_zone_manager',
             condition=IfCondition(LaunchConfiguration('enable_school_zone')),
             parameters=[{'morai_pavement_exit': True}],
+            additional_env=env,
+            output='screen'),
+        Node(
+            package='edgenode_recognition',
+            executable='person_safety_node',
+            condition=IfCondition(LaunchConfiguration('enable_pedestrian')),
+            parameters=[{
+                'expected_frame_id': 'Camera-4',
+                'expected_width': 1280,
+                'expected_height': 960,
+                'horizontal_fov_deg': 90.0,
+                'camera_offset_x_m': 1.85,
+            }],
             additional_env=env,
             output='screen'),
     ])

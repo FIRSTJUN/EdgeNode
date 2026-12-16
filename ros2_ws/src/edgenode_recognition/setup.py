@@ -21,5 +21,6 @@ setup(
         'sign_cone_yolo_live = edgenode_recognition.sign_cone_yolo_live:main',
         'shared_camera_perception = edgenode_recognition.shared_camera_perception:main',
         'school_zone_manager = edgenode_recognition.school_zone_manager:main',
+        'person_safety_node = edgenode_recognition.person_safety_node:main',
     ]},
 )

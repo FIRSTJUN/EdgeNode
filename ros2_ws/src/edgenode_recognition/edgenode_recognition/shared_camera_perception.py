@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""One latest-frame Camera-4 worker for optional construction and school models."""
+"""One latest-frame Camera-4 worker for optional independent YOLO models."""
 
+import hashlib
 import json
 import threading
 import time
@@ -20,6 +21,7 @@ from ultralytics import YOLO
 
 from .school_zone_road_node import SchoolZoneRoadDetector, annotated_road
 from .school_zone_yolo_node import SchoolZoneYoloDetector
+from .person_postprocess import suppress_duplicates
 from .sign_roi import MAX_FRAME_AGE_NS, NATIVE_SIZE, ROI, camera_stamp, full_frame_box
 from .single_instance import SingleInstanceLock
 
@@ -39,17 +41,23 @@ class SharedCameraPerception(Node):
         for name, value in (
                 ('enable_construction_model', True),
                 ('enable_school_zone_model', False),
+                ('enable_person_model', False),
                 ('model_path', '/workspace/models/sign_cone_v3/best.pt'),
                 ('school_zone_model_path',
                  '/workspace/runs/school_zone/school_zone_v1/weights/best.pt'),
+                ('person_model_path', '/workspace/yolo26n.pt'),
                 ('camera_topic', '/camera/image/compressed'),
                 ('expected_frame_id', 'Camera-4'),
                 ('device', '0'), ('confidence', .25),
                 ('image_size', 640), ('max_fps', 5.0),
                 ('school_zone_max_fps', 5.0),
+                ('person_max_fps', 8.0),
+                ('person_confidence', 0.35),
+                ('person_post_nms_iou', 0.5),
                 ('high_resolution_roi', False),
                 ('visualization_enabled', False),
                 ('school_zone_visualization_enabled', False),
+                ('person_visualization_enabled', False),
                 ('morai_pavement_exit', True),
                 ('half_precision', True),
                 ('instance_lock_file', '/tmp/edgenode_sign_cone_yolo.lock')):
@@ -59,7 +67,10 @@ class SharedCameraPerception(Node):
             self.get_parameter('enable_construction_model').value)
         self.school_enabled = bool(
             self.get_parameter('enable_school_zone_model').value)
-        if not self.construction_enabled and not self.school_enabled:
+        self.person_enabled = bool(
+            self.get_parameter('enable_person_model').value)
+        if not any((self.construction_enabled, self.school_enabled,
+                    self.person_enabled)):
             raise ValueError('at least one camera behavior must be enabled')
         self.instance_lock = SingleInstanceLock(str(
             self.get_parameter('instance_lock_file').value))
@@ -71,15 +82,27 @@ class SharedCameraPerception(Node):
         self.max_fps = float(self.get_parameter('max_fps').value)
         self.school_max_fps = float(
             self.get_parameter('school_zone_max_fps').value)
+        self.person_max_fps = float(
+            self.get_parameter('person_max_fps').value)
+        self.person_confidence = float(
+            self.get_parameter('person_confidence').value)
+        self.person_post_nms_iou = float(
+            self.get_parameter('person_post_nms_iou').value)
         self.high_resolution = bool(
             self.get_parameter('high_resolution_roi').value)
         self.visualization = bool(
             self.get_parameter('visualization_enabled').value)
         self.school_visualization = bool(
             self.get_parameter('school_zone_visualization_enabled').value)
+        self.person_visualization = bool(
+            self.get_parameter('person_visualization_enabled').value)
         if (not 0. < self.max_fps <= 5.
-                or not 0. < self.school_max_fps <= 5.):
-            raise ValueError('camera behavior FPS must be in (0, 5]')
+                or not 0. < self.school_max_fps <= 5.
+                or not 0. < self.person_max_fps <= 8.):
+            raise ValueError(
+                'construction/school FPS must be in (0, 5] and person in (0, 8]')
+        if not 0. < self.person_confidence <= 1.:
+            raise ValueError('person confidence must be in (0, 1]')
         if self.high_resolution and self.image_size != 640:
             raise ValueError('native Camera ROI requires image_size=640')
         requested_half = bool(self.get_parameter('half_precision').value)
@@ -89,6 +112,8 @@ class SharedCameraPerception(Node):
 
         self.construction_model = None
         self.school_model = None
+        self.person_model = None
+        self.person_model_sha256 = None
         self.school_yolo = None
         self.school_road = None
         if self.construction_enabled:
@@ -112,6 +137,20 @@ class SharedCameraPerception(Node):
             self.school_yolo = SchoolZoneYoloDetector(
                 self.school_model, self.device, self.half, pavement_exit)
             self.school_road = SchoolZoneRoadDetector(pavement_exit)
+        if self.person_enabled:
+            person_path = Path(str(
+                self.get_parameter('person_model_path').value))
+            if not person_path.is_file():
+                raise FileNotFoundError(
+                    f'person YOLO model not found: {person_path}')
+            self.person_model_sha256 = hashlib.sha256(
+                person_path.read_bytes()).hexdigest()
+            self.person_model = YOLO(str(person_path))
+            names = self.person_model.names
+            person_name = names.get(0) if isinstance(names, dict) else names[0]
+            if person_name != 'person':
+                raise ValueError(
+                    f'incorrect person class 0: {person_name!r}')
 
         self.latest = None
         self.latest_lock = threading.Lock()
@@ -124,14 +163,20 @@ class SharedCameraPerception(Node):
         self.model_period = {
             'construction': 1.0 / self.max_fps,
             'school': 1.0 / self.school_max_fps,
+            'person': 1.0 / self.person_max_fps,
         }
         self.model_next_due = {
             'construction': now,
             'school': now + (0.5 / self.school_max_fps
                              if self.construction_enabled else 0.0),
+            'person': now + (0.5 / self.person_max_fps
+                             if (self.construction_enabled
+                                 or self.school_enabled) else 0.0),
         }
-        self.model_last_started = {'construction': None, 'school': None}
-        self.model_last_stamp = {'construction': -1, 'school': -1}
+        self.model_last_started = {
+            'construction': None, 'school': None, 'person': None}
+        self.model_last_stamp = {
+            'construction': -1, 'school': -1, 'person': -1}
         self.camera_group = MutuallyExclusiveCallbackGroup()
         self.inference_group = MutuallyExclusiveCallbackGroup()
         camera_qos = QoSProfile(
@@ -174,12 +219,23 @@ class SharedCameraPerception(Node):
             self.create_subscription(
                 Int64, '/school_zone/relocated', self.on_relocation, 10)
 
+        if self.person_enabled:
+            self.person_detection_pub = self.create_publisher(
+                String, '/perception/person/detections', 10)
+            self.person_timing_pub = self.create_publisher(
+                String, '/diagnostics/person_timing', 10)
+            self.person_debug_pub = None
+            if self.person_visualization:
+                self.person_debug_pub = self.create_publisher(
+                    Image, '/perception/person/debug', 1)
+
         self.create_timer(.02, self.infer_latest,
                           callback_group=self.inference_group)
         self.get_logger().info(
             'shared Camera-4 worker ready '
             f'construction={self.construction_enabled} '
-            f'school_zone={self.school_enabled} fp16={self.half}')
+            f'school_zone={self.school_enabled} '
+            f'pedestrian={self.person_enabled} fp16={self.half}')
 
     def fresh(self, stamp_ns):
         return 0 <= self.get_clock().now().nanoseconds - stamp_ns <= MAX_FRAME_AGE_NS
@@ -200,6 +256,11 @@ class SharedCameraPerception(Node):
                     f'expected {NATIVE_SIZE} frame, got '
                     f'{frame.shape[1]}x{frame.shape[0]}')
                 return
+        if self.person_enabled and frame.shape[:2] != NATIVE_SIZE[::-1]:
+            self.get_logger().error(
+                f'person calibration requires {NATIVE_SIZE}, got '
+                f'{frame.shape[1]}x{frame.shape[0]}')
+            return
         self.last_received_stamp = stamp_ns
         if self.school_enabled:
             # Preserve the original consecutive-source-frame road decision;
@@ -238,7 +299,8 @@ class SharedCameraPerception(Node):
     def _enabled_models(self):
         return tuple(name for name, enabled in (
             ('construction', self.construction_enabled),
-            ('school', self.school_enabled)) if enabled)
+            ('school', self.school_enabled),
+            ('person', self.person_enabled)) if enabled)
 
     def _scheduled_model(self, now):
         enabled = self._enabled_models()
@@ -271,8 +333,12 @@ class SharedCameraPerception(Node):
             self.infer_construction(
                 frame, message, stamp_ns, received_at, started,
                 actual_period_ms)
-        else:
+        elif selected == 'school':
             self.infer_school(
+                frame, message, stamp_ns, received_at, started,
+                actual_period_ms)
+        else:
+            self.infer_person(
                 frame, message, stamp_ns, received_at, started,
                 actual_period_ms)
 
@@ -351,6 +417,62 @@ class SharedCameraPerception(Node):
             self.publish_image(
                 self.school_debug_pub, message.header,
                 observation['result'].plot())
+
+    def infer_person(self, frame, message, stamp_ns, received_at,
+                     started, actual_period_ms):
+        result = self.person_model.predict(
+            source=frame, classes=[0], conf=self.person_confidence,
+            imgsz=self.image_size, device=self.device, half=self.half,
+            verbose=False, save=False)[0]
+        inferred = time.perf_counter()
+        raw = []
+        for rectangle, confidence, class_id in zip(
+                result.boxes.xyxy.detach().cpu().tolist(),
+                result.boxes.conf.detach().cpu().tolist(),
+                result.boxes.cls.detach().cpu().tolist()):
+            raw.append({
+                'class_id': int(class_id),
+                'class_name': result.names[int(class_id)],
+                'confidence': float(confidence),
+                'box_xyxy': [float(value) for value in rectangle],
+            })
+        detections, suppressed = suppress_duplicates(
+            raw, self.person_post_nms_iou)
+        if not self.fresh(stamp_ns):
+            return
+        height, width = frame.shape[:2]
+        payload = {
+            'schema': 1,
+            'source_stamp_ns': stamp_ns,
+            'frame_id': message.header.frame_id,
+            'image_width': width,
+            'image_height': height,
+            'full_frame_status': 'EVALUATED',
+            'model_connected': True,
+            'model_sha256': self.person_model_sha256,
+            'status': 'OK' if detections else 'NO_DETECTIONS',
+            'detections': detections,
+            'suppressed_duplicates': suppressed,
+        }
+        self.person_detection_pub.publish(String(data=json.dumps(
+            payload, separators=(',', ':'), allow_nan=False)))
+        published = time.perf_counter()
+        self.person_timing_pub.publish(String(data=json.dumps({
+            'source_stamp_ns': stamp_ns,
+            'queue_ms': (started-received_at)*1000.,
+            'actual_model_period_ms': actual_period_ms,
+            'configured_model_period_ms': self.model_period['person']*1000.,
+            'inference_and_postprocess_ms': (inferred-started)*1000.,
+            'serialization_publish_ms': (published-inferred)*1000.,
+            'source_age_ms': (
+                self.get_clock().now().nanoseconds-stamp_ns)/1e6,
+            'skipped_pending_total': self.skipped_pending,
+            'fp16': self.half,
+        }, separators=(',', ':'), allow_nan=False)))
+        if (self.person_debug_pub is not None
+                and self.person_debug_pub.get_subscription_count()):
+            self.publish_image(
+                self.person_debug_pub, message.header, result.plot())
 
     def publish_road(self, frame, message, stamp_ns):
         with self.school_road_lock:

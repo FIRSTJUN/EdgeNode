@@ -26,6 +26,7 @@ def generate_launch_description():
             'dynamic_classification_enabled', default_value='false'),
         DeclareLaunchArgument('enable_construction', default_value='false'),
         DeclareLaunchArgument('enable_school_zone', default_value='false'),
+        DeclareLaunchArgument('enable_pedestrian', default_value='false'),
         Node(
             package='edgenode_localization', executable='localization_node',
             parameters=['/workspace/config/s4_a/localization_node.yaml'],
@@ -69,6 +70,9 @@ def generate_launch_description():
                 'school_zone_enabled': ParameterValue(
                     LaunchConfiguration('enable_school_zone'), value_type=bool),
                 'school_zone_state_topic': '/school_zone/state',
+                'pedestrian_enabled': ParameterValue(
+                    LaunchConfiguration('enable_pedestrian'), value_type=bool),
+                'pedestrian_speed_cap_topic': '/pedestrian/speed_cap',
             }], output='screen'),
         Node(
             package='edgenode_control', executable='control_node',

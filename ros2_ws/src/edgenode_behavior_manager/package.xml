@@ -15,5 +15,6 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <test_depend>python3-pytest</test_depend>
+  <test_depend>edgenode_recognition</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

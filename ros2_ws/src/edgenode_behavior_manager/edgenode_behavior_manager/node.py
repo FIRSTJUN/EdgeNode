@@ -12,6 +12,7 @@ from std_msgs.msg import String
 
 from edgenode_planning.school_zone_limit import SchoolZoneLimit
 from edgenode_planning.speed_sign_limit import SpeedSignLimit
+from .pedestrian_speed_limit import PedestrianSpeedLimit
 from .selection import ExclusiveSelector, NORMAL, STATIC, StaticCandidate
 
 
@@ -50,6 +51,16 @@ class BehaviorManagerNode(Node):
             self.create_subscription(
                 String, self.get_parameter('school_zone_state_topic').value,
                 self._observe_school_zone, 10)
+
+        self.declare_parameter('pedestrian_enabled', False)
+        self.declare_parameter(
+            'pedestrian_speed_cap_topic', '/pedestrian/speed_cap')
+        self.pedestrian_speed_limit = None
+        if self.get_parameter('pedestrian_enabled').value:
+            self.pedestrian_speed_limit = PedestrianSpeedLimit()
+            self.create_subscription(
+                String, self.get_parameter('pedestrian_speed_cap_topic').value,
+                self._observe_pedestrian_speed_cap, 10)
 
         self.plan_pub = self.create_publisher(
             BehaviorPlan, '/behavior/selected_plan', 10)
@@ -176,6 +187,11 @@ class BehaviorManagerNode(Node):
             self.school_zone_limit.observe(
                 message.data, self.get_clock().now().nanoseconds)
 
+    def _observe_pedestrian_speed_cap(self, message):
+        if self.pedestrian_speed_limit is not None:
+            self.pedestrian_speed_limit.observe(
+                message.data, self.get_clock().now().nanoseconds)
+
     def _publish_plan(self, message):
         output = message
         now_ns = self.get_clock().now().nanoseconds
@@ -191,6 +207,15 @@ class BehaviorManagerNode(Node):
         if school_zone_limit is not None:
             current = float(output.target_speed_kmh)
             limited = school_zone_limit.limit(current, now_ns)
+            if limited < current:
+                if output is message:
+                    output = deepcopy(message)
+                output.target_speed_kmh = limited
+        pedestrian_speed_limit = getattr(
+            self, 'pedestrian_speed_limit', None)
+        if pedestrian_speed_limit is not None:
+            current = float(output.target_speed_kmh)
+            limited = pedestrian_speed_limit.limit(current, now_ns)
             if limited < current:
                 if output is message:
                     output = deepcopy(message)

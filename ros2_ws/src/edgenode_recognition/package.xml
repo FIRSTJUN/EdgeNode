@@ -6,6 +6,8 @@
   <maintainer email="poj285895@gmail.com">EdgeNode Team</maintainer>
   <license>MIT</license>
   <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>edgenode_behavior_msgs</exec_depend>
+  <exec_depend>morai_ros2_msgs</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
