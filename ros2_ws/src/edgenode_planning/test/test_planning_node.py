@@ -26,12 +26,15 @@ class PlanningNodeTest(unittest.TestCase):
         self.parameters = {
             'goal_node_id': 'goal_default',
             'route_node_ids': [],
+            'route_activation_id': '',
             'global_path_frame_id': 'map',
             'local_path_length_m': 20.0,
             'local_path_resample_spacing_m': 2.0,
             'local_path_search_back': 3,
             'local_path_search_forward': 10,
             'cruise_speed_kmh': 1.0,
+            'curve_speed_kmh': 0.7,
+            'sharp_curve_speed_kmh': 0.5,
             'enable_drive': False,
             'max_drive_speed_kmh': 1.0,
             'drive_duration_sec': 15.0,
@@ -40,6 +43,7 @@ class PlanningNodeTest(unittest.TestCase):
         self.stamp = Time(seconds=123, nanoseconds=456).to_msg()
         self.node = SimpleNamespace(
             latest_pose=None,
+            pedestrian_gate=None,
             map_matcher=Mock(),
             dijkstra_planner=Mock(),
             local_path_planner=Mock(wraps=LocalPathPlanner()),
@@ -74,6 +78,35 @@ class PlanningNodeTest(unittest.TestCase):
             'local_path_index', 'local_path_progress',
         ):
             setattr(self.node, name + '_pub', Mock())
+
+    def test_pedestrian_stop_keeps_existing_speed_and_drive_lease(self):
+        self.set_speed_route([[0, 0, 0], [10, 0, 0], [20, 0, 0]])
+        self.parameters['enable_drive'] = True
+        self.node.pedestrian_pose_stamp = None
+        self.node.pedestrian_path_frame = 'map'
+        self.node.pedestrian_gate = Mock()
+        self.node.pedestrian_gate.stop_required.return_value = False
+
+        PlanningNode.plan(self.node)
+        speed = self.output('target_speed')
+        self.assertGreater(speed, 0.0)
+
+        self.node.pedestrian_gate.stop_required.return_value = True
+        self.advance_time(1.0)
+        PlanningNode.plan(self.node)
+        self.assertEqual(self.output('fsm_state'), PlanningFSM.TRAFFIC_STOP)
+        self.assert_stopped()
+
+        self.node.pedestrian_gate.stop_required.return_value = False
+        self.advance_time(1.0)
+        PlanningNode.plan(self.node)
+        self.assertEqual(self.output('fsm_state'), PlanningFSM.NORMAL_DRIVE)
+        self.assertEqual(self.output('target_speed'), speed)
+
+        self.advance_time(13.0)
+        PlanningNode.plan(self.node)
+        self.assertEqual(self.output('fsm_state'), PlanningFSM.SAFETY_STOP)
+        self.assert_stopped()
 
     def output(self, name):
         return getattr(self.node, name + '_pub').publish.call_args.args[0].data
@@ -488,7 +521,8 @@ class PlanningNodeTest(unittest.TestCase):
 
     def test_invalid_speed_parameters_fail_closed_with_paths_still_available(self):
         self.set_speed_route([[x, 0, 0] for x in range(21)])
-        self.node.speed_planner = SpeedPlanner(cruise_speed_kmh=-1.0)
+        self.node.speed_planner = SpeedPlanner()
+        self.parameters['cruise_speed_kmh'] = -1.0
         PlanningNode.plan(self.node)
         self.assert_invalid_speed_preview()
         self.assertEqual(self.output('state'), 'GLOBAL_PATH_READY')
@@ -544,7 +578,8 @@ class PlanningNodeTest(unittest.TestCase):
         self.assertEqual(self.output('speed_mode'), 'SHARP_CURVE')
 
     def test_drive_hard_cap_is_independent_of_recommended_speed(self):
-        self.node.speed_planner = SpeedPlanner(cruise_speed_kmh=3.0)
+        self.node.speed_planner = SpeedPlanner()
+        self.parameters['cruise_speed_kmh'] = 3.0
         self.enable_straight_drive()
         for limit in (1.0, 0.4):
             with self.subTest(limit=limit):
@@ -742,7 +777,8 @@ class PlanningNodeTest(unittest.TestCase):
         self.assert_drive('EXPIRED')
 
     def test_valid_zero_recommendation_does_not_invent_positive_speed(self):
-        self.node.speed_planner = SpeedPlanner(cruise_speed_kmh=0.0)
+        self.node.speed_planner = SpeedPlanner()
+        self.parameters['cruise_speed_kmh'] = 0.0
         self.enable_straight_drive()
         self.assert_drive('ACTIVE', 0.0)
         self.assertEqual(self.output('recommended_speed'), 0.0)

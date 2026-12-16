@@ -1,0 +1,14 @@
+person_detector_node:
+  ros__parameters:
+    model_path: /workspace/yolo26n.pt
+    camera_topic: /camera/image/compressed
+    detections_topic: /perception/person_detections
+    debug_topic: /perception/person/debug/compressed
+    confidence: 0.35
+    # YOLO26 end-to-end output does not run standard IoU NMS. 0 disables this step.
+    post_nms_iou: 0.5
+    inference_hz: 8.0
+    image_size: 640
+    device: cpu
+    max_age_sec: 0.5
+    publish_debug: true
