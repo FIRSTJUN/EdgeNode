@@ -214,14 +214,30 @@ def _seeded_ground(selected,ground,tree,config):
     seeds. Every seed and cluster point must fit; missing/ambiguous evidence
     retains the obstacle. No elevated-plane-only ground inference is allowed.
     """
-    # Union of ground-neighbour lists equals the ground points whose nearest
-    # selected return is within the same radius. Query each ground seed once;
-    # dense road returns no longer allocate millions of duplicate neighbours.
-    # Query without an upper bound so the original inclusive radius stays
-    # inclusive, including points exactly on its boundary.
-    distances=cKDTree(selected[:,:2]).query(ground[:,:2],k=1,
-        distance_upper_bound=np.nextafter(config.ground_plane_neighbor_m,math.inf))[0]
-    near=np.flatnonzero(distances<=config.ground_plane_neighbor_m)
+    # The caller already built the ground tree once for this cloud. Use it to
+    # reject the many ground returns which cannot be near this component,
+    # then retain the original exact nearest-distance predicate on the bounded
+    # candidate set. Sorting the unique source indices preserves the former
+    # ground order and therefore the same weighted least-squares input.
+    radius=config.ground_plane_neighbor_m
+    expanded=np.nextafter(radius,math.inf)
+    selected_tree=cKDTree(selected[:,:2])
+    if len(selected)<=64:
+        # Sparse components touch few seeds; reverse lookup avoids scanning the
+        # whole road cloud. Dense components can produce millions of duplicate
+        # neighbour indices, so their direct vectorized full-ground query is
+        # faster. Both branches finish with the identical exact predicate.
+        neighbourhoods=tree.query_ball_point(selected[:,:2],expanded)
+        candidate_indices=np.unique(np.fromiter(
+            (index for row in neighbourhoods for index in row),dtype=np.int64))
+        if len(candidate_indices)<config.ground_plane_min_seed_points:return False
+        distances=selected_tree.query(
+            ground[candidate_indices,:2],k=1,distance_upper_bound=expanded)[0]
+        near=candidate_indices[distances<=radius]
+    else:
+        distances=selected_tree.query(
+            ground[:,:2],k=1,distance_upper_bound=expanded)[0]
+        near=np.flatnonzero(distances<=radius)
     if len(near)<config.ground_plane_min_seed_points:return False
     seeds=ground[near];combined=np.concatenate((selected,seeds))
     weights=np.r_[np.full(len(selected),1/math.sqrt(len(selected))),

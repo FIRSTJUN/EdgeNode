@@ -249,6 +249,14 @@ class StaticAvoidanceNode(Node):
         self.generation = 0
         self._output_active = False
         self._approach_active = False
+        # A classification approach may already have lowered the selected
+        # target to the avoidance speed before the retained lattice becomes
+        # active.  The lattice's pre-entry braking envelope can legitimately
+        # be higher than that value; publishing it would accelerate and then
+        # brake again for the same obstacle.  Keep the lowest target requested
+        # during one static episode and release it only at an explicit
+        # handoff.  This changes no collision, boundary or candidate check.
+        self._static_speed_ceiling_kmh = None
         self._actual_selected_module = 'phase_a_normal'
         self._common_motion_allowed = False
         self._authority_received_ns = None
@@ -728,11 +736,30 @@ class StaticAvoidanceNode(Node):
             self.generator.body, first, pose,
             margin=self.generator.config.obstacle_margin_m)
         shape = Polygon(solid)
-        if (
-            not self.road.covers(solid)
-            or self.network.boundaries.swept_reason(solid)
-            or any(shape.intersects(obstacle) for obstacle in obstacles)
-        ):
+        road_covers = self.road.covers(solid)
+        boundary_reason = self.network.boundaries.swept_reason(solid)
+        obstacle_intersections = tuple(
+            (index, float(shape.intersection(obstacle).area))
+            for index, obstacle in enumerate(obstacles)
+            if shape.intersects(obstacle))
+        if not road_covers or boundary_reason or obstacle_intersections:
+            road_geometry = getattr(self.road, '_exact_geometry', None)
+            uncovered_area = (
+                float(shape.difference(road_geometry).area)
+                if road_geometry is not None else None)
+            self.get_logger().warning(
+                'SELECTED_BODY_OR_BOUNDARY_RISK_DETAIL '
+                + json.dumps({
+                    'road_covers': bool(road_covers),
+                    'road_uncovered_area_m2': uncovered_area,
+                    'boundary_reason': boundary_reason or '',
+                    'obstacle_intersections': obstacle_intersections,
+                    'obstacle_count': len(obstacles),
+                    'first_pose': tuple(float(value) for value in first),
+                    'current_pose': tuple(float(value) for value in pose),
+                    'swept_body_bounds': tuple(
+                        float(value) for value in shape.bounds),
+                }, sort_keys=True))
             return False
         self._active_previous_pose = pose
         return True
@@ -1379,6 +1406,17 @@ class StaticAvoidanceNode(Node):
             return 'STATIC_PASS'
         return 'STATIC_RETURN'
 
+    def _held_static_speed(self, target_speed_kmh):
+        target = float(target_speed_kmh)
+        if not math.isfinite(target) or target <= 0.0:
+            return target
+        if self._static_speed_ceiling_kmh is None:
+            self._static_speed_ceiling_kmh = target
+        else:
+            self._static_speed_ceiling_kmh = min(
+                self._static_speed_ceiling_kmh, target)
+        return self._static_speed_ceiling_kmh
+
     def _publish_active(self, active, station, target_speed_kmh):
         message = BehaviorPlan()
         message.header.frame_id = 'map'
@@ -1404,7 +1442,7 @@ class StaticAvoidanceNode(Node):
             pose.pose.position.z = float(point[2]) if len(point) > 2 else 0.0
             pose.pose.orientation.w = 1.0
             message.path.poses.append(pose)
-        message.target_speed_kmh = float(target_speed_kmh)
+        message.target_speed_kmh = self._held_static_speed(target_speed_kmh)
         message.target_error = 0.0
         message.control_state = 'STATIC_AVOIDANCE'
         message.reason = self._phase(active.plan, station)
@@ -1432,9 +1470,9 @@ class StaticAvoidanceNode(Node):
         message.generation = self.generation
         message.path = deepcopy(source.path)
         message.path.header = message.header
-        message.target_speed_kmh = min(
+        message.target_speed_kmh = self._held_static_speed(min(
             float(source.target_speed_kmh),
-            float(self.generator.config.avoidance_speed_kmh))
+            float(self.generator.config.avoidance_speed_kmh)))
         message.active = bool(
             message.target_speed_kmh > 0.05
             and len(message.path.poses) >= 2)
@@ -1468,6 +1506,7 @@ class StaticAvoidanceNode(Node):
         self.publisher.publish(message)
         self._output_active = False
         self._approach_active = False
+        self._static_speed_ceiling_kmh = None
         if reason == 'STATIC_AVOIDANCE_COMPLETE':
             self._normal_conflict_until_ns = 0
         if reason != 'INPUT_NOT_CURRENT':
@@ -1500,6 +1539,14 @@ class StaticAvoidanceNode(Node):
         self.publisher.publish(message)
         self._output_active = False
         self._approach_active = False
+        # A terminal release invalidates the candidate that owned the output.
+        # The C tracker deliberately keeps the same (session, track) identity
+        # for a static obstacle, so retaining this key would suppress every
+        # later candidate request for that obstacle even after Ego motion has
+        # changed the entry geometry.  This does not relax the rejected sweep;
+        # a subsequent request must pass the complete candidate validation
+        # again.
+        self._candidate_attempt_identity = None
 
     def destroy_node(self):
         self._candidate_epoch += 1

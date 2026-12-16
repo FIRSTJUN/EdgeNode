@@ -1,3 +1,4 @@
+import json
 import math
 
 import rclpy
@@ -259,6 +260,14 @@ class ControlNode(Node):
         self._previous_target_speed_kmh = None
         self._target_decreasing = False
         self.current_speed_kmh = 0.0
+        self.actual_accel = 0.0
+        self.actual_brake = 0.0
+        self.actual_front_steer_deg = 0.0
+        self.actual_yaw_rate_radps = 0.0
+        self.actual_position_x = 0.0
+        self.actual_position_y = 0.0
+        self.actual_heading_deg = 0.0
+        self.actual_cross_track_error_m = 0.0
         self.measured_curvature = 0.
         self.local_path_points = []
         self.latest_pose = None
@@ -269,6 +278,13 @@ class ControlNode(Node):
         self.localization_stamp_ns = None
         self.status_stamp_ns = None
         self.speed_measurement_stamp_ns = None
+        self._behavior_source_stamp_ns = None
+        self._behavior_reason = ''
+        self._behavior_active = False
+        self._behavior_valid = False
+        self._behavior_common_stop = False
+        self._behavior_module_id = ''
+        self._behavior_generation = 0
         self.last_control_ns = self.get_clock().now().nanoseconds
 
         self.pure_pursuit = PurePursuit(
@@ -321,6 +337,12 @@ class ControlNode(Node):
 
         self.lookahead_distance_pub = self.create_publisher(
             Float32, '/control/lookahead_distance', 10)
+
+        # Diagnostic-only publisher.  It is emitted after CtrlCmd so observing it
+        # cannot delay the command it describes.  No control state or threshold
+        # is changed by this trace.
+        self.longitudinal_diagnostics_pub = self.create_publisher(
+            String, '/control/longitudinal_diagnostics', 10)
 
         rate = max(1.0, float(self.get_parameter('control_rate_hz').value))
         self.create_timer(1.0 / rate, self.control_loop)
@@ -389,6 +411,13 @@ class ControlNode(Node):
         self._avoidance_state_stamp_ns = now
         self._behavior_module_id = msg.module_id
         self._behavior_generation = int(msg.generation)
+        self._behavior_reason = msg.reason
+        self._behavior_active = bool(msg.active)
+        self._behavior_valid = bool(msg.valid)
+        self._behavior_common_stop = bool(msg.common_stop)
+        stamp = msg.header.stamp
+        self._behavior_source_stamp_ns = (
+            int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec))
 
     def local_path_cb(self, msg: Path):
         self.local_path_points = [
@@ -417,6 +446,14 @@ class ControlNode(Node):
         vy = float(msg.velocity.y)
         vz = float(msg.velocity.z)
         self.current_speed_kmh = math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6
+        self.actual_accel = float(msg.accel)
+        self.actual_brake = float(msg.brake)
+        self.actual_front_steer_deg = float(msg.front_steer_angle)
+        self.actual_yaw_rate_radps = float(msg.angular_velocity.z)
+        self.actual_position_x = float(msg.position.x)
+        self.actual_position_y = float(msg.position.y)
+        self.actual_heading_deg = float(msg.heading)
+        self.actual_cross_track_error_m = float(msg.cross_track_error)
         angle=math.radians(float(msg.front_steer_angle))
         wheelbase=float(self.get_parameter('wheelbase_m').value)
         sign=float(self.get_parameter('steering_sign').value)
@@ -534,6 +571,18 @@ class ControlNode(Node):
             return
 
         # Explicit stop clears PID history and overrides path-tracking steering.
+        speed_error = self.target_speed_kmh - self.current_speed_kmh
+        pid_p = None
+        pid_i = None
+        pid_d = None
+        pid_raw = None
+        pid_integral_before = self.speed_pid.integral
+        pid_integral_after = self.speed_pid.integral
+        derivative_interval_sec = None
+        derivative_updated = False
+        pedal_after_direction = None
+        brake_before_hysteresis = None
+        hysteresis_before = self.brake_hysteresis.active
         if self.target_speed_kmh <= 0.05:
             self.speed_pid.reset()
             self.brake_hysteresis.reset()
@@ -543,7 +592,6 @@ class ControlNode(Node):
             front_steer = 0.0
         else:
             # Longitudinal PID in km/h -> normalized pedal command.
-            speed_error = self.target_speed_kmh - self.current_speed_kmh
             max_accel = float(self.get_parameter('max_accel_cmd').value)
             max_brake = float(self.get_parameter('max_brake_cmd').value)
             derivative_scale=1.
@@ -575,7 +623,20 @@ class ControlNode(Node):
                 derivative_filter_time_constant_sec=float(self.get_parameter(
                     'speed_derivative_filter_time_constant_sec').value))
             if low_mode:pid_options['derivative_scale']=derivative_scale
+            previous_measurement_stamp_ns = self.speed_pid.prev_measurement_stamp_ns
             pedal = self.speed_pid.update(speed_error,dt,**pid_options)
+            pid_raw = pedal
+            pid_integral_after = self.speed_pid.integral
+            pid_p = self.speed_pid.kp * speed_error
+            pid_d = (self.speed_pid.kd * self.speed_pid.filtered_derivative
+                * derivative_scale)
+            pid_i = pedal - pid_p - pid_d
+            if (previous_measurement_stamp_ns is not None
+                    and self.speed_measurement_stamp_ns is not None
+                    and self.speed_measurement_stamp_ns > previous_measurement_stamp_ns):
+                derivative_interval_sec = (
+                    self.speed_measurement_stamp_ns - previous_measurement_stamp_ns) / 1e9
+                derivative_updated = True
             deadband=float(self.get_parameter(
                 'speed_error_deadband_kmh').value)
             pedal=directionally_consistent_pedal(
@@ -583,9 +644,11 @@ class ControlNode(Node):
             if pedal is None:
                 self.publish_safe_stop();self.speed_pid.reset();return
             if abs(speed_error)<=deadband:self.speed_pid.integral=0.
+            pedal_after_direction = pedal
 
             accel = clamp(pedal, 0.0, max_accel)
             brake = clamp(-pedal, 0.0, max_brake)
+            brake_before_hysteresis = brake
             hysteresis_enabled = self.get_parameter(
                 'speed_brake_hysteresis_enabled').value
             if type(hysteresis_enabled) is not bool:
@@ -608,6 +671,7 @@ class ControlNode(Node):
             else:
                 self.brake_hysteresis.reset()
 
+        front_steer_before_slew = front_steer
         slew_rate=float(self.get_parameter(
             'normal_steering_slew_limit_radps' if normal
             else 'steering_slew_limit_radps').value)
@@ -630,6 +694,64 @@ class ControlNode(Node):
         cmd.velocity = 0.0
         cmd.acceleration = 0.0
         self.ctrl_pub.publish(cmd)
+        diagnostic_subscribers = (
+            self.longitudinal_diagnostics_pub.get_subscription_count())
+        if type(diagnostic_subscribers) is int and diagnostic_subscribers > 0:
+            command_stamp_ns = (
+                int(cmd.header.stamp.sec) * 1_000_000_000
+                + int(cmd.header.stamp.nanosec))
+            diagnostic = String()
+            diagnostic.data = json.dumps({
+                'schema': 1,
+                'control_now_ns': now,
+                'command_stamp_ns': command_stamp_ns,
+                'control_dt_sec': dt,
+                'module_id': self._behavior_module_id,
+                'generation': self._behavior_generation,
+                'control_state': behavior_state,
+                'reason': self._behavior_reason,
+                'plan_active': self._behavior_active,
+                'plan_valid': self._behavior_valid,
+                'common_stop': self._behavior_common_stop,
+                'plan_source_stamp_ns': self._behavior_source_stamp_ns,
+                'plan_receipt_stamp_ns': self.target_speed_stamp_ns,
+                'target_speed_kmh': self.target_speed_kmh,
+                'target_decreasing': self._target_decreasing,
+                'ego_source_stamp_ns': self.speed_measurement_stamp_ns,
+                'ego_receipt_stamp_ns': self.status_stamp_ns,
+                'actual_speed_kmh': self.current_speed_kmh,
+                'actual_accel': self.actual_accel,
+                'actual_brake': self.actual_brake,
+                'actual_front_steer_deg': self.actual_front_steer_deg,
+                'actual_yaw_rate_radps': self.actual_yaw_rate_radps,
+                'actual_position_x': self.actual_position_x,
+                'actual_position_y': self.actual_position_y,
+                'actual_heading_deg': self.actual_heading_deg,
+                'actual_cross_track_error_m': self.actual_cross_track_error_m,
+                'speed_error_kmh': speed_error,
+                'pid_p': pid_p,
+                'pid_i': pid_i,
+                'pid_d': pid_d,
+                'pid_raw': pid_raw,
+                'pid_integral_before': pid_integral_before,
+                'pid_integral_after': pid_integral_after,
+                'pid_raw_derivative': self.speed_pid.raw_derivative,
+                'pid_filtered_derivative': self.speed_pid.filtered_derivative,
+                'derivative_interval_sec': derivative_interval_sec,
+                'derivative_updated': derivative_updated,
+                'pedal_after_direction': pedal_after_direction,
+                'brake_before_hysteresis': brake_before_hysteresis,
+                'hysteresis_before': hysteresis_before,
+                'hysteresis_after': self.brake_hysteresis.active,
+                'lookahead_m': lookahead_distance_m,
+                'path_error_m': result['nearest_distance_m'],
+                'pure_pursuit_steering': result['steering_normalized'],
+                'command_front_steer_before_slew': front_steer_before_slew,
+                'command_front_steer': front_steer,
+                'command_accel': accel,
+                'command_brake': brake,
+            }, separators=(',', ':'), allow_nan=False)
+            self.longitudinal_diagnostics_pub.publish(diagnostic)
 
     def publish_safe_stop(self):
         self._last_front_steer=0.

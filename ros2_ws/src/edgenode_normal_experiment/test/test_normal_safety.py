@@ -6,7 +6,8 @@ from shapely.prepared import prep
 from shapely.strtree import STRtree
 from edgenode_normal_experiment.normal_safety import (
     ExactObservedTiles,NormalSafetyPlanner,_first_visibility_occlusion,
-    _query_box,_shape_bounds)
+    _query_box,_shape_bounds,_swept_polygon)
+from edgenode_planning.avoidance_geometry import swept_body
 from edgenode_planning.static_obstacle_planner import AvoidanceConfig
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
 from edgenode_planning.lane_geometry import PolylineIndex
@@ -91,6 +92,15 @@ def test_immutable_keyed_shape_bounds_and_identical_query_boxes_are_reused_exact
     second=_query_box((1.,2.,3.,4.))
     assert first is second
     assert tuple(first.bounds)==(1.,2.,3.,4.)
+
+def test_identical_route_segment_reuses_exact_swept_polygon_without_geometry_change():
+    body=morai_sonata_collision_envelope()
+    first=(10.,20.,.1);second=(10.25,20.02,.11)
+    expected=Polygon(swept_body(body,first,second))
+    _swept_polygon.cache_clear()
+    cached=_swept_polygon(body,first,second)
+    assert cached.equals_exact(expected,0.)
+    assert _swept_polygon(body,first,second) is cached
 
 def test_exact_tiles_never_fill_empty_inside_of_observed_corner():
     memory=ExactObservedTiles();idx=PolylineIndex(PATH)

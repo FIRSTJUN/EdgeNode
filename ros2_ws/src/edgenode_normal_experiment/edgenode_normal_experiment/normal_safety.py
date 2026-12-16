@@ -39,6 +39,19 @@ def _query_box(bounds):
     return box(*bounds)
 
 
+@lru_cache(maxsize=65536)
+def _swept_polygon(body,first,second):
+    """Reuse immutable exact sweeps for unchanged route segments.
+
+    The local route window advances over the same surveyed segment tuples on
+    successive frames.  Rebuilding every GEOS polygon consumes the whole 10 Hz
+    callback budget even though ``swept_body`` is a pure function of the fixed
+    vehicle body and its two exact endpoint poses.  Cached polygons are only
+    queried, never mutated, so this preserves the original collision geometry.
+    """
+    return Polygon(swept_body(body,first,second))
+
+
 def _first_visibility_occlusion(tree,source,samples,
                                 batch_size=_VISIBILITY_BATCH_SIZE,
                                 collision_metadata=None):
@@ -321,7 +334,7 @@ class NormalSafetyPlanner(StaticObstaclePlanner):
         path_sweeps=[]
         for i,(a,b) in enumerate(zip(path_poses,path_poses[1:])):
             if lengths[i+1]<ego:continue
-            path_sweeps.append((i,Polygon(swept_body(self.body,a,b)),
+            path_sweeps.append((i,_swept_polygon(self.body,a,b),
                 LineString((a[:2],b[:2]))))
         exact_conflict=getattr(
             self.occupancy,'exact_first_path_conflict',None)
