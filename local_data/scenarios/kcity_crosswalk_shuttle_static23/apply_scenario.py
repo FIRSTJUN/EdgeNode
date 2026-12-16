@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import json
 import math
 import os
@@ -34,7 +35,144 @@ def obstacle_distance_xy(state, spec):
     return math.hypot(current['x'] - saved['x'], current['y'] - saved['y'])
 
 
+def obstacle_distance_xyz(state, spec):
+    current = state['transform']['location']
+    saved = spec['transform']['location']
+    return math.sqrt(sum((float(current.get(key, 0.0)) -
+                          float(saved.get(key, 0.0))) ** 2
+                         for key in ('x', 'y', 'z')))
+
+
+def freeze_obstacle(actor_id, transform=None):
+    info = actor_info(actor_id, 'OBJECT_TYPE_OBSTACLE')
+    replies = {
+        'physics_off_pre': call('actor.Actor', 'SetPhysics', {
+            'actor_info': info, 'enable': False,
+        }),
+    }
+    if transform is not None:
+        replies['transform_restore'] = call('actor.Actor', 'SetTransform', {
+            'actor_info': info, 'transform': transform,
+        })
+    replies['physics_off_post'] = call('actor.Actor', 'SetPhysics', {
+        'actor_info': info, 'enable': False,
+    })
+    replies['pause_best_effort'] = call('actor.Actor', 'SetPause', {
+        'actor_info': info, 'enable': True,
+    })
+    for name, reply in replies.items():
+        if name == 'pause_best_effort':
+            continue
+        if reply.get('status') != 'STATUS_CODE_SUCCESS':
+            raise RuntimeError(actor_id + ' ' + name + ' failed: ' + str(reply))
+    return replies
+
+
+# K-CITY: static obstacle verification v1
+def _kcity_read_static_target(spec):
+    """Reuse only one verified obstacle. Empty or ambiguous inventories are unsafe."""
+    raw = call('actor.Actor', 'GetAllActorsState',
+               {'vehicle': True, 'pedestrian': True, 'obstacle': True})
+    rows = raw.get('states') if isinstance(raw, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError('ActorState 목록 없음')
+    wanted = str(spec['actor_id'])
+    ids = set()
+    nearby = []
+    for row in rows:
+        info = row['actor_info']
+        oid = info['id']['value']
+        if oid is None or not str(oid) or str(oid) in ids:
+            raise RuntimeError('빈 ID 또는 중복 ID: ' + repr(oid))
+        ids.add(str(oid))
+        dist = obstacle_distance_xy(row, spec)
+        if not math.isfinite(dist):
+            raise RuntimeError('잘못된 위치: ' + str(oid))
+        if dist < 0.50:
+            nearby.append((oid, info, dist))
+        elif str(oid) == wanted:
+            raise RuntimeError(f'요청 ID {oid}가 다른 위치에 있음: {dist:.3f}m')
+    if 'Ego' not in ids:
+        raise RuntimeError('Ego가 없는 불완전한 장면')
+    if not nearby:
+        return None
+    if len(nearby) != 1:
+        raise RuntimeError('위치 중복: ' + repr([(i, round(d, 3)) for i, _, d in nearby]))
+    oid, info, dist = nearby[0]
+    model = call('actor.Actor', 'GetOptionName', info).get('value')
+    distance_3d = obstacle_distance_xyz(next(
+        row for row in rows if row['actor_info']['id']['value'] == oid), spec)
+    if (info.get('object_type') != 'OBJECT_TYPE_OBSTACLE'
+            or model != spec['model_name'] or distance_3d > 0.10):
+        raise RuntimeError(f'점유 ID={oid} 종류={info.get("object_type")} '
+                           f'모델={model!r} XY오차={dist:.3f}m '
+                           f'XYZ오차={distance_3d:.3f}m')
+    return oid
+
+
 def ensure_static_obstacle(spec, states):
+    """One request at most. Only state queries may be repeated."""
+    import time as _clock
+    wanted = spec['actor_id']
+    point = spec['transform']['location']
+    desc = (f"ID={wanted} 모델={spec['model_name']} "
+            f"XY=({point['x']:.4f}, {point['y']:.4f})")
+    result = {'status': 'EXISTING_EXACT', 'model_name': spec['model_name']}
+    try:
+        verified = _kcity_read_static_target(spec)
+    except Exception as error:
+        existing = states.get(wanted)
+        if (existing is None or
+                existing['actor_info'].get('object_type') !=
+                'OBJECT_TYPE_OBSTACLE' or
+                obstacle_distance_xy(existing, spec) > 0.10 or
+                call('actor.Actor', 'GetOptionName',
+                     existing['actor_info']).get('value') != spec['model_name']):
+            raise RuntimeError(f'[배치 전 확인] {desc} / {error}') from error
+        result = {
+            'status': 'EXISTING_3D_POSITION_RESTORED',
+            'restore_replies': freeze_obstacle(
+                wanted, spec['transform']),
+        }
+        verified = _kcity_read_static_target(spec)
+
+    if verified is None:
+        if any(str(i) == str(wanted) for i in states):
+            raise RuntimeError(f'[{desc}] 직전 목록과 현재 목록의 ID 불일치')
+        print('[생성 요청]', desc, flush=True)
+        try:
+            result = _kcity_original_static_obstacle(spec, states)
+        except Exception as error:
+            result = {'first_check': str(error)}
+        deadline = _clock.monotonic() + 2.0
+        while True:
+            try:
+                verified = _kcity_read_static_target(spec)
+                detail = '목표점 반경 0.50m 내 객체가 없음'
+            except Exception as error:
+                detail = str(error)
+            if verified is not None:
+                break
+            if _clock.monotonic() >= deadline:
+                raise RuntimeError(f'[배치 미확인] {desc} / {detail} / '
+                                   f'최초 결과={result!r} / 중복 요청하지 않음')
+            _clock.sleep(0.1)
+
+    if verified != wanted:
+        for other in CONFIG.get('static_obstacles', []):
+            if other is not spec and str(other['actor_id']) == str(verified):
+                raise RuntimeError(f'다른 고정 물체와 ID 충돌: {verified}')
+        # main() rechecks the very same dict after spawning all actors.
+        # Only this process sees the resolved ID. Do not edit scenario.json.
+        spec['actor_id'] = verified
+    if 'physics_off_reply' not in result and 'restore_replies' not in result:
+        result['physics_off_reply'] = freeze_obstacle(
+            verified, spec['transform'])
+    print(f'[배치 확인] {desc} / 실제 ID={verified}', flush=True)
+    return dict(result, requested_id=wanted, verified_id=verified)
+
+
+def _kcity_original_static_obstacle(spec, states):
     actor_id = spec['actor_id']
     if actor_id in states:
         state = states[actor_id]
@@ -62,22 +200,30 @@ def ensure_static_obstacle(spec, states):
         'scale': spec['scale']
     }
     reply = call('actor.Actor', 'SpawnObstacle', request)
+    physics_off_reply = freeze_obstacle(actor_id, spec['transform'])
     observed = inventory().get(actor_id)
     if observed is None or obstacle_distance_xy(observed, spec) > 0.10:
         raise RuntimeError('SpawnObstacle failed: ' + str(reply))
     model = call('actor.Actor', 'GetOptionName', observed['actor_info']).get('value')
     if model != spec['model_name']:
         raise RuntimeError(actor_id + ' spawned model mismatch: ' + str(model))
-    return {'spawn_reply': reply, 'verified_model_name': model}
+    return {'spawn_reply': reply, 'verified_model_name': model,
+            'physics_off_reply': physics_off_reply}
 
 
-def freeze_vehicle(actor_id):
+def static_vehicle_transform(spec):
+    return {
+        'location': {key: spec[key] for key in ('x', 'y', 'z')},
+        'rotation': {'z': spec['spawn_yaw_deg']},
+    }
+
+
+def freeze_vehicle(actor_id, spec=None):
+    """Make a saved obstacle vehicle kinematic and leave Pause asserted last."""
     info = actor_info(actor_id, 'OBJECT_TYPE_VEHICLE')
     replies = {
-        'pause_on': call('actor.Actor', 'SetPause', {
+        'pause_pre': call('actor.Actor', 'SetPause', {
             'actor_info': info, 'enable': True}),
-        'ai_off': call('actor.Actor', 'SetAI', {
-            'actor_info': info, 'enable': False}),
         'velocity_0': call('actor.Actor', 'SetVelocity', {
             'actor_info': info, 'velocity': 0.0}),
         'speed_limit_0': call('actor.Actor', 'SetVehicleDynamicsSpeedLimit', {
@@ -89,7 +235,20 @@ def freeze_vehicle(actor_id):
         'physics_off': call('actor.Actor', 'SetPhysics', {
             'actor_info': info, 'enable': False})
     }
+    # MORAI returns an untyped "Unknown error" when AI is already disabled.
+    # It is only a best-effort command; physical hold is proven by the state.
+    replies['ai_off_best_effort'] = call('actor.Actor', 'SetAI', {
+        'actor_info': info, 'enable': False})
+    if spec is not None:
+        replies['transform_restore'] = call('actor.Actor', 'SetTransform', {
+            'actor_info': info,
+            'transform': static_vehicle_transform(spec),
+        })
+    replies['pause_post'] = call('actor.Actor', 'SetPause', {
+        'actor_info': info, 'enable': True})
     for name, reply in replies.items():
+        if name == 'ai_off_best_effort':
+            continue
         if reply.get('status') != 'STATUS_CODE_SUCCESS':
             raise RuntimeError(actor_id + ' ' + name + ' failed: ' + str(reply))
     return replies
@@ -110,12 +269,11 @@ def moving_vehicle_distance_xy(state, point):
 
 
 def configure_moving_vehicle_waiting(actor_id):
+    """Hold the routed NPC without disabling the AI needed by SetVehicleRoute."""
     info = actor_info(actor_id, 'OBJECT_TYPE_VEHICLE')
     replies = {
-        'pause_on': call('actor.Actor', 'SetPause', {
+        'pause_pre': call('actor.Actor', 'SetPause', {
             'actor_info': info, 'enable': True}),
-        'ai_off': call('actor.Actor', 'SetAI', {
-            'actor_info': info, 'enable': False}),
         'velocity_0': call('actor.Actor', 'SetVelocity', {
             'actor_info': info, 'velocity': 0.0}),
         'speed_limit_0': call('actor.Actor', 'SetVehicleDynamicsSpeedLimit', {
@@ -123,6 +281,8 @@ def configure_moving_vehicle_waiting(actor_id):
             'speed_limit': 0.0, 'reset': False}),
         'physics_off': call('actor.Actor', 'SetPhysics', {
             'actor_info': info, 'enable': False}),
+        'pause_post': call('actor.Actor', 'SetPause', {
+            'actor_info': info, 'enable': True}),
     }
     for name, reply in replies.items():
         if reply.get('status') != 'STATUS_CODE_SUCCESS':
@@ -130,7 +290,48 @@ def configure_moving_vehicle_waiting(actor_id):
     return replies
 
 
-def ensure_moving_vehicle(states):
+def configure_moving_vehicle_route(actor_id):
+    spec = CONFIG['moving_overtake_vehicle']
+    info = actor_info(actor_id, 'OBJECT_TYPE_VEHICLE')
+    deadline = time.monotonic() + 1.5
+    current_link = None
+    waypoint = None
+    while True:
+        state = call('actor.Actor', 'GetActorState', info)
+        current = state.get('vehicle_state', {}).get('current_link_info', {})
+        current_link = current.get('id', {}).get('value')
+        waypoint = current.get('waypoint_idx')
+        if current_link == spec['start_link_id'] and \
+                isinstance(waypoint, int) and waypoint >= 0:
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    route_links = spec['route_link_ids']
+    if (current_link != spec['start_link_id'] or
+            not isinstance(waypoint, int) or waypoint < 0 or
+            not route_links or route_links[0] != current_link or
+            route_links[-1] != spec['end_link_id']):
+        raise RuntimeError(
+            'moving vehicle route start mismatch: link=' + str(current_link) +
+            ' waypoint=' + str(waypoint))
+    request = {
+        'actor_info': info,
+        'decision_range': 10.0,
+        'links': [
+            {'id': {'value': link_id},
+             'waypoint_idx': waypoint if index == 0 else 0}
+            for index, link_id in enumerate(route_links)
+        ],
+    }
+    reply = call('actor.Actor', 'SetVehicleRoute', request)
+    if reply.get('status') != 'STATUS_CODE_SUCCESS':
+        raise RuntimeError(actor_id + ' route setup failed: ' + str(reply))
+    return {'reply': reply, 'current_link': current_link,
+            'waypoint_idx': waypoint, 'route_link_ids': route_links}
+
+
+def ensure_moving_vehicle(states, configure_existing=True):
     """Place the scenario-owned K7 at its saved start, paused for a new run."""
     spec = CONFIG['moving_overtake_vehicle']
     actor_id = spec['actor_id']
@@ -144,8 +345,14 @@ def ensure_moving_vehicle(states):
         if model != spec['model_name']:
             raise RuntimeError(actor_id + ' model mismatch: ' + str(model))
         if moving_vehicle_distance_xy(existing, start) <= 0.10:
-            return {'status': 'EXISTING_AT_START_REFROZEN',
-                    'waiting_replies': configure_moving_vehicle_waiting(actor_id)}
+            result = {'status': 'EXISTING_AT_START'}
+            if configure_existing:
+                result.update({
+                    'status': 'EXISTING_AT_START_REFROZEN',
+                    'waiting_replies': configure_moving_vehicle_waiting(actor_id),
+                    'route_reply': configure_moving_vehicle_route(actor_id),
+                })
+            return result
         ego = states.get('Ego')
         if ego is not None:
             ego_location = ego['transform']['location']
@@ -154,10 +361,27 @@ def ensure_moving_vehicle(states):
                    moving_vehicle_distance_xy(ego, spec['end'])) < 120.0:
                 raise RuntimeError(
                     actor_id + ' reset refused while Ego is near the segment')
-        reply = call('actor.Actor', 'DestroyActor', moving_vehicle_info())
-        if reply.get('status') != 'STATUS_CODE_SUCCESS':
-            raise RuntimeError(actor_id + ' recreate destroy failed: ' + str(reply))
-        states = inventory()
+        for state in states.values():
+            if state['actor_info']['id']['value'] in (actor_id, 'Ego'):
+                continue
+            if moving_vehicle_distance_xy(state, start) < spec['start_clearance_m']:
+                raise RuntimeError(actor_id + ' start is occupied')
+        waiting = configure_moving_vehicle_waiting(actor_id)
+        transform = call('actor.Actor', 'SetTransform', {
+            'actor_info': moving_vehicle_info(),
+            'transform': {
+                'location': {key: start[key] for key in ('x', 'y', 'z')},
+                'rotation': {'z': start['yaw_deg']},
+            },
+        })
+        if transform.get('status') != 'STATUS_CODE_SUCCESS':
+            raise RuntimeError(actor_id + ' start restore failed: ' + str(transform))
+        waiting_after = configure_moving_vehicle_waiting(actor_id)
+        return {'status': 'EXISTING_RESTORED_TO_START',
+                'waiting_replies': waiting,
+                'transform_reply': transform,
+                'waiting_after_transform': waiting_after,
+                'route_reply': configure_moving_vehicle_route(actor_id)}
     for state in states.values():
         if state['actor_info']['id']['value'] == 'Ego':
             continue
@@ -181,8 +405,10 @@ def ensure_moving_vehicle(states):
         observed = inventory().get(actor_id)
         if observed is None or moving_vehicle_distance_xy(observed, start) > 0.10:
             raise RuntimeError('moving SpawnVehicle failed: ' + str(reply))
+    time.sleep(0.25)
     return {'spawn_reply': reply,
-            'waiting_replies': configure_moving_vehicle_waiting(actor_id)}
+            'waiting_replies': configure_moving_vehicle_waiting(actor_id),
+            'route_reply': configure_moving_vehicle_route(actor_id)}
 
 
 def remove_disabled_moving_vehicle(states):
@@ -206,21 +432,19 @@ def ensure_static_vehicle(spec, states):
                      state['actor_info']).get('value')
         if model != spec['model_name']:
             raise RuntimeError(actor_id + ' model mismatch: ' + str(model))
-        if distance_xy(state, spec) > 0.05:
-            recreate_reason = 'POSITION_DRIFT'
-        else:
-            try:
-                replies = freeze_vehicle(actor_id)
-                return {'status': 'EXISTING_EXACT_REFROZEN',
-                        'freeze_replies': replies}
-            except RuntimeError as exc:
-                recreate_reason = 'REFREEZE_FAILED: ' + str(exc)
-        destroy = call('actor.Actor', 'DestroyActor',
-                       actor_info(actor_id, 'OBJECT_TYPE_VEHICLE'))
-        if destroy.get('status') != 'STATUS_CODE_SUCCESS':
-            raise RuntimeError(actor_id + ' recreate destroy failed: ' +
-                               str(destroy))
-        states = inventory()
+        drift = distance_xy(state, spec)
+        if drift > 0.05:
+            for other_id, other in states.items():
+                if other_id in (actor_id, 'Ego'):
+                    continue
+                if distance_xy(other, spec) < 5.0:
+                    raise RuntimeError(actor_id + ' target is occupied')
+            replies = freeze_vehicle(actor_id, spec)
+            return {'status': 'EXISTING_DRIFT_RESTORED',
+                    'drift_m': drift, 'freeze_replies': replies}
+        replies = freeze_vehicle(actor_id, spec)
+        return {'status': 'EXISTING_EXACT_REFROZEN',
+                'freeze_replies': replies}
     for state in states.values():
         if state['actor_info']['id']['value'] == 'Ego':
             continue
@@ -246,9 +470,10 @@ def ensure_static_vehicle(spec, states):
             raise RuntimeError('SpawnVehicle failed: ' + str(reply))
         reply = {'status': 'OBSERVED_CREATED_AFTER_AMBIGUOUS_REPLY',
                  'original_reply': reply}
+    time.sleep(0.25)
     return {'spawn_reply': reply,
             'recreate_reason': recreate_reason,
-            'freeze_replies': freeze_vehicle(actor_id)}
+            'freeze_replies': freeze_vehicle(actor_id, spec)}
 
 
 def configure_pedestrian(states):
@@ -317,45 +542,67 @@ def configure_pedestrian(states):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        '--only', default='all',
+        choices=('all', 'construction', 'static-vehicles',
+                 'moving-vehicle', 'pedestrian'))
+    component = parser.parse_args().only
+    selected = {
+        name: component in ('all', name)
+        for name in ('construction', 'static-vehicles',
+                     'moving-vehicle', 'pedestrian')
+    }
     before = inventory()
     if 'Ego' not in before:
         raise RuntimeError('Ego missing; scene not modified')
     replies = {}
-    for spec in CONFIG.get('static_obstacles', []):
-        replies[spec['actor_id']] = ensure_static_obstacle(spec, before)
+    if selected['construction']:
+        for spec in CONFIG.get('static_obstacles', []):
+            replies[spec['actor_id']] = ensure_static_obstacle(spec, before)
+            before = inventory()
+    if selected['static-vehicles']:
+        for spec in CONFIG['static_vehicles']:
+            replies[spec['actor_id']] = ensure_static_vehicle(spec, before)
+            before = inventory()
+    if selected['moving-vehicle']:
+        if moving_vehicle_enabled():
+            replies['moving_overtake_vehicle'] = ensure_moving_vehicle(before)
+        else:
+            replies['moving_overtake_vehicle'] = remove_disabled_moving_vehicle(
+                before)
         before = inventory()
-    for spec in CONFIG['static_vehicles']:
-        replies[spec['actor_id']] = ensure_static_vehicle(spec, before)
-        before = inventory()
-    if moving_vehicle_enabled():
-        replies['moving_overtake_vehicle'] = ensure_moving_vehicle(before)
-    else:
-        replies['moving_overtake_vehicle'] = remove_disabled_moving_vehicle(before)
-    before = inventory()
-    replies['pedestrian'] = configure_pedestrian(before)
+    if selected['pedestrian']:
+        replies['pedestrian'] = configure_pedestrian(before)
     time.sleep(0.6)
     after = inventory()
     verified_obstacles = {}
-    for spec in CONFIG.get('static_obstacles', []):
-        state = after.get(spec['actor_id'])
-        if state is None or obstacle_distance_xy(state, spec) > 0.10:
-            raise RuntimeError(spec['actor_id'] + ' obstacle verification failed')
-        verified_obstacles[spec['actor_id']] = state
+    if selected['construction']:
+        for spec in CONFIG.get('static_obstacles', []):
+            state = after.get(spec['actor_id'])
+            if state is None or obstacle_distance_xyz(state, spec) > 0.10:
+                raise RuntimeError(
+                    spec['actor_id'] + ' obstacle verification failed')
+            verified_obstacles[spec['actor_id']] = state
     verified = {}
     first_vehicle_positions = {}
-    for spec in CONFIG['static_vehicles']:
-        state = after.get(spec['actor_id'])
-        if state is None or distance_xy(state, spec) > 0.05:
-            raise RuntimeError(spec['actor_id'] + ' placement verification failed')
-        velocity = state.get('velocity', {})
-        speed = math.sqrt(sum(float(velocity.get(k, 0.0)) ** 2 for k in 'xyz'))
-        if speed > 0.01:
-            raise RuntimeError(spec['actor_id'] + ' is not stationary')
-        verified[spec['actor_id']] = state
-        first_vehicle_positions[spec['actor_id']] = state['transform']['location']
+    if selected['static-vehicles']:
+        for spec in CONFIG['static_vehicles']:
+            state = after.get(spec['actor_id'])
+            if state is None or distance_xy(state, spec) > 0.05:
+                raise RuntimeError(
+                    spec['actor_id'] + ' placement verification failed')
+            velocity = state.get('velocity', {})
+            speed = math.sqrt(sum(
+                float(velocity.get(k, 0.0)) ** 2 for k in 'xyz'))
+            if speed > 0.01:
+                raise RuntimeError(spec['actor_id'] + ' is not stationary')
+            verified[spec['actor_id']] = state
+            first_vehicle_positions[spec['actor_id']] = \
+                state['transform']['location']
     moving_spec = CONFIG['moving_overtake_vehicle']
     moving_state = after.get(moving_spec['actor_id'])
-    if moving_vehicle_enabled():
+    if selected['moving-vehicle'] and moving_vehicle_enabled():
         if (moving_state is None or
                 moving_vehicle_distance_xy(moving_state,
                                            moving_spec['start']) > 0.10):
@@ -364,40 +611,55 @@ def main():
         speed = math.sqrt(sum(float(velocity.get(k, 0.0)) ** 2 for k in 'xyz'))
         if speed > 0.01:
             raise RuntimeError('moving vehicle is not waiting at zero speed')
-    elif moving_state is not None:
+    elif (selected['moving-vehicle'] and not moving_vehicle_enabled()
+          and moving_state is not None):
         raise RuntimeError('moving vehicle remains despite disable option')
     time.sleep(2.0)
     held = inventory()
-    for spec in CONFIG['static_vehicles']:
-        state = held.get(spec['actor_id'])
-        if state is None:
-            raise RuntimeError(spec['actor_id'] + ' disappeared during hold')
-        velocity = state.get('velocity', {})
-        speed = math.sqrt(sum(float(velocity.get(k, 0.0)) ** 2
-                              for k in 'xyz'))
-        before = first_vehicle_positions[spec['actor_id']]
-        current = state['transform']['location']
-        drift = math.sqrt(sum((float(current.get(k, 0.0)) -
-                               float(before.get(k, 0.0))) ** 2
-                              for k in 'xyz'))
-        if speed > 0.01 or drift > 0.01:
-            raise RuntimeError(spec['actor_id'] +
-                               ' moved during stationary hold')
-        verified[spec['actor_id']] = state
-    if moving_vehicle_enabled():
+    if selected['construction']:
+        for spec in CONFIG.get('static_obstacles', []):
+            state = held.get(spec['actor_id'])
+            if state is None or obstacle_distance_xyz(state, spec) > 0.10:
+                raise RuntimeError(spec['actor_id'] +
+                                   ' obstacle moved during stationary hold')
+    if selected['static-vehicles']:
+        for spec in CONFIG['static_vehicles']:
+            state = held.get(spec['actor_id'])
+            if state is None:
+                raise RuntimeError(
+                    spec['actor_id'] + ' disappeared during hold')
+            velocity = state.get('velocity', {})
+            speed = math.sqrt(sum(float(velocity.get(k, 0.0)) ** 2
+                                  for k in 'xyz'))
+            original = first_vehicle_positions[spec['actor_id']]
+            current = state['transform']['location']
+            drift = math.sqrt(sum((float(current.get(k, 0.0)) -
+                                   float(original.get(k, 0.0))) ** 2
+                                  for k in 'xyz'))
+            if speed > 0.01 or drift > 0.01:
+                raise RuntimeError(spec['actor_id'] +
+                                   ' moved during stationary hold')
+            verified[spec['actor_id']] = state
+    if selected['moving-vehicle'] and moving_vehicle_enabled():
         state = held.get(moving_spec['actor_id'])
         if (state is None or
                 moving_vehicle_distance_xy(state, moving_spec['start']) > 0.10):
             raise RuntimeError('moving vehicle drifted during waiting hold')
     receipt = {
         'scenario': CONFIG['name'],
+        'component': component,
         'applied_unix_time': time.time(),
         'replies': replies,
         'verified_static_obstacles': verified_obstacles,
         'verified_static_vehicles': verified,
-        'moving_overtake_vehicle_state': held.get(moving_spec['actor_id']),
-        'moving_overtake_vehicle_enabled': moving_vehicle_enabled(),
-        'pedestrian_state_after_apply': after.get(CONFIG['pedestrian']['actor_id'])
+        'moving_overtake_vehicle_state': (
+            held.get(moving_spec['actor_id'])
+            if selected['moving-vehicle'] else None),
+        'moving_overtake_vehicle_enabled': (
+            moving_vehicle_enabled() if selected['moving-vehicle'] else None),
+        'pedestrian_state_after_apply': (
+            after.get(CONFIG['pedestrian']['actor_id'])
+            if selected['pedestrian'] else None),
     }
     (ROOT / 'last_apply_receipt.json').write_text(
         json.dumps(receipt, indent=2) + '\n')

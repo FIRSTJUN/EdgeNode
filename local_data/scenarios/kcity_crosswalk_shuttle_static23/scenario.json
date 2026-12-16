@@ -31,8 +31,8 @@
       "actor_id": "5",
       "model_name": "Color_Cone",
       "transform": {
-        "location": {"x": 201.99703979492188, "y": 1349.964111328125, "z": -0.39910924434661865},
-        "rotation": {"x": -182.24676513671875, "y": 75.96248626708984, "z": 90.30496215820312}
+        "location": {"x": 201.99703979492188, "y": 1349.964111328125, "z": -0.5905},
+        "rotation": {"x": 0.0, "y": 0.0, "z": -87.26}
       },
       "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
     },
@@ -84,7 +84,7 @@
   ],
   "static_vehicles": [
     {
-      "actor_id": "fixed_demo_static_2",
+      "actor_id": "fixed_demo_static_k7_2",
       "model_name": "2014_Kia_K7",
       "x": 140.424591,
       "y": 1517.696411,
@@ -117,6 +117,10 @@
     "velocity_kmh": 10.0,
     "start_link_id": "A219BS010314",
     "end_link_id": "A219BS010301",
+    "route_link_ids": [
+      "A219BS010314",
+      "A219BS010301"
+    ],
     "start_route_progress_m": 1668.0,
     "end_route_progress_m": 1815.0,
     "start": {
@@ -132,13 +136,22 @@
       "yaw_deg": -89.81725134616735
     },
     "segment_length_m": 147.0,
-    "ego_trigger_before_start_min_m": 65.0,
-    "ego_trigger_before_start_max_m": 95.0,
-    "ego_heading_tolerance_deg": 45.0,
-    "endpoint_tolerance_m": 5.0,
+    "ego_trigger_before_start_min_m": 18.0,
+    "ego_trigger_before_start_max_m": 32.0,
+    "ego_trigger_lateral_m": 3.0,
+    "trigger_ego_link_ids": ["A219BS010314"],
+    "ego_heading_tolerance_deg": 20.0,
+    "maximum_corridor_lateral_m": 3.0,
+    "maximum_allowed_speed_kmh": 12.0,
+    "stop_deceleration_mps2": 1.5,
+    "deceleration_start_min_m": 8.0,
+    "stop_margin_m": 2.5,
+    "endpoint_creep_kmh": 2.0,
+    "endpoint_stop_before_m": 1.5,
+    "stopped_speed_mps": 0.15,
     "reset_after_ego_ahead_m": 100.0,
     "start_clearance_m": 6.0,
-    "poll_period_seconds": 0.5,
+    "poll_period_seconds": 0.2,
     "repeat_forever": true
   }
 }
