@@ -193,6 +193,7 @@ class SharedCameraPerception(Node):
         self.school_road_lock = threading.Lock()
         self.last_received_stamp = -1
         self.skipped_pending = 0
+        self.skipped_decode_not_due = 0
         self.inference_turn = 0
         now = time.perf_counter()
         self.model_period = {
@@ -302,6 +303,14 @@ class SharedCameraPerception(Node):
                     and message.header.frame_id != self.expected_frame_id)):
             return
         received_at = time.perf_counter()
+        # Road colour deliberately consumes consecutive source frames.  With
+        # that module off, compressed Camera-4 frames between every enabled
+        # model's due times cannot produce an inference result, so avoid the
+        # JPEG decode while still advancing the received timestamp guard.
+        if not self._decode_required(received_at):
+            self.last_received_stamp = stamp_ns
+            self.skipped_decode_not_due += 1
+            return
         frame = self.decode(message)
         if frame is None or not self.fresh(stamp_ns):
             return
@@ -366,6 +375,12 @@ class SharedCameraPerception(Node):
             if now >= self.model_next_due[selected]:
                 return selected
         return None
+
+    def _decode_required(self, now):
+        if self.school_enabled:
+            return True
+        return any(now >= self.model_next_due[name]
+                   for name in self._enabled_models())
 
     def infer_latest(self):
         started = time.perf_counter()
@@ -490,10 +505,9 @@ class SharedCameraPerception(Node):
             verbose=False, save=False)[0]
         inferred = time.perf_counter()
         raw = []
-        for rectangle, confidence, class_id in zip(
-                result.boxes.xyxy.detach().cpu().tolist(),
-                result.boxes.conf.detach().cpu().tolist(),
-                result.boxes.cls.detach().cpu().tolist()):
+        # One device-to-host transfer carries boxes, confidence and class.
+        for *rectangle, confidence, class_id in (
+                result.boxes.data.detach().cpu().tolist()):
             raw.append({
                 'class_id': int(class_id),
                 'class_name': result.names[int(class_id)],
@@ -531,6 +545,7 @@ class SharedCameraPerception(Node):
             'source_age_ms': (
                 self.get_clock().now().nanoseconds-stamp_ns)/1e6,
             'skipped_pending_total': self.skipped_pending,
+            'skipped_decode_not_due_total': self.skipped_decode_not_due,
             'fp16': self.half,
         }, separators=(',', ':'), allow_nan=False)))
         if (self.person_debug_pub is not None
@@ -545,10 +560,9 @@ class SharedCameraPerception(Node):
             device=self.device, half=self.half, verbose=False, save=False)[0]
         inferred = time.perf_counter()
         detections = []
-        for rectangle, confidence, class_id in zip(
-                result.boxes.xyxy.detach().cpu().tolist(),
-                result.boxes.conf.detach().cpu().tolist(),
-                result.boxes.cls.detach().cpu().tolist()):
+        # One device-to-host transfer carries boxes, confidence and class.
+        for *rectangle, confidence, class_id in (
+                result.boxes.data.detach().cpu().tolist()):
             left, top, right, bottom = map(float, rectangle)
             index = int(class_id)
             detections.append({
@@ -597,6 +611,7 @@ class SharedCameraPerception(Node):
             'source_age_ms': (
                 self.get_clock().now().nanoseconds - stamp_ns) / 1e6,
             'skipped_pending_total': self.skipped_pending,
+            'skipped_decode_not_due_total': self.skipped_decode_not_due,
             'fp16': self.half,
         }, separators=(',', ':'), allow_nan=False)))
         if (self.traffic_debug_pub is not None

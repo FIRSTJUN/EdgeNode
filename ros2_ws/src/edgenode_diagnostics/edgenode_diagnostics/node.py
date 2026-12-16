@@ -21,7 +21,7 @@ from morai_ros2_msgs.msg import CtrlCmd, EgoVehicleStatus, GPSMessage
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import CompressedImage, Imu
+from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32, Float64, String
 
 from .metrics import EventBuffer, StreamStats
@@ -151,9 +151,6 @@ class OverloadDiagnosticsNode(Node):
             Imu, '/Imu', lambda msg: self.observe_sensor('imu', msg),
             sensor_qos)
         self.create_subscription(
-            CompressedImage, '/camera/image/compressed',
-            lambda msg: self.observe_sensor('camera_4', msg), sensor_qos)
-        self.create_subscription(
             EgoVehicleStatus, '/ego_vehicle_status', self.observe_ego, 10)
         self.create_subscription(
             Odometry, '/localization/odometry', self.observe_localization, 10)
@@ -202,6 +199,7 @@ class OverloadDiagnosticsNode(Node):
                 ('/construction/state', 'construction'),
                 ('/school_zone/state', 'school_zone'),
                 ('/pedestrian/state', 'pedestrian'),
+                ('/crosswalk_lidar/state', 'crosswalk_lidar'),
                 ('/traffic_light/state', 'traffic_light')):
             self.create_subscription(
                 String, topic,
@@ -327,7 +325,13 @@ class OverloadDiagnosticsNode(Node):
         if name == 'lidar_status' and isinstance(payload, dict):
             source = payload.get('source_stamp_ns')
             self.streams['lidar'].observe(source, now)
-        if name in ('construction', 'school_zone', 'pedestrian', 'traffic_light'):
+        if (name in ('construction_yolo', 'school_zone_yolo',
+                     'pedestrian_yolo', 'traffic_light_yolo')
+                and isinstance(payload, dict)):
+            self.streams['camera_4'].observe(
+                payload.get('source_stamp_ns'), now)
+        if name in ('construction', 'school_zone', 'pedestrian',
+                    'crosswalk_lidar', 'traffic_light'):
             self.module_states[name] = compact(payload)
         self.find_events(raw, name)
 
@@ -366,7 +370,8 @@ class OverloadDiagnosticsNode(Node):
             'system_resources': self.resource,
             'measurement_boundaries': {
                 'lidar_receipt_point': 'existing_lidar_status_after_processing',
-                'gps_imu_ego_camera_localization': 'direct_DDS_callback',
+                'gps_imu_ego_localization': 'direct_DDS_callback',
+                'camera_4': 'existing_model_timing_topic_no_JPEG_subscription',
                 'camera_payload_decoded': False,
                 'pointcloud_payload_subscribed': False,
                 'root_cause': 'UNKNOWN_UNLESS_DIRECT_EVENT_EVIDENCE',

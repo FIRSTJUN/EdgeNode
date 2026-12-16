@@ -1,5 +1,5 @@
 """Route exactly one atomic behavior plan to the existing controller."""
-from copy import deepcopy
+from copy import copy
 import json
 import math
 import time
@@ -311,7 +311,7 @@ class BehaviorManagerNode(Node):
                 float(message.target_speed_kmh),
                 now_ns)
             if limited < float(message.target_speed_kmh):
-                output = deepcopy(message)
+                output = copy(message)
                 output.target_speed_kmh = limited
         school_zone_limit = getattr(self, 'school_zone_limit', None)
         if school_zone_limit is not None:
@@ -319,7 +319,7 @@ class BehaviorManagerNode(Node):
             limited = school_zone_limit.limit(current, now_ns)
             if limited < current:
                 if output is message:
-                    output = deepcopy(message)
+                    output = copy(message)
                 output.target_speed_kmh = limited
         pedestrian_speed_limit = getattr(
             self, 'pedestrian_speed_limit', None)
@@ -328,7 +328,7 @@ class BehaviorManagerNode(Node):
             limited = pedestrian_speed_limit.limit(current, now_ns)
             if limited < current:
                 if output is message:
-                    output = deepcopy(message)
+                    output = copy(message)
                 output.target_speed_kmh = limited
         crosswalk_lidar_speed_limit = getattr(
             self, 'crosswalk_lidar_speed_limit', None)
@@ -337,7 +337,7 @@ class BehaviorManagerNode(Node):
             limited = crosswalk_lidar_speed_limit.limit(current, now_ns)
             if limited < current:
                 if output is message:
-                    output = deepcopy(message)
+                    output = copy(message)
                 output.target_speed_kmh = limited
         traffic_light_speed_limit = getattr(
             self, 'traffic_light_speed_limit', None)
@@ -346,7 +346,7 @@ class BehaviorManagerNode(Node):
             limited = traffic_light_speed_limit.limit(current, now_ns)
             if limited < current:
                 if output is message:
-                    output = deepcopy(message)
+                    output = copy(message)
                 output.target_speed_kmh = limited
         self.plan_pub.publish(output)
         diagnostics_pub = getattr(self, 'diagnostics_pub', None)
