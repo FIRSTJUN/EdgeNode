@@ -87,6 +87,7 @@ class CrosswalkLidarGate:
         self.latched_area = None
         self.latched_path = None
         self.latched_pose_xy = None
+        self.last_prediction_horizon_sec = None
         self.last_result = self._result(active=True, cap=0.)
 
     def _result(self, *, active, cap, **values):
@@ -95,7 +96,8 @@ class CrosswalkLidarGate:
                       risk_object_distance_m=None, risk_object_count=0,
                       crosswalk_ids=[], crosswalk_link_id=None,
                       source_stamp_ns=self.last_source_ns,
-                      source_received_ns=self.last_source_received_ns)
+                      source_received_ns=self.last_source_received_ns,
+                      prediction_horizon_sec=self.last_prediction_horizon_sec)
         result.update(values)
         return result
 
@@ -175,16 +177,28 @@ class CrosswalkLidarGate:
             arrival_sec = self.config.maximum_prediction_sec
         else:
             arrival_sec = self.config.prediction_sec
+        braking_sec = (self.config.response_delay_sec
+                       + speed_mps / self.config.deceleration_mps2)
         prediction_sec = min(
             self.config.maximum_prediction_sec,
             max(self.config.prediction_sec,
-                arrival_sec + self.config.arrival_guard_sec))
+                arrival_sec + self.config.arrival_guard_sec,
+                braking_sec))
+        self.last_prediction_horizon_sec = prediction_sec
         risks = []
         for track in tracks:
             pieces = [Polygon(piece) for piece in track.observation.footprints]
             if any(piece.is_empty or not piece.is_valid for piece in pieces):
                 raise ValueError('invalid measured LiDAR footprint')
             direct = any(piece.intersects(zone) for piece in pieces)
+            # NGII B3 is painted marking geometry, not a filled pedestrian
+            # occupancy polygon. A person can stand between or just beside
+            # the paint while already overlapping the selected vehicle path.
+            # Require both the official entry buffer and the current path body
+            # corridor so unrelated roadside objects do not become risk.
+            entry_conflict = any(
+                piece.intersects(entry) and piece.intersects(path_zone)
+                for piece in pieces)
             velocity = track.state[2:]
             speed = float(math.hypot(*velocity))
             predicted = False
@@ -195,9 +209,10 @@ class CrosswalkLidarGate:
                     center[1] + float(velocity[1]) * prediction_sec)))
                 predicted = (motion.intersects(entry)
                              and motion.intersects(path_zone))
-            if direct or predicted:
+            if direct or entry_conflict or predicted:
                 distance = min(piece.distance(path_zone) for piece in pieces)
-                risks.append((track, distance, direct, predicted))
+                risks.append((
+                    track, distance, direct, predicted, entry_conflict))
         return risks
 
     def update(self, frame, path, ego_xy, speed_kmh, now_ns,
@@ -346,6 +361,8 @@ class CrosswalkLidarGate:
                 crosswalk_distance_m=distance,
                 risk_object_distance_m=min(row[1] for row in risks),
                 risk_object_count=len(risks),
+                entry_conflict_count=sum(bool(row[4]) for row in risks),
+                predicted_risk_count=sum(bool(row[3]) for row in risks),
                 crosswalk_ids=list(area.identifiers),
                 crosswalk_link_id=area.link_id,
                 required_stop_distance_m=required)

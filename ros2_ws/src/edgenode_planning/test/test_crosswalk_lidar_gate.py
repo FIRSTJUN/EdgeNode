@@ -1,5 +1,7 @@
 import json
 
+from shapely.geometry import box
+
 from edgenode_planning.crosswalk_lidar_gate import CrosswalkLidarGate
 from edgenode_planning.hdmap_surface_marks import load_crosswalk_areas
 
@@ -24,6 +26,21 @@ def frame(stamp, center=None):
         'status': {'state': 'READY_OBSTACLES' if objects else 'READY_EMPTY',
                    'source_stamp_ns': stamp},
         'points': points, 'objects': objects}
+
+
+def footprint_frame(stamp, bounds):
+    x0, y0, x1, y1 = bounds
+    points = [
+        [x0, y0], [(x0+x1)/2, y0], [x1, y0], [x1, (y0+y1)/2],
+        [x1, y1], [(x0+x1)/2, y1], [x0, y1], [x0, (y0+y1)/2]]
+    return {
+        'schema_version': 1, 'frame_id': 'map',
+        'status': {'state': 'READY_OBSTACLES',
+                   'source_stamp_ns': stamp},
+        'points': points,
+        'objects': [{
+            'center_xy': [(x0+x1)/2, (y0+y1)/2],
+            'footprint_indices': [0], 'point_count': 8}]}
 
 
 def test_official_crosswalk_geometry_and_camera_free_hold_release_reentry():
@@ -97,37 +114,43 @@ def test_pedestrian_free_crosswalk_does_not_stop():
     assert result['cap_kmh'] is None
 
 
-def test_approaching_pedestrian_is_capped_before_entering_crosswalk():
+def test_recorded_endpoint_pedestrian_brakes_before_normal_emergency():
     areas, _ = load_crosswalk_areas(MGEO, HDMAP)
     target = next(area for area in areas
                   if 'B319BS010056' in area.identifiers)
     gate = CrosswalkLidarGate(areas)
-    path = [(143., 1360.), (143., 1450.)]
-    ego = (143., 1360.)
+    # A219BS010411 is the actual route lane through this crossing. The
+    # recorded footprint is inside the official entry buffer and vehicle
+    # corridor, but does not intersect the painted B3 polygons themselves.
+    path = [(140.59, 1360.), (140.62, 1450.)]
+    ego = (140.59, 1360.)
     stamp = 30_000_000_000
-    result = None
-    detected_x = None
-    # A 1 m/s pedestrian is still outside the official crosswalk.  Prediction
-    # extends to Ego's arrival time, not merely a fixed two-second window.
-    for index in range(15):
-        now = stamp + index * 100_000_000
-        detected_x = 136. + index * .1
-        result = gate.update(
-            frame(now, (detected_x, 1416.)), path, ego, 40., now,
-            pose_received_ns=now, speed_received_ns=now)
-        if result['active']:
-            break
-    assert result is not None
+    recorded_bounds = (
+        138.89232697328808, 1414.341925063263,
+        139.3998201910121, 1414.816357250727)
+    result = gate.update(
+        footprint_frame(stamp, recorded_bounds), path, ego,
+        40.89418000487408, stamp,
+        pose_received_ns=stamp, speed_received_ns=stamp)
     assert result['active'] is True
     assert result['state'] in ('APPROACH', 'DECELERATING')
-    assert detected_x < target.geometry.bounds[0]
-    assert 0. < result['cap_kmh'] < 40.
+    assert result['entry_conflict_count'] == 1
+    assert result['prediction_horizon_sec'] > 7.
+    assert target.geometry.distance(box(*recorded_bounds)) > 0.
+    assert 0. < result['cap_kmh'] < 40.89418000487408
 
     # At the issued ceiling, the unchanged NORMAL_BRAKING_DISTANCE envelope
     # (0.3 s reaction, 4 m/s^2) remains shorter than crosswalk distance.
     cap_mps = result['cap_kmh'] / 3.6
     normal_required = cap_mps * .3 + cap_mps * cap_mps / 8.
     assert normal_required < result['crosswalk_distance_m']
+    # Actual failure evidence: the unchanged emergency gate correctly blocked
+    # once only 13.36 m remained at 40.89 km/h. The crosswalk cap above is
+    # issued at full lookahead, before that envelope is crossed.
+    actual_failure_speed = 40.89418000487408 / 3.6
+    actual_failure_required = (
+        actual_failure_speed * .3 + actual_failure_speed ** 2 / 8.)
+    assert 13.360369585960118 < actual_failure_required
 
 
 def test_stopped_gate_keeps_accepting_lidar_and_releases_without_plan():
