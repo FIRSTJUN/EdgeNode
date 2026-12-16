@@ -9,8 +9,9 @@ stack. No entry below claims a MORAI driving result.
 | 2 | `e1d56d57c8fd870d742a109027839023d879feb5` | One native-AI 10 km/h K7 with repeat-safe scenario state machine | 2 focused tests passed | `e229acf9424a7409992991290630fd3f9fbc7ce1` |
 | 3 | `2733a20e570fd11e6002759c3eb39c60224f43bd` | Independent D overtaking, A/B/D ownership and A handoff | 4-package build and 17 focused tests passed | `e1d56d57c8fd870d742a109027839023d879feb5` |
 | 4 | `6eb1439be1111d9a104249326991c044293fd733` | Shared traffic-light YOLO, reviewed stop-line gate and selected-plan cap | 4-package build and 5 focused tests passed | `2733a20e570fd11e6002759c3eb39c60224f43bd` |
+| 5 | `07fef2a9a4dcd2173315e60442fcca1816ddf607` | Full A/B/D ownership and construction/school/pedestrian/signal minimum-speed arbitration | 13-package consolidated build and 2 focused tests passed | `6eb1439be1111d9a104249326991c044293fd733` |
+| Diagnostics | `16819b1dfcc610e720def0607e5a3d1b3f9f1112` | Opt-in 10 s pre-event/5 s post-event sensor, stage, control and resource trace | 3-package build and 3 focused tests passed | `07fef2a9a4dcd2173315e60442fcca1816ddf607` |
 
-The stage-5 and diagnostics commit IDs are appended after those commits exist.
 All new driving features default to OFF. A/B/D share the existing behavior
 selector, while construction, school-zone, pedestrian and traffic-light logic
 can only lower the selected plan's target speed. The existing Control node is
@@ -42,3 +43,11 @@ External runtime assets:
 
 Actual scenario restoration, traffic-light visibility, dynamic pass/return and
 closed-loop driving remain user-run MORAI checks.
+
+## Final offline overlay
+
+`/tmp/edgenode_control_final_20261216/install/setup.bash` contains the current
+13-package control stack plus the diagnostics update. The installed recognition
+entry point uses system Python, so launches with camera models must prepend
+`/workspace/local_data/venvs/combined/lib/python3.10/site-packages` to
+`PYTHONPATH`. No ROS Launch or MORAI driving was run during these checks.
