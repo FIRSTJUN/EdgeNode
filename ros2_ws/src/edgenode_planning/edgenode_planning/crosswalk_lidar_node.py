@@ -37,11 +37,15 @@ class CrosswalkLidarNode(Node):
             self.get_parameter('hdmap_dir').value)
         self.gate = CrosswalkLidarGate(self.areas, config)
         self.path = None
+        self.path_received_ns = None
+        self.last_plan_valid = False
         self.pose = None
         self.speed_kmh = None
         self.pose_received_ns = None
         self.speed_received_ns = None
         self.last_processing_ms = None
+        self.lidar_callback_count = 0
+        self.last_lidar_callback_ns = None
         self.speed_pub = self.create_publisher(
             String, '/crosswalk_lidar/speed_cap', 10)
         self.state_pub = self.create_publisher(
@@ -63,14 +67,22 @@ class CrosswalkLidarNode(Node):
         self.create_timer(.1, self.publish)
 
     def on_plan(self, message):
+        now = self.get_clock().now().nanoseconds
         if (not message.valid
                 or message.path.header.frame_id.lstrip('/') != 'map'):
-            self.path = None
+            self.last_plan_valid = False
             return
         points = tuple((float(p.pose.position.x), float(p.pose.position.y))
                        for p in message.path.poses)
-        self.path = points if len(points) >= 2 and all(
-            math.isfinite(v) for point in points for v in point) else None
+        if len(points) >= 2 and all(
+                math.isfinite(v) for point in points for v in point):
+            # A zero target is still a valid geometric path.  Never erase it
+            # merely because this module's own cap stopped the vehicle.
+            self.path = points
+            self.path_received_ns = now
+            self.last_plan_valid = True
+        else:
+            self.last_plan_valid = False
 
     def on_pose(self, message):
         position = message.pose.pose.position
@@ -91,6 +103,8 @@ class CrosswalkLidarNode(Node):
     def on_lidar(self, message):
         started = time.perf_counter()
         now = self.get_clock().now().nanoseconds
+        self.lidar_callback_count += 1
+        self.last_lidar_callback_ns = now
         try:
             frame = json.loads(message.data)
         except (TypeError, json.JSONDecodeError):
@@ -99,7 +113,8 @@ class CrosswalkLidarNode(Node):
             frame, self.path or (), self.pose or (),
             self.speed_kmh if self.speed_kmh is not None else math.nan,
             now, pose_received_ns=self.pose_received_ns or -1,
-            speed_received_ns=self.speed_received_ns or -1)
+            speed_received_ns=self.speed_received_ns or -1,
+            path_received_ns=self.path_received_ns)
         self.last_processing_ms = (time.perf_counter() - started) * 1000.
         self.publish()
 
@@ -127,6 +142,12 @@ class CrosswalkLidarNode(Node):
             'camera_used': False, 'pointcloud_decoded': False,
             'actor_truth_used': False,
             'source_topic': self.get_parameter('lidar_frame_topic').value,
+            'lidar_callback_count': self.lidar_callback_count,
+            'last_lidar_callback_ns': self.last_lidar_callback_ns,
+            'accepted_lidar_source_ns': self.gate.last_source_ns,
+            'last_valid_path_received_ns': self.path_received_ns,
+            'last_selected_plan_valid': self.last_plan_valid,
+            'retained_stop_path': self.gate.latched_path is not None,
         }
         self.diagnostics_pub.publish(String(data=json.dumps(
             diagnostics, separators=(',', ':'), allow_nan=False)))

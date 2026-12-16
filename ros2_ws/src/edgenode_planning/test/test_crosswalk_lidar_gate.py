@@ -82,3 +82,123 @@ def test_invalid_or_stale_input_is_never_clearance():
     assert result['state'] == 'HOLD'
     assert result['active'] is True
     assert result['cap_kmh'] == 0.
+
+
+def test_pedestrian_free_crosswalk_does_not_stop():
+    areas, _ = load_crosswalk_areas(MGEO, HDMAP)
+    gate = CrosswalkLidarGate(areas)
+    stamp = 20_000_000_000
+    result = gate.update(
+        frame(stamp), [(143., 1360.), (143., 1450.)],
+        (143., 1360.), 40., stamp,
+        pose_received_ns=stamp, speed_received_ns=stamp)
+    assert result['state'] == 'CLEAR'
+    assert result['active'] is False
+    assert result['cap_kmh'] is None
+
+
+def test_approaching_pedestrian_is_capped_before_entering_crosswalk():
+    areas, _ = load_crosswalk_areas(MGEO, HDMAP)
+    target = next(area for area in areas
+                  if 'B319BS010056' in area.identifiers)
+    gate = CrosswalkLidarGate(areas)
+    path = [(143., 1360.), (143., 1450.)]
+    ego = (143., 1360.)
+    stamp = 30_000_000_000
+    result = None
+    detected_x = None
+    # A 1 m/s pedestrian is still outside the official crosswalk.  Prediction
+    # extends to Ego's arrival time, not merely a fixed two-second window.
+    for index in range(15):
+        now = stamp + index * 100_000_000
+        detected_x = 136. + index * .1
+        result = gate.update(
+            frame(now, (detected_x, 1416.)), path, ego, 40., now,
+            pose_received_ns=now, speed_received_ns=now)
+        if result['active']:
+            break
+    assert result is not None
+    assert result['active'] is True
+    assert result['state'] in ('APPROACH', 'DECELERATING')
+    assert detected_x < target.geometry.bounds[0]
+    assert 0. < result['cap_kmh'] < 40.
+
+    # At the issued ceiling, the unchanged NORMAL_BRAKING_DISTANCE envelope
+    # (0.3 s reaction, 4 m/s^2) remains shorter than crosswalk distance.
+    cap_mps = result['cap_kmh'] / 3.6
+    normal_required = cap_mps * .3 + cap_mps * cap_mps / 8.
+    assert normal_required < result['crosswalk_distance_m']
+
+
+def test_stopped_gate_keeps_accepting_lidar_and_releases_without_plan():
+    """Regression for the observed 62.69 s frozen source timestamp."""
+    areas, _ = load_crosswalk_areas(MGEO, HDMAP)
+    gate = CrosswalkLidarGate(areas)
+    path = [(143., 1360.), (143., 1450.)]
+    ego = (143., 1410.)
+    stamp = 40_000_000_000
+    risk = gate.update(
+        frame(stamp, (143., 1416.)), path, ego, 0., stamp,
+        pose_received_ns=stamp, speed_received_ns=stamp)
+    assert risk['state'] == 'HOLD'
+    assert risk['cap_kmh'] == 0.
+
+    # A stop/common-stop selected plan can temporarily have no usable path.
+    # Every unique LiDAR source frame must still be accepted for 63 seconds,
+    # and the retained stop geometry must support safe clear confirmation.
+    result = risk
+    for index in range(1, 631):
+        now = stamp + index * 100_000_000
+        result = gate.update(
+            frame(now), (), ego, 0., now,
+            pose_received_ns=now, speed_received_ns=now)
+    assert gate.last_source_ns == stamp + 63_000_000_000
+    assert result['source_stamp_ns'] == gate.last_source_ns
+    assert result['state'] == 'CLEAR'
+    assert result['active'] is False
+    assert result['cap_kmh'] is None
+
+    # Re-entry while the selected path is still refreshing is detected from
+    # the retained crossing geometry and returns to HOLD.
+    now = gate.last_source_ns + 100_000_000
+    repeated = gate.update(
+        frame(now, (143., 1416.)), (), ego, 0., now,
+        pose_received_ns=now, speed_received_ns=now)
+    assert repeated['state'] == 'HOLD'
+    assert repeated['active'] is True
+    assert repeated['cap_kmh'] == 0.
+
+
+def test_stopped_pedestrian_and_sensor_loss_remain_fail_safe_then_recover():
+    areas, _ = load_crosswalk_areas(MGEO, HDMAP)
+    gate = CrosswalkLidarGate(areas)
+    path = [(143., 1360.), (143., 1450.)]
+    ego = (143., 1410.)
+    stamp = 120_000_000_000
+    for index in range(8):
+        now = stamp + index * 100_000_000
+        result = gate.update(
+            frame(now, (143., 1416.)), path, ego, 0., now,
+            pose_received_ns=now, speed_received_ns=now)
+        assert result['state'] == 'HOLD'
+        assert result['cap_kmh'] == 0.
+
+    disconnected = gate.stale(now + 700_000_000)
+    assert disconnected['state'] == 'HOLD'
+    assert disconnected['reason'] == 'LIDAR_SOURCE_STALE'
+    assert disconnected['cap_kmh'] == 0.
+
+    # Recovery alone does not release.  Five unique frames and one full second
+    # of current source-time clearance are both required.
+    for index in range(1, 12):
+        recovered_ns = now + 700_000_000 + index * 100_000_000
+        recovered = gate.update(
+            frame(recovered_ns), path, ego, 0., recovered_ns,
+            pose_received_ns=recovered_ns,
+            speed_received_ns=recovered_ns)
+        if index < 11:
+            assert recovered['active'] is True
+            assert recovered['cap_kmh'] == 0.
+    assert recovered['state'] == 'CLEAR'
+    assert recovered['active'] is False
+    assert recovered['cap_kmh'] is None

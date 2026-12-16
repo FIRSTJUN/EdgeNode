@@ -49,6 +49,13 @@ def test_crosswalk_cap_is_minimum_and_release_does_not_need_positive_plan():
     assert publisher.message is plan
     assert publisher.message.target_speed_kmh == 40.
 
+    # Releasing the crosswalk ceiling never releases another module's stop.
+    other_stop = BehaviorPlan()
+    other_stop.target_speed_kmh = 0.
+    BehaviorManagerNode._publish_plan(node, other_stop)
+    assert publisher.message is other_stop
+    assert publisher.message.target_speed_kmh == 0.
+
 
 def test_crosswalk_module_is_launch_opt_in_and_has_no_camera_input():
     root = Path('/workspace/ros2_ws/src')
