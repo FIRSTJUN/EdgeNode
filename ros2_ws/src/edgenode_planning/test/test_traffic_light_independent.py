@@ -1,9 +1,14 @@
 import json
 from pathlib import Path
 
+import rclpy
+from rclpy.context import Context
+from rclpy.parameter import Parameter
+
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.route_stopline_fallback import map_associations
 from edgenode_planning.signal_control import SignalControl
+from edgenode_planning.traffic_light_safety_node import TrafficLightSafetyNode
 
 
 ROOT = Path('/workspace')
@@ -14,6 +19,33 @@ ROUTE_NODES = [
     'A119BS010312', 'A119BS010263', 'A119BS010341', 'A119BS010328',
     'A119BS010260', 'A119BS010184',
 ]
+
+
+def test_safety_node_accepts_launch_string_array_override():
+    context = Context()
+    rclpy.init(context=context)
+    node = None
+    try:
+        node = TrafficLightSafetyNode(
+            context=context,
+            parameter_overrides=[
+                Parameter(
+                    'association_file', value=str(
+                        ROOT / 'ros2_ws/src/edgenode_planning/config/'
+                        'kcity_traffic_signals.json')),
+                Parameter('mgeo_dir', value=str(ROOT / 'local_data/kcity_mgeo')),
+                Parameter('hdmap_dir', value=str(ROOT / 'local_data/kcity_hdmap')),
+                Parameter('route_start_link_id', value='A219BS010380'),
+                Parameter('route_node_ids', value=ROUTE_NODES),
+            ],
+        )
+        parameter = node.get_parameter('route_node_ids')
+        assert parameter.type_ == Parameter.Type.STRING_ARRAY
+        assert list(parameter.value) == ROUTE_NODES
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.shutdown(context=context)
 
 
 def route_with_ranges():

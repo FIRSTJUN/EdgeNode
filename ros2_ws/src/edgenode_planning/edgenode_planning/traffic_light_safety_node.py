@@ -9,6 +9,7 @@ from geometry_msgs.msg import Quaternion
 from morai_ros2_msgs.msg import EgoVehicleStatus
 from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from std_msgs.msg import Float32, Float64, String
 
 from .dijkstra_planner import DijkstraPlanner
@@ -42,20 +43,24 @@ def with_link_ranges(planner, route):
 class TrafficLightSafetyNode(Node):
     """Publish only a fail-closed speed cap; never a path or control command."""
 
-    def __init__(self):
-        super().__init__('traffic_light_safety')
+    def __init__(self, **node_kwargs):
+        super().__init__('traffic_light_safety', **node_kwargs)
         defaults = (
             ('association_file', ''),
             ('mgeo_dir', '/workspace/local_data/kcity_mgeo'),
             ('hdmap_dir', '/workspace/local_data/kcity_hdmap'),
             ('route_start_link_id', 'A219BS010380'),
-            ('route_node_ids', []),
             ('detections_topic', '/recognition/traffic_light/detections'),
             ('maximum_clear_cap_kmh', 60.0),
             ('input_timeout_sec', 0.5),
         )
         for name, value in defaults:
             self.declare_parameter(name, value)
+        # Humble infers [] as BYTE_ARRAY.  The launch supplies a string array,
+        # so an untyped empty default terminates the node before publishers are
+        # created with InvalidParameterTypeException.
+        self.declare_parameter(
+            'route_node_ids', Parameter.Type.STRING_ARRAY)
 
         association = str(self.get_parameter('association_file').value)
         mgeo = str(self.get_parameter('mgeo_dir').value)
