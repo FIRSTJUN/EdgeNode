@@ -181,7 +181,7 @@ def test_launch_default_off_and_one_shared_camera_process():
             rf"DeclareLaunchArgument\(\s*'{flag}',\s*default_value='false'\)",
             launch)
     assert "('enable_person_model', False)" in shared
-    assert shared.count("'actual_model_period_ms': actual_period_ms") == 3
+    assert shared.count("'actual_model_period_ms': actual_period_ms") == 4
     assert shared.index('self.publish_road(frame, message, stamp_ns)') < shared.index(
         'selected = self._scheduled_model(started)')
 
