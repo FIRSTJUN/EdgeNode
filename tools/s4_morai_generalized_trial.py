@@ -455,8 +455,6 @@ try:
  perception_files=implementation_manifest()
  if not a.minimal_evidence:summary['runtime_perception_files_sha256']=perception_files
  summary['expected_perception_implementation_sha256']=hashlib.sha256(json.dumps(perception_files,sort_keys=True).encode()).hexdigest()
- n.wait(lambda:isinstance(n.values.get('/perception/lidar_diagnostics'),dict)
-        and n.values['/perception/lidar_diagnostics'].get('implementation_sha256'))
  actual_perception=n.values.get('/perception/lidar_diagnostics',{}).get('implementation_sha256')
  summary['runtime_perception_implementation_sha256']=actual_perception
  if actual_perception!=summary['expected_perception_implementation_sha256']:

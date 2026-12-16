@@ -9,8 +9,7 @@ from pathlib import Path
 import rclpy
 from rclpy.node import Node
 from rclpy.parameter import Parameter, parameter_value_to_python
-from rclpy.qos import (qos_profile_sensor_data, QoSProfile,
-                       ReliabilityPolicy, DurabilityPolicy)
+from rclpy.qos import qos_profile_sensor_data
 from rcl_interfaces.srv import GetParameters, SetParametersAtomically
 from morai_ros2_msgs.msg import EgoVehicleStatus, CollisionData
 from nav_msgs.msg import Path as NavPath
@@ -71,18 +70,13 @@ def main():
     rclpy.init();node=Node('s4_morai_route_prepare');latest={};received={}
     def receive(key,msg):
         latest[key]=msg;received[key]=time.monotonic()
-    global_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,
-                          durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    subscriptions=[]
-    for key,kind,topic in [('link',String,'/planning/current_link'),
-                           ('ego',EgoVehicleStatus,'/ego_vehicle_status'),
-                           ('collision',CollisionData,'/collision_data'),
-                           ('sensor',String,'/planning/s4_sensor_state'),
-                           ('fsm',String,'/planning/fsm_state'),
-                           ('global',NavPath,'/planning/global_path')]:
-        qos=global_qos if key=='global' else qos_profile_sensor_data
-        subscriptions.append(node.create_subscription(
-            kind,topic,lambda m,k=key:receive(k,m),qos))
+    subscriptions=[node.create_subscription(kind,topic,lambda m,k=key:receive(k,m),qos_profile_sensor_data)
+        for key,kind,topic in [('link',String,'/planning/current_link'),
+                              ('ego',EgoVehicleStatus,'/ego_vehicle_status'),
+                              ('collision',CollisionData,'/collision_data'),
+                              ('sensor',String,'/planning/s4_sensor_state'),
+                              ('fsm',String,'/planning/fsm_state'),
+                              ('global',NavPath,'/planning/global_path')]]
     def call(client,request):
         if not client.wait_for_service(timeout_sec=3.):raise RuntimeError('service unavailable')
         future=client.call_async(request)
@@ -146,10 +140,7 @@ def main():
                 sensor=json.loads(latest['sensor'].data)
                 if not (sensor.get('ready') and not sensor.get('recovery_pending')
                         and not sensor.get('latched_reason') and latest['fsm'].data=='READY'):continue
-                # Global Path is transient-local and may remain unchanged when
-                # identical saved-route parameters are reapplied.  The exact
-                # route identity check below validates the cached sample.
-                if 'global' not in latest:continue
+                if received.get('global',0)<=applied:continue
                 points=[[p.pose.position.x,p.pose.position.y,p.pose.position.z] for p in latest['global'].poses]
                 required=[planner.nodes_by_id[node_id]['point']
                           for node_id in remaining]

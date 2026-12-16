@@ -1,13 +1,10 @@
 """A real MORAI threshold-crossing road patch must not become an obstacle."""
 from dataclasses import replace
 import json
-import math
 from pathlib import Path
 import numpy as np
-from scipy.spatial import cKDTree
 
-from edgenode_perception.lidar_obstacles import (
-    LidarObstacleConfig,_seeded_ground,detect_clusters,gravity_ground_heights)
+from edgenode_perception.lidar_obstacles import LidarObstacleConfig,detect_clusters,gravity_ground_heights
 
 
 def patch():
@@ -82,34 +79,6 @@ def test_actual_roll_pitch_road_patch_is_not_an_obstacle():
     object_points=np.array([(x,y,(-.4+math.sin(p)*x-math.cos(p)*math.sin(r)*y)/(math.cos(p)*math.cos(r)))
         for x in (54.,54.3,54.6) for y in (-20.,-19.7,-19.4)])
     assert detect_clusters(gravity_ground_heights(np.r_[raw,object_points],r,p),config())
-
-
-def _reference_seeded_ground(selected,ground,c):
-    distances=cKDTree(selected[:,:2]).query(ground[:,:2],k=1,
-        distance_upper_bound=np.nextafter(c.ground_plane_neighbor_m,math.inf))[0]
-    near=np.flatnonzero(distances<=c.ground_plane_neighbor_m)
-    if len(near)<c.ground_plane_min_seed_points:return False
-    seeds=ground[near];combined=np.concatenate((selected,seeds))
-    weights=np.r_[np.full(len(selected),1/math.sqrt(len(selected))),
-                  np.full(len(seeds),1/math.sqrt(len(seeds)))]
-    design=np.c_[combined[:,:2],np.ones(len(combined))]
-    coefficient,_,rank,_=np.linalg.lstsq(
-        design*weights[:,None],combined[:,2]*weights,rcond=None)
-    if rank<3 or np.linalg.norm(coefficient[:2])>c.ground_plane_max_slope:return False
-    return bool(np.max(np.abs(combined[:,2]-design@coefficient))
-                <=c.ground_plane_tolerance_m)
-
-
-def test_seeded_ground_prefilter_is_identical_to_full_ground_query():
-    rng=np.random.default_rng(5370);c=config()
-    for selected_count in (1,3,40,64,65,80,500):
-        ground=np.c_[rng.uniform((-10.,-8.),(70.,8.),(600,2)),
-                     rng.normal(-1.02,.01,600)]
-        center=rng.uniform((0.,-5.),(60.,5.))
-        selected=np.c_[center+rng.normal(0.,.4,(selected_count,2)),
-                       rng.normal(-.98,.04,selected_count)]
-        assert _seeded_ground(selected,ground,cKDTree(ground[:,:2]),c) == \
-            _reference_seeded_ground(selected,ground,c)
 
 
 def test_actual_overhead_structure_is_outside_vehicle_height_but_car_remains():

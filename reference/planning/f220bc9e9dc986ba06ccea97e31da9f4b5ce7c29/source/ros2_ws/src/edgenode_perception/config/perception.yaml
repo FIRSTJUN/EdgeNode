@@ -1,6 +1,0 @@
-perception_node:
-  ros__parameters:
-
-    # MORAI camera input.
-    # The same topic is reproduced when the C-track rosbag is played.
-    camera_topic: /camera/image/compressed

@@ -29,10 +29,6 @@ debug_frames/
 /edgenode_rosbags.tar.gz
 /rosbags/
 
-# Local Combined perception environment (contains multi-GB CUDA wheels)
-/local_data/venvs/
-/local_data/ultralytics_config/
-
 # Qualified native binaries are archived with SHA; rebuild from committed C++ sources.
 /ros2_ws/src/edgenode_planning/edgenode_planning/_geometry_native*.so
 /ros2_ws/src/edgenode_perception/edgenode_perception/_geometry_native*.so

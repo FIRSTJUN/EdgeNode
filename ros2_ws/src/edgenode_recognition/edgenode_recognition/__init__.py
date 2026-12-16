@@ -1,0 +1,1 @@
+"""Independent camera recognition nodes."""
