@@ -18,10 +18,7 @@ class SignalControl:
     # This applies only when the experimental signal gate is enabled.
     validation_limit_kmh = 20.0
     normal_road = False
-
-    def _camera_binding(self):
-        roi = self.gate.config.get('ego_roi', {})
-        return roi.get('camera_frame_id'), roi.get('image_size')
+    camera_frame_id = 'Camera-1'
 
     def __init__(self, association_file, *, mgeo_dir=None, boundary_dir=None,
                  require_lamp_fusion=False, morai_straight_speed_trial=False,
@@ -155,13 +152,11 @@ class SignalControl:
         payload = self.gate.payload or {}
         stamps = (payload.get('source_stamp_ns'), self.gate.received)
         decision['road_limit_mode'] = 'VALIDATION_FALLBACK'
-        camera_frame_id, image_size = self._camera_binding()
         if (not self.reviewed or self.gate.config.get('mode') != MAP_MODE
                 or decision['hold'] or decision['binding_failure_reason']
                 or self.morai_straight_speed_trial or not finite(speed) or speed < 0.
-                or payload.get('status') != 'OK'
-                or payload.get('frame_id') != camera_frame_id
-                or payload.get('image_size') != image_size
+                or payload.get('status') != 'OK' or payload.get('frame_id') != self.camera_frame_id
+                or payload.get('image_size') != [640, 480]
                 or not all(finite(t) and 0 <= now-t <= 500_000_000 for t in stamps)):
             return self.validation_limit_kmh
         crossing = decision.get('intersection_crossing') or {}
@@ -226,11 +221,9 @@ class SignalControl:
         payload = self.gate.payload or {}
         stamp = payload.get('source_stamp_ns')
         received = self.gate.received
-        camera_frame_id, image_size = self._camera_binding()
         return (finite(stamp) and finite(received)
                 and 0 <= now - stamp <= 500_000_000 and 0 <= now - received <= 500_000_000
-                and payload.get('frame_id') == camera_frame_id
-                and payload.get('image_size') == image_size)
+                and payload.get('frame_id') == self.camera_frame_id and payload.get('image_size') == [640, 480])
 
     def straight_trial_blocker(self, route, current_link, map_distance, heading_diff,
                                progress, fresh_speed, now, decision):
@@ -252,11 +245,9 @@ class SignalControl:
         payload = self.gate.payload or {}
         stamp = payload.get('source_stamp_ns')
         received = self.gate.received
-        camera_frame_id, image_size = self._camera_binding()
         if (not finite(stamp) or not finite(received) or not 0 <= now - stamp <= 500_000_000
-                or not 0 <= now - received <= 500_000_000
-                or payload.get('frame_id') != camera_frame_id
-                or payload.get('image_size') != image_size
+                or not 0 <= now - received <= 500_000_000 or payload.get('frame_id') != self.camera_frame_id
+                or payload.get('image_size') != [640, 480]
                 or (not self.single_link_trial and payload.get('detections') != [])):
             return 'STRAIGHT_TRIAL_SIGNAL_EVIDENCE_UNVERIFIED'
         return None

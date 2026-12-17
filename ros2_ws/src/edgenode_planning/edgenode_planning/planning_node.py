@@ -353,6 +353,13 @@ class PlanningNode(Node):
             raise ValueError('unknown verified vehicle geometry profile')
         self.declare_parameter('avoidance_boundary_dir', '', ParameterDescriptor(read_only=True))
         boundary_dir = self.get_parameter('avoidance_boundary_dir').value
+        self.declare_parameter('enable_traffic_light', False, ParameterDescriptor(read_only=True))
+        self.declare_parameter('signal_catalog', '', ParameterDescriptor(read_only=True))
+        self.signal_bridge = None
+        if self.get_parameter('enable_traffic_light').value:
+            from .signal_bridge import SignalBridge
+            self.signal_bridge = SignalBridge(
+                self, self.get_parameter('signal_catalog').value, mgeo_dir, boundary_dir)
         if boundary_dir:
             from .hdmap_boundaries import HDMapBoundaries
             self.avoidance_planner.network.boundaries = HDMapBoundaries(boundary_dir, mgeo_dir)
@@ -1372,6 +1379,8 @@ class PlanningNode(Node):
         self.latest_pose_stamp_ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         self.latest_pose_received_ns=self.get_clock().now().nanoseconds
         speed = msg.twist.twist.linear.x
+        if getattr(self, 'signal_bridge', None) is not None:
+            self.signal_bridge.observe_velocity(speed)
         turn = msg.twist.twist.angular.z
         # EKF roundoff near rest is not reverse motion; meaningful reverse
         # velocity still reaches the planner's rejection unchanged.
@@ -1604,6 +1613,14 @@ class PlanningNode(Node):
                     if local_result is not None:
                         self._progress_index = local_result['nearest_index']
                         self._progress_arc_m = local_result['progress_arc_m']
+                        # Use the just-matched pose before variable-duration
+                        # obstacle planning changes the interval between checks.
+                        if getattr(self, 'signal_bridge', None) is not None:
+                            self.signal_bridge.publish(
+                                self._route_result, self.dijkstra_planner.links_by_id, route_node_ids,
+                                self._progress_arc_m, self.latest_pose, self.latest_pose_stamp_ns,
+                                status_value, state_value, current_link, distance, heading_diff,
+                                local_result['points'], local_result['progress_segment_index'])
                         if normal_reacquire:
                             self._normal_progress_reacquire_pending=False
                             self._normal_progress_reacquire_index=None
@@ -1926,6 +1943,11 @@ class PlanningNode(Node):
                 avoidance_result = distance_stop
                 self.publish_avoidance(avoidance_result)
                 avoidance_publish_completed = True
+        if local_result is None and getattr(self, 'signal_bridge', None) is not None:
+            self.signal_bridge.publish(
+                self._route_result, self.dijkstra_planner.links_by_id, route_node_ids,
+                self._progress_arc_m, self.latest_pose, self.latest_pose_stamp_ns,
+                status_value, state_value, current_link, distance, heading_diff, None, None)
         previous_fsm_state = self.fsm.state
 
         fsm_state_value = self.fsm.update(

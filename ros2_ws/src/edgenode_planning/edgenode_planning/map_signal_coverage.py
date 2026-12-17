@@ -2,18 +2,43 @@
 import json
 
 
-def _ngii(link, key, fallback=None):
-    """Read both the original NGII export and the current MGeo serializer."""
-    nested = link.get('ngii') or {}
-    if key in nested:
-        return nested[key]
-    names = {
-        'LinkType': 'link_type',
-        'LaneNo': 'ego_lane',
-        'L_LinkID': 'left_lane_change_dst_link_idx',
-        'R_LinkID': 'right_lane_change_dst_link_idx',
-    }
-    return link.get(names.get(key, key), fallback)
+def _records(stem):
+    """Expose CP949 attributes and XY arrays from the two K-City exports."""
+    try:
+        import shapefile
+    except ImportError:
+        # The control overlay already reads the surveyed PointZ/PolyLineZ
+        # layers. Use the same strict reader without modifying site-packages.
+        from .hdmap_audit import read_layer
+        for item in read_layer(stem):
+            if len(item['parts']) != 1:
+                raise ValueError('Ambiguous multipart signal geometry')
+            record = item['attributes']
+            if record.get('Ref_Lane'):
+                record['Ref_Lane'] = int(record['Ref_Lane'])
+            yield record, [p[:2] for p in item['parts'][0]]
+    else:
+        with shapefile.Reader(str(stem), encoding='cp949') as layer:
+            for item in layer.iterShapeRecords():
+                yield item.record.as_dict(), item.shape.points
+
+
+class _SignalIndex:
+    """Index-returning dwithin query on Shapely 1.8 and 2.x."""
+    def __init__(self, shapes):
+        from shapely.strtree import STRtree
+        self.tree = STRtree(shapes)
+        self.indices = {id(shape): i for i, shape in enumerate(shapes)}
+
+    def query(self, geometry, *, predicate, distance):
+        try:
+            return self.tree.query(geometry, predicate=predicate, distance=distance)
+        except TypeError:
+            if predicate != 'dwithin':
+                raise
+            return [self.indices[id(shape)] for shape in
+                    self.tree.query(geometry.buffer(distance).envelope)
+                    if geometry.distance(shape) <= distance]
 
 
 class MapCoverage(dict):
@@ -29,63 +54,51 @@ class MapCoverage(dict):
 
 
 def road_limits(mgeo, hdmap, terminal_lines=None):
-    import shapefile
     from math import isfinite
     from shapely.geometry import LineString, Point
     from shapely.ops import nearest_points
-    from shapely.strtree import STRtree
 
     x, y, *_ = json.loads((mgeo / 'global_info.json').read_text())['local_origin_in_global']
     line_ids = []
     records = []
     lines, heads, bound = [], [], set()
-    with shapefile.Reader(str(hdmap / 'B2_SURFACELINEMARK'), encoding='cp949') as layer:
-        for item in layer.iterShapeRecords():
-            if item.record.Kind == '530':
-                line_ids.append(getattr(item.record, "ID", None))
-                lines.append(LineString([(a-x, b-y) for a, b in item.shape.points]))
-    with shapefile.Reader(str(hdmap / 'C1_TRAFFICLIGHT'), encoding='cp949') as layer:
-        for item in layer.iterShapeRecords():
-            a, b = item.shape.points[0]
-            heads.append(Point(a-x, b-y))
-            records.append(dict(id=getattr(item.record, 'ID', None), link_id=item.record.LinkID,
-                                lane=getattr(item.record, 'Ref_Lane', None),
-                                type=getattr(item.record, 'Type', None), xy=[a-x, b-y]))
-            bound.add(item.record.LinkID)
+    for record, coords in _records(hdmap / 'B2_SURFACELINEMARK'):
+        if record['Kind'] == '530':
+            line_ids.append(record.get('ID'))
+            lines.append(LineString([(a-x, b-y) for a, b in coords]))
+    for record, coords in _records(hdmap / 'C1_TRAFFICLIGHT'):
+        a, b = coords[0]
+        heads.append(Point(a-x, b-y))
+        records.append(dict(id=record.get('ID'), link_id=record['LinkID'],
+                            lane=record.get('Ref_Lane'), type=record.get('Type'),
+                            xy=[a-x, b-y]))
+        bound.add(record['LinkID'])
     if not heads or not lines:
         raise ValueError('Missing signal geometry')
-    markings, signals = STRtree(lines), STRtree(heads)
-    line_index = {id(item): index for index, item in enumerate(lines)}
-    head_index = {id(item): index for index, item in enumerate(heads)}
-
-    def _nearby_indices(tree, lookup, geometry, distance):
-        try:
-            return list(tree.query(
-                geometry, predicate='dwithin', distance=distance))
-        except TypeError:
-            # Ubuntu 22.04 ships Shapely 1.8; preserve the exact dwithin
-            # predicate while adapting its geometry-returning STRtree API.
-            return [lookup[id(candidate)] for candidate in
-                    tree.query(geometry.buffer(distance).envelope)
-                    if geometry.distance(candidate) <= distance]
+    markings, signals = _SignalIndex(lines), _SignalIndex(heads)
     limits = MapCoverage()
     links = json.loads((mgeo / 'link_set.json').read_text())
     starts, owners, arrivals = {}, {}, {}
     for link in links:
+        if 'ngii' not in link:
+            link['ngii'] = dict(LinkType=str(link['link_type']),
+                                LaneNo=str(link.get('ego_lane') or ''),
+                                L_LinkID=link.get('left_lane_change_dst_link_idx'),
+                                R_LinkID=link.get('right_lane_change_dst_link_idx'))
         arrivals.setdefault(link.get('to_node_idx'), []).append(link)
         starts.setdefault(link.get('from_node_idx'), []).append(link)
-        if str(_ngii(link, 'LinkType', '')) == '6':
+        if link['ngii']['LinkType'] == '6':
             end = Point(link['points'][-1][:2])
-            for i in _nearby_indices(markings, line_index, end, .05):
+            for i in markings.query(end, predicate='dwithin', distance=.05):
                 owners.setdefault(i, set()).add(link['idx'])
     # Establish the head's own stop line, independently of the active route.
     by_id = {link['idx']: link for link in links}
     for head in records:
         owner = by_id.get(head['link_id'])
-        if not owner or str(_ngii(owner, 'LinkType', '')) != '1':
+        if not owner or owner['ngii']['LinkType'] != '1':
             continue
         origin = Point(owner['points'][0][:2])
-        candidates = _nearby_indices(markings, line_index, origin, .05)
+        candidates = markings.query(origin, predicate='dwithin', distance=.05)
         if len(candidates) == 1:
             head['owner_line'] = line_ids[candidates[0]]
     # Build a map-wide stop-line index independently of LinkType.
@@ -141,9 +154,9 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
         key = link['idx']
         # A route can start partway through a connector. Its zero-station
         # search boundary is behind the car only if no further line exists.
-        if str(_ngii(link, 'LinkType', '')) == '1':
+        if link['ngii']['LinkType'] == '1':
             shape = LineString([p[:2] for p in link['points']])
-            nearby_lines = _nearby_indices(markings, line_index, shape, 2.)
+            nearby_lines = markings.query(shape, predicate='dwithin', distance=2.)
             if (shape.is_simple and shape.length > 0 and all(
                     shape.project(nearest_points(shape, lines[j])[0]) < .05
                     for j in nearby_lines)):
@@ -158,7 +171,7 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
                             and linked[0]['id'] and linked[0].get('owner_line') == origin):
                         limits.connector_origin_lines[key] = origin
         # Only ordinary roads qualify. Never infer connector permission.
-        if str(_ngii(link, 'LinkType', '')) != '6' or key in bound:
+        if link['ngii']['LinkType'] != '6' or key in bound:
             continue
         points = link['points']
         road = LineString([p[:2] for i, p in enumerate(points)
@@ -168,7 +181,7 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
         stops = []
         endpoint = Point(road.coords[-1])
         at_end = []
-        for i in _nearby_indices(markings, line_index, road, 2.):
+        for i in markings.query(road, predicate='dwithin', distance=2.):
             # A neighbouring lane ending on its own line is not a crossing.
             if (owners.get(i) and key not in owners[i] and road.distance(lines[i]) > 1.5
                     and road.project(nearest_points(road, lines[i])[0]) < 2.):
@@ -184,9 +197,9 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
         incoming = arrivals.get(link.get('from_node_idx'), [])
         onward = starts.get(link.get('to_node_idx'), [])
         exit_road = (first_marking is None and link.get('from_node_idx') and link.get('to_node_idx')
-                     and any(str(_ngii(r, 'LinkType', '')) == '1' for r in incoming)
-                     and onward and all(str(_ngii(r, 'LinkType', '')) == '6' for r in onward))
-        for i in _nearby_indices(signals, head_index, road, 12.):
+                     and any(r['ngii']['LinkType'] == '1' for r in incoming)
+                     and onward and all(r['ngii']['LinkType'] == '6' for r in onward))
+        for i in signals.query(road, predicate='dwithin', distance=12.):
             station = road.project(heads[i])
             if station > 0.:  # Heads behind the link origin belong to the prior approach.
                 head = records[i]
@@ -215,25 +228,25 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
         # Only a sole motor head on a single incoming lane may be shared by
         # sibling connectors. A shared node alone is not proof of ownership.
         motors = [h for h in records if h['link_id'] in group and h['type'] in ('1', '2')]
-        lane = _ngii(link, 'LaneNo')
+        lane = link['ngii'].get('LaneNo')
         shared = (len(branches) > 1 and len(arrivals[node]) == 1 and len(motors) == 1
                   and motors[0]['id'] and lane == '1' and motors[0]['lane'] == 1
-                  and not _ngii(link, 'L_LinkID') and not _ngii(link, 'R_LinkID')
-                  and all(str(_ngii(b, 'LinkType', '')) == '1' for b in branches)
+                  and not link['ngii'].get('L_LinkID') and not link['ngii'].get('R_LinkID')
+                  and all(b['ngii']['LinkType'] == '1' for b in branches)
                   and owners.get(line_ids.index(at_end[0])) == {key})
         if shared:
             dx, dy = (v-u for u, v in zip(road.interpolate(-3.).coords[0], endpoint.coords[0]))
             hx, hy = (v-u for u, v in zip(endpoint.coords[0], motors[0]['xy']))
             shared = (0 < (dx*hx+dy*hy)/3. < 40. and abs(dx*hy-dy*hx)/3. < 2.)
         for branch in branches:
-            if str(_ngii(branch, 'LinkType', '')) != '1':
+            if branch['ngii']['LinkType'] != '1':
                 continue
             turn = LineString([p[:2] for p in branch['points']])
             if (not turn.is_simple or not 3 <= turn.length <= 80
                     or endpoint.distance(Point(turn.coords[0])) > .05):
                 continue
             if any(lines[j] != line and turn.distance(lines[j]) < 1.5
-                   for j in _nearby_indices(markings, line_index, turn, 1.5)):
+                   for j in markings.query(turn, predicate='dwithin', distance=1.5)):
                 continue
             # A nearby head can move the conservative search boundary up to
             # 40 m upstream. Keep the actual first marking for approach only.
@@ -241,7 +254,9 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
                 limits.approach_lines[key, branch['idx']] = at_end[0]
             nearby = [
                 records[j]
-                for j in _nearby_indices(signals, head_index, turn, 30.)
+                for j in signals.query(
+                    turn, predicate='dwithin', distance=30.
+                )
                 if records[j]['type'] in ('1', '2')
             ]
             stop_center = line.interpolate(0.5, normalized=True)
@@ -287,7 +302,7 @@ def road_limits(mgeo, hdmap, terminal_lines=None):
                 id=at_end[0], xy=list(line.coords), kind=kind,
                 signal_candidates=relevant, nearby_heads=nearby,
                 stopline_center_xy=list(stop_center.coords[0]),
-                distant_heads=[records[j] for j in _nearby_indices(signals, head_index, turn, 90.)
+                distant_heads=[records[j] for j in signals.query(turn, predicate='dwithin', distance=90.)
                                if records[j]['type'] in ('1', '2') and records[j]['link_id'] not in group
                                and turn.distance(heads[j]) > 30.])
     return limits

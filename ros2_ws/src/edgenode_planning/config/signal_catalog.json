@@ -1,0 +1,114 @@
+{
+  "schema": 5,
+  "mode": "REVIEWED_MAP_STOPLINES",
+  "coverage_reviewed": true,
+  "ego_roi": {
+    "camera_topic": "/camera/image/compressed",
+    "camera_frame_id": "Camera-4",
+    "image_size": [
+      640,
+      480
+    ],
+    "roi_xyxy_norm": [
+      0.1,
+      0.0,
+      0.9,
+      0.55
+    ],
+    "min_confidence": 0.5,
+    "native_size": [
+      1280,
+      960
+    ],
+    "lamp_layout": "horizontal_rylg"
+  },
+  "stop_policy": {
+    "deceleration_mps2": 1.5,
+    "reaction_sec": 1.0,
+    "front_offset_m": 3.81,
+    "reference_stop_margin_m": 1.19,
+    "approach_m": 100.0
+  },
+  "map_files_sha256": {
+    "node_set.json": "65423b8e750666c1597d07cb067834c572330fc6c83123df59d9ce452dbe4446",
+    "link_set.json": "0b298ba3066e9050cef841c2e080af529094f06018a5acfef167e6b5a8fbeef8",
+    "global_info.json": "356bf620fa5c9f4fb1121c8478075811b075c745aa6a6a795860571a8bacfe84",
+    "B2_SURFACELINEMARK.shp": "d64b10634e5ca7e64369cecc955ca421aee6d35926100b07d982b799b7bf9b35",
+    "B2_SURFACELINEMARK.dbf": "438f94414d516976629ef99d172d694b10c9b10426b65371565687cd4ae8c859",
+    "B2_SURFACELINEMARK.shx": "ed4367e43cd04f8c5d1dcb4ad4896f57a70a6e40bbc95c03c94240bf62fc4175",
+    "B2_SURFACELINEMARK.prj": "d1a26bf545dbb8ea91d72c3d133e951a450677081552dbebb3712753a5848efd",
+    "C1_TRAFFICLIGHT.shp": "a41a9a9a2c63ec8fcb67c9bcae7b679f541dfd9e9d6b4b0d0b453154e33d2c55",
+    "C1_TRAFFICLIGHT.dbf": "103728ad6de5f313873faed679cd6fc9c2fd2b1fedd83dbccefa9e6ac9d677c4",
+    "C1_TRAFFICLIGHT.shx": "c65da0520e03078a5b19e9d946038684b7cc7d049ae02f48b596ea6627d36cd3",
+    "C1_TRAFFICLIGHT.prj": "d1a26bf545dbb8ea91d72c3d133e951a450677081552dbebb3712753a5848efd"
+  },
+  "uncontrolled_link_ids": [
+    "A219BS010638",
+    "A219BS010469",
+    "A219BS010408",
+    "A219BS010411",
+    "A219BS010586"
+  ],
+  "controlled_links": {
+    "A219BS010404": {
+      "A219BS010469": {
+        "id": "B219BS010024",
+        "xy": [
+          [
+            131.42795864137588,
+            1354.2689977991395
+          ],
+          [
+            133.17695864423877,
+            1354.2169978013262
+          ],
+          [
+            134.92995864670957,
+            1354.164997799322
+          ],
+          [
+            136.69395864993567,
+            1354.1159978010692
+          ],
+          [
+            138.4589586533839,
+            1354.065997801721
+          ],
+          [
+            140.21495865558973,
+            1354.0229978007264
+          ],
+          [
+            141.9099586578668,
+            1353.9819977991283
+          ]
+        ],
+        "signal_candidates": [
+          {
+            "id": "C119BS010025",
+            "link_id": "A219BS010468",
+            "lane": 3,
+            "type": "2",
+            "xy": [
+              139.4449586533592,
+              1360.403997800313
+            ],
+            "owner_line": "B219BS010024"
+          }
+        ],
+        "movement": "straight",
+        "approach_heading_rad": 1.5260830391945777,
+        "lamp_layout": "horizontal_rylg",
+        "camera_roi": {
+          "roi_xyxy_norm": [
+            0.1,
+            0,
+            0.9,
+            0.55
+          ],
+          "min_confidence": 0.5
+        }
+      }
+    }
+  }
+}

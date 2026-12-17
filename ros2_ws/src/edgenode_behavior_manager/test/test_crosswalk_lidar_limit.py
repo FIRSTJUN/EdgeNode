@@ -31,7 +31,7 @@ def test_crosswalk_cap_is_minimum_and_release_does_not_need_positive_plan():
     publisher = Publisher()
     node = SimpleNamespace(
         speed_sign_limit=None, school_zone_limit=None,
-        pedestrian_speed_limit=None, traffic_light_speed_limit=None,
+        pedestrian_speed_limit=None, signal_command=None,
         crosswalk_lidar_speed_limit=limit, plan_pub=publisher,
         diagnostics_pub=None,
         get_clock=lambda: SimpleNamespace(

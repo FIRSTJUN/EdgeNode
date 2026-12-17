@@ -2,9 +2,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from edgenode_behavior_manager.node import BehaviorManagerNode
+from edgenode_behavior_manager.node import BehaviorManagerNode, SignalCommand
 from edgenode_behavior_manager.pedestrian_speed_limit import PedestrianSpeedLimit
-from edgenode_behavior_manager.traffic_light_speed_limit import TrafficLightSpeedLimit
 from edgenode_behavior_msgs.msg import BehaviorPlan
 from edgenode_planning.school_zone_limit import SchoolZoneLimit
 from edgenode_planning.speed_sign_limit import SpeedSignLimit
@@ -33,14 +32,14 @@ def test_selected_dynamic_plan_receives_every_cap_and_zero_wins():
     pedestrian = observed(PedestrianSpeedLimit(), {
         'schema': 1, 'source': 'pedestrian', 'published_stamp_ns': now,
         'active': True, 'cap_kmh': 15., 'state': 'DECELERATING'}, now)
-    traffic = observed(TrafficLightSpeedLimit(), {
+    traffic = observed(SignalCommand(), {
         'schema': 1, 'source': 'traffic_light', 'published_stamp_ns': now,
-        'active': True, 'cap_kmh': 12., 'state': 'CLEAR'}, now)
+        'hold': False, 'cap_kmh': 12., 'valid_until_ns': now+500_000_000}, now)
     publisher = Publisher()
     node = SimpleNamespace(
         speed_sign_limit=construction, school_zone_limit=school,
         pedestrian_speed_limit=pedestrian,
-        traffic_light_speed_limit=traffic, plan_pub=publisher,
+        signal_command=traffic, plan_pub=publisher,
         get_clock=lambda: SimpleNamespace(
             now=lambda: SimpleNamespace(nanoseconds=now)))
     plan = BehaviorPlan()
@@ -50,9 +49,42 @@ def test_selected_dynamic_plan_receives_every_cap_and_zero_wins():
     assert plan.target_speed_kmh == 40.
     assert publisher.message.module_id == 'phase_d_dynamic'
     assert publisher.message.target_speed_kmh == 12.
-    traffic.active_cap_kmh = 0.
+    assert traffic.observe(json.dumps(dict(
+        schema=1, source='traffic_light', published_stamp_ns=now+1,
+        valid_until_ns=now+500_000_000, hold=True, cap_kmh=12.)), now+1)
+    now += 1
     BehaviorManagerNode._publish_plan(node, plan)
     assert publisher.message.target_speed_kmh == 0.
+    now += 1
+    observed(traffic, dict(schema=1, source='traffic_light', published_stamp_ns=now,
+                          valid_until_ns=now+500_000_000, hold=False, cap_kmh=60.), now)
+    BehaviorManagerNode._publish_plan(node, plan)
+    assert publisher.message.target_speed_kmh == 15.
+    plan.target_speed_kmh = 0.
+    BehaviorManagerNode._publish_plan(node, plan)
+    assert publisher.message.target_speed_kmh == 0.
+
+
+def test_signal_off_keeps_plan_identity_and_on_requires_a_fresh_decision():
+    now = 5_000_000_000
+    node = SimpleNamespace(
+        signal_command=None, plan_pub=Publisher(), get_clock=lambda: SimpleNamespace(
+            now=lambda: SimpleNamespace(nanoseconds=now)))
+    plan = BehaviorPlan()
+    plan.target_speed_kmh = 53.4
+    BehaviorManagerNode._publish_plan(node, plan)
+    assert node.plan_pub.message is plan
+    node.signal_command = SignalCommand()
+    BehaviorManagerNode._publish_plan(node, plan)
+    assert node.plan_pub.message.target_speed_kmh == 0.
+    observed(node.signal_command, dict(schema=1, source='traffic_light', published_stamp_ns=now,
+             valid_until_ns=now+500_000_000, hold=False, cap_kmh=60.), now)
+    BehaviorManagerNode._publish_plan(node, plan)
+    assert node.plan_pub.message is plan
+    now += 500_000_001
+    BehaviorManagerNode._publish_plan(node, plan)
+    assert node.plan_pub.message.target_speed_kmh == 0.
+    assert node.signal_command.reason == 'SIGNAL_DECISION_EXPIRED'
 
 
 def test_all_new_modules_are_opt_in_and_control_publisher_stays_single():

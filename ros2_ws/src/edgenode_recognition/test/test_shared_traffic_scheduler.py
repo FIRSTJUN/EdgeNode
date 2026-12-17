@@ -43,4 +43,4 @@ def test_traffic_launch_is_opt_in_and_uses_one_camera_worker():
     assert "DeclareLaunchArgument('enable_traffic_light', default_value='false')" in launch
     assert launch.count("executable='shared_camera_perception'") == 1
     assert "executable='traffic_light_detector'" not in launch
-    assert "'traffic_light_max_fps': 5.0" in launch
+    assert 'traffic_light_recognition_only.yaml' in launch

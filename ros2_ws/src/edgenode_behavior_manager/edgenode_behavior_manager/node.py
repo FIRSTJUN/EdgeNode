@@ -14,10 +14,46 @@ from edgenode_planning.school_zone_limit import SchoolZoneLimit
 from edgenode_planning.speed_sign_limit import SpeedSignLimit
 from .crosswalk_lidar_speed_limit import CrosswalkLidarSpeedLimit
 from .pedestrian_speed_limit import PedestrianSpeedLimit
-from .traffic_light_speed_limit import TrafficLightSpeedLimit
 from .selection import (
     DYNAMIC, DynamicCandidate, ExclusiveSelector, NORMAL, STATIC,
     StaticCandidate)
+
+
+class SignalCommand:
+    """Transport a time-bounded decision. The planner owns all signal policy."""
+
+    def __init__(self):
+        self.stamp = self.expires = -1
+        self.cap = 0.
+        self.reason = 'SIGNAL_DECISION_MISSING'
+
+    def observe(self, raw, now):
+        try:
+            msg = json.loads(raw)
+            stamp, expires, cap = (msg['published_stamp_ns'], msg['valid_until_ns'],
+                                   msg['cap_kmh'])
+            if (msg['source'] != 'traffic_light' or msg['schema'] != 1
+                    or type(stamp) is not int or type(expires) is not int
+                    or type(msg['hold']) is not bool
+                    or not self.stamp < stamp <= now <= expires
+                    or expires - stamp > 750_000_000
+                    or type(cap) not in (float, int) or not 0 <= cap <= 60):
+                raise ValueError
+            self.stamp, self.expires = stamp, expires
+            self.cap = 0. if msg['hold'] else float(cap)
+            self.reason = msg.get('reason')
+            return True
+        except (KeyError, ValueError, TypeError):
+            self.cap = 0.
+            self.reason = 'SIGNAL_DECISION_INVALID'
+            return False
+
+    def ceiling(self, now):
+        if self.stamp <= now <= self.expires:
+            return self.cap
+        if self.stamp >= 0:
+            self.reason = 'SIGNAL_DECISION_EXPIRED'
+        return 0.
 
 
 class BehaviorManagerNode(Node):
@@ -82,9 +118,9 @@ class BehaviorManagerNode(Node):
         self.declare_parameter('traffic_light_enabled', False)
         self.declare_parameter(
             'traffic_light_speed_cap_topic', '/traffic_light/speed_cap')
-        self.traffic_light_speed_limit = None
+        self.signal_command = None
         if self.get_parameter('traffic_light_enabled').value:
-            self.traffic_light_speed_limit = TrafficLightSpeedLimit()
+            self.signal_command = SignalCommand()
             self.create_subscription(
                 String,
                 self.get_parameter('traffic_light_speed_cap_topic').value,
@@ -175,6 +211,11 @@ class BehaviorManagerNode(Node):
         BehaviorManagerNode._publish_plan(self, message)
 
     def _static_plan(self, message):
+        signal = getattr(self, 'signal_command', None)
+        if (signal is not None and self.selector.selected == NORMAL
+                and signal.ceiling(self.get_clock().now().nanoseconds) == 0.):
+            self._approach_override_active = self._dynamic_approach_active = False
+            return
         crosswalk = getattr(self, 'crosswalk_lidar_speed_limit', None)
         if (crosswalk is not None
                 and crosswalk.motion_blocked(
@@ -241,6 +282,11 @@ class BehaviorManagerNode(Node):
 
     def _dynamic_plan(self, message):
         if not self.dynamic_overtaking_enabled:
+            return
+        signal = getattr(self, 'signal_command', None)
+        if (signal is not None and self.selector.selected == NORMAL
+                and signal.ceiling(self.get_clock().now().nanoseconds) == 0.):
+            self._approach_override_active = self._dynamic_approach_active = False
             return
         crosswalk = getattr(self, 'crosswalk_lidar_speed_limit', None)
         if (crosswalk is not None
@@ -315,21 +361,27 @@ class BehaviorManagerNode(Node):
                 message.data, self.get_clock().now().nanoseconds)
 
     def _observe_traffic_light_speed_cap(self, message):
-        if self.traffic_light_speed_limit is not None:
-            self.traffic_light_speed_limit.observe(
+        if self.signal_command is not None:
+            self.signal_command.observe(
                 message.data, self.get_clock().now().nanoseconds)
 
     def _publish_plan(self, message):
         processing_started = time.perf_counter()
         output = message
         now_ns = self.get_clock().now().nanoseconds
+        signal = getattr(self, 'signal_command', None)
+        if signal is not None:
+            ceiling = signal.ceiling(now_ns)
+            if ceiling < message.target_speed_kmh:
+                output = copy(message)
+                output.target_speed_kmh = ceiling
         speed_sign_limit = getattr(self, 'speed_sign_limit', None)
         if speed_sign_limit is not None:
-            limited = speed_sign_limit.limit(
-                float(message.target_speed_kmh),
-                now_ns)
-            if limited < float(message.target_speed_kmh):
-                output = copy(message)
+            current = float(output.target_speed_kmh)
+            limited = speed_sign_limit.limit(current, now_ns)
+            if limited < current:
+                if output is message:
+                    output = copy(message)
                 output.target_speed_kmh = limited
         school_zone_limit = getattr(self, 'school_zone_limit', None)
         if school_zone_limit is not None:
@@ -357,21 +409,13 @@ class BehaviorManagerNode(Node):
                 if output is message:
                     output = copy(message)
                 output.target_speed_kmh = limited
-        traffic_light_speed_limit = getattr(
-            self, 'traffic_light_speed_limit', None)
-        if traffic_light_speed_limit is not None:
-            current = float(output.target_speed_kmh)
-            limited = traffic_light_speed_limit.limit(current, now_ns)
-            if limited < current:
-                if output is message:
-                    output = copy(message)
-                output.target_speed_kmh = limited
         self.plan_pub.publish(output)
         diagnostics_pub = getattr(self, 'diagnostics_pub', None)
         if diagnostics_pub is not None:
             diagnostics_pub.publish(String(data=json.dumps({
                 'processing_ms': (time.perf_counter()-processing_started)*1000.,
                 'selected_module': output.module_id,
+                'signal_reason': signal.reason if signal is not None else None,
                 'input_target_speed_kmh': float(message.target_speed_kmh),
                 'output_target_speed_kmh': float(output.target_speed_kmh),
             }, separators=(',', ':'))))

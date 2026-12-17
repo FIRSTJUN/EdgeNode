@@ -45,6 +45,11 @@ def generate_launch_description():
             parameters=[LaunchConfiguration('planning_profile_file'), {
                 'enable_drive': ParameterValue(
                     LaunchConfiguration('enable_drive'), value_type=bool),
+                'enable_traffic_light': ParameterValue(
+                    LaunchConfiguration('enable_traffic_light'), value_type=bool),
+                'signal_catalog': os.path.join(
+                    get_package_share_directory('edgenode_planning'),
+                    'config', 'signal_catalog.json'),
                 'behavior_plan_topic': '/behavior/normal/plan',
                 'behavior_module_id': 'phase_a_normal',
                 'behavior_selection_topic': '/behavior/selected_module',
