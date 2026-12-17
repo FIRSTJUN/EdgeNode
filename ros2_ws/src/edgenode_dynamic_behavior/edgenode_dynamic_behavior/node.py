@@ -17,6 +17,7 @@ from rclpy.callback_groups import (
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float32, Float64, String
 
 from .planner import (
@@ -45,6 +46,7 @@ class DynamicBehaviorNode(Node):
             'return_clearance_m': 8.0,
             'maximum_lateral_accel_mps2': 2.2,
             'tracking_margin_m': 0.15,
+            'adjacent_lane_clearance_offset_m': 0.25,
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
@@ -105,7 +107,8 @@ class DynamicBehaviorNode(Node):
             BehaviorPlan, '/behavior/normal/plan', self._normal, 10,
             callback_group=self.input_group)
         self.create_subscription(
-            Path, '/planning/global_path', self._global_path, 1,
+            Path, '/planning/global_path', self._global_path,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
             callback_group=self.input_group)
         self.create_subscription(
             Odometry, '/localization/odometry', self._odometry, 10,
@@ -254,8 +257,16 @@ class DynamicBehaviorNode(Node):
             and 0.0 <= float(self.tracking.get('source_age_s', math.inf)) <= 0.6
         )
 
+    def _reference_index(self):
+        # Both target association and prediction use the same immutable route.
+        reference = self.reference
+        index = getattr(self, '_route_index', None)
+        if index is None or index.points is not reference:
+            index = self._route_index = PolylineIndex(reference)
+        return index
+
     def _relations(self):
-        index = PolylineIndex(self.reference)
+        index = self._reference_index()
         ego_station = index.project(self.pose[:2])
         source_age = float(self.tracking.get('source_age_s', 0.0))
         result = []
@@ -263,7 +274,7 @@ class DynamicBehaviorNode(Node):
             center = track.center + source_age * track.velocity
             station = index.project(center)
             row = sample(
-                self.reference,
+                index.points,
                 max(0.0, min(index.lengths[-1], station)), index.lengths)
             if row is None:
                 continue
@@ -356,10 +367,10 @@ class DynamicBehaviorNode(Node):
             track.identifier, center, track.velocity, covariance,
             footprints, track.motion, track.lane_id, source_ns,
             track.confidence)
-        index = PolylineIndex(self.reference)
+        index = self._reference_index()
         ego_station = index.project(self.pose[:2])
         station = index.project(center)
-        row = sample(self.reference, max(
+        row = sample(index.points, max(
             0.0, min(index.lengths[-1], station)), index.lengths)
         if row is None:
             return None

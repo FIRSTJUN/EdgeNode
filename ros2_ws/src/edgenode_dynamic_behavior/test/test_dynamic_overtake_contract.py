@@ -14,6 +14,16 @@ import numpy as np
 ROOT = Path('/workspace')
 
 
+def test_projection_index_tracks_the_current_route():
+    node = object.__new__(DynamicBehaviorNode)
+    node.reference = ((0., 0.), (10., 0.))
+    index = node._reference_index()
+    assert node._reference_index() is index
+    assert index.project((3., 1.)) == 3.
+    node.reference = ((0., 0.), (0., 10.))
+    assert node._reference_index().project((3., 1.)) == 1.
+
+
 def test_brief_face_change_cannot_start_passing_but_steady_motion_can():
     from edgenode_static_avoidance.dynamic_static_selection import MovingEvidence
     evidence = MovingEvidence()

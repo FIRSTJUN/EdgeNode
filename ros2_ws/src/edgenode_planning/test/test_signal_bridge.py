@@ -15,6 +15,48 @@ from edgenode_planning.signal_bridge import SignalBridge
 from edgenode_planning.vehicle_geometry import morai_sonata_collision_envelope
 
 
+def test_passing_lane_requires_current_selected_dynamic_path():
+    from edgenode_behavior_msgs.msg import BehaviorPlan
+    from geometry_msgs.msg import PoseStamped
+
+    bridge = object.__new__(SignalBridge)
+    bridge.clock = Mock()
+    bridge.clock.now.return_value.nanoseconds = 1_100_000_000
+    bridge.matcher = MapMatcher('/workspace/local_data/kcity_mgeo')
+    bridge.control = Mock()
+    bridge.control.gate.road_limits.vehicle_signal_heads = []
+    original, adjacent = 'A219BS010301', 'A219BS010302'
+    bridge.route = dict(link_ids=[original], link_point_ranges=[(0, 100)])
+    pose = (206.4382676583, 1471.8009284648, -1.58794993)
+    plan = BehaviorPlan(module_id='phase_d_dynamic', active=True,
+                        valid=True, control_state='D_PASS')
+    plan.header.frame_id = 'map'
+    plan.header.stamp.sec = 1
+    plan.path.header = plan.header
+    for y in (1480., 1460.):
+        p = PoseStamped()
+        p.pose.position.x, p.pose.position.y = 206.45, y
+        plan.path.poses.append(p)
+    bridge.observe_plan(plan)
+    match = bridge.route_match(pose, 15, adjacent)
+    assert match['link_id'] == original and match['distance'] == pytest.approx(.35, abs=.01)
+    for link in ('A219BS010318', 'A219BS010323', None):
+        with pytest.raises(ValueError, match='GEOMETRY_UNVERIFIED'):
+            bridge.route_match(pose, 15, link)
+    bridge.control.gate.road_limits.vehicle_signal_heads = [{'link_id': adjacent}]
+    with pytest.raises(ValueError, match='GEOMETRY_UNVERIFIED'):
+        bridge.route_match(pose, 15, adjacent)
+    bridge.control.gate.road_limits.vehicle_signal_heads = []
+    bridge.clock.now.return_value.nanoseconds = 1_600_000_001
+    with pytest.raises(ValueError, match='GEOMETRY_UNVERIFIED'):
+        bridge.route_match(pose, 15, adjacent)
+    bridge.clock.now.return_value.nanoseconds = 1_100_000_000
+    plan.module_id = 'phase_b_static'
+    bridge.observe_plan(plan)
+    with pytest.raises(ValueError, match='GEOMETRY_UNVERIFIED'):
+        bridge.route_match(pose, 15, adjacent)
+
+
 def test_default_route_and_common_connector_origin():
     cfg = Path('/workspace/config/s4_a/planning-normal-only-v3.yaml')
     profile = yaml.safe_load(cfg.read_text())['/planning_node']['ros__parameters']
@@ -40,6 +82,8 @@ def test_default_route_and_common_connector_origin():
     bridge.observe_camera(SimpleNamespace(data=json.dumps(image)))
     points = route['points']
     def decide(index, link):
+        # Simulate the stamped Ego update that precedes each planning tick.
+        bridge.speed_ns = now
         x, y = points[index][:2]
         x2, y2 = points[index+1][:2]
         yaw = math.atan2(y2-y, x2-x)
@@ -161,6 +205,7 @@ def test_camera4_resume_red_green_crossing_and_lost_authority():
         now += period
         node.get_clock.return_value.now.return_value.nanoseconds = now
         bridge.observe_velocity(speed)
+        bridge.speed_ns = now
         frame = dict(position_frame='image_pixels', valid=True, frame_id='Camera-4',
                      image_width=640, image_height=480, state=color.upper(),
                      stamp=dict(sec=now//10**9, nanosec=now%10**9),

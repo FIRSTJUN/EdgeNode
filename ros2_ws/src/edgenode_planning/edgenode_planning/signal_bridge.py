@@ -5,8 +5,10 @@ from collections import deque
 from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 
+from edgenode_behavior_msgs.msg import BehaviorPlan
 from std_msgs.msg import String
 
+from .map_matcher import angle_difference_deg, closest_point_on_link
 from .signal_control import SignalControl
 from .route_stopline_fallback import map_associations, route_stopline_candidates
 from .traffic_light_gate import finite, route_digest
@@ -72,6 +74,9 @@ class SignalBridge:
         self.gate = node.create_publisher(String, '/planning/traffic_light_gate', 10)
         self.control = integrated_control(catalog, mgeo, hdmap)
         self.matcher = copy(node.map_matcher)
+        self.overtake_plan = None
+        self.plan_subscription = node.create_subscription(
+            BehaviorPlan, '/behavior/selected_plan', self.observe_plan, 1)
         self.speed = None
         self.speed_ns = 0
         self.source_route = self.route = None
@@ -122,7 +127,49 @@ class SignalBridge:
         if taken is not None:
             self.observe_camera(taken[0])
 
-    def route_match(self, pose, segment):
+    def observe_plan(self, plan):
+        self.overtake_plan = plan if (
+            plan.module_id == 'phase_d_dynamic' and plan.valid and plan.active
+            and not plan.common_stop
+            and (plan.control_state in ('D_ENTRY', 'D_PASS', 'D_RETURN')
+                 or (plan.control_state == 'D_SAFE_STOP' and plan.target_speed_kmh == 0.))
+            and plan.header.frame_id == plan.path.header.frame_id == 'map'
+            and plan.header.stamp == plan.path.header.stamp
+            and len(plan.path.poses) >= 2) else None
+
+    def overtake_match(self, pose, original, link):
+        """Bind a selected passing path to its parallel mission lane for signal lookup."""
+        plan = self.overtake_plan
+        adjacent = self.matcher.links_by_id.get(link)
+        if plan is None or not adjacent or any(
+                lane.get('link_type') not in ('6', 6) for lane in (original, adjacent)):
+            return None
+        stamp = plan.header.stamp.sec * 10**9 + plan.header.stamp.nanosec
+        if stamp <= 0 or not 0 <= self.clock.now().nanoseconds - stamp <= 600_000_000:
+            return None
+        if not any(original.get(side + '_lane_change_dst_link_idx') == link
+                   and adjacent.get(back + '_lane_change_dst_link_idx') == original['idx']
+                   for side, back in (('left', 'right'), ('right', 'left'))):
+            return None
+        # A separately controlled lane cannot inherit another lane's light.
+        if any(h['link_id'] == link for h in self.control.gate.road_limits.vehicle_signal_heads):
+            return None
+        points = [(p.pose.position.x, p.pose.position.y) for p in plan.path.poses]
+        if not all(math.isfinite(v) for p in points for v in p):
+            return None
+        x, y, yaw = pose
+        path_error, path_heading = closest_point_on_link(x, y, {'points': points})
+        distance, heading = closest_point_on_link(x, y, adjacent)
+        _, route_heading = closest_point_on_link(x, y, original)
+        if (path_error > 1. or distance > min(1., self.matcher.max_match_distance_m)
+                or angle_difference_deg(route_heading, heading) > 10.
+                or angle_difference_deg(path_heading, math.degrees(yaw)) > 10.
+                or angle_difference_deg(heading, math.degrees(yaw)) > self.matcher.max_heading_diff_deg):
+            return None
+        return dict(link_id=original['idx'], distance=distance,
+                    heading_diff=angle_difference_deg(route_heading, math.degrees(yaw)))
+
+    def route_match(self, pose, segment, current_link=None):
         """Resolve coincident connectors using the active global segment.
 
         The unrestricted match may name a sibling at a fork. Re-run the
@@ -136,6 +183,8 @@ class SignalBridge:
             if start <= segment < end and key in self.matcher.links_by_id]
         self.matcher.links = [self.matcher.links_by_id[key] for key in matches]
         result = self.matcher.match(pose[0], pose[1], math.degrees(pose[2]))
+        if not result and len(self.matcher.links) == 1:
+            result = self.overtake_match(pose, self.matcher.links[0], current_link)
         if not result:
             raise ValueError('SIGNAL_ROUTE_GEOMETRY_UNVERIFIED')
         return result
@@ -183,7 +232,7 @@ class SignalBridge:
         if not 0 <= now - self.camera_stamp <= 500_000_000:
             raise ValueError('SIGNAL_CAMERA_STALE')
         if link not in self.route['link_ids']:
-            match_result = self.route_match(pose, segment)
+            match_result = self.route_match(pose, segment, link)
             link = match_result['link_id']
             distance = match_result['distance']
             heading = match_result['heading_diff']

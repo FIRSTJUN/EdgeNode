@@ -8,7 +8,7 @@ from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 from edgenode_planning.avoidance_geometry import (
-    convex_hull, inflate, polygon_distance, swept_body)
+    bounds_distance, convex_hull, inflate, polygon_bounds, polygon_distance, swept_body)
 from edgenode_planning.dijkstra_planner import DijkstraPlanner
 from edgenode_planning.hdmap_boundaries import HDMapBoundaries
 from edgenode_planning.lane_geometry import LaneNetwork, PolylineIndex, arc, sample
@@ -338,10 +338,15 @@ class DynamicOvertakePlanner:
             point, tangent = row
             current = (point[0], point[1], math.atan2(tangent[1], tangent[0]))
             ego = swept_body(self.body, previous_pose, current)
+            ego_bounds = polygon_bounds(ego)
             for track in tracks:
                 if not 0.0 <= (now_ns - track.observed_ns) / 1e9 <= 0.6:
                     continue
                 for other in self._predicted_polygons(track, seconds, age):
+                    # A lower bound above the exact minimum cannot change
+                    # either the candidate score or the collision decision.
+                    if bounds_distance(ego_bounds, polygon_bounds(other)) > minimum:
+                        continue
                     gap = polygon_distance(ego, other)
                     minimum = min(minimum, gap)
                     if gap <= self.clearance_m:
