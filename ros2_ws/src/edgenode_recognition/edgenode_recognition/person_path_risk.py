@@ -120,6 +120,7 @@ class PersonPathRiskTracker:
             any_collision = any_collision or collision
         hazardous = min(rows, key=lambda row: (
             not row['collision_risk'],
+            min(row['distance_m'], max(0.1, row['path_along_m'])),
             abs(row['path_lateral_m']), row['distance_m']))
         hazardous['any_collision_risk'] = any_collision
         hazardous['person_count'] = len(rows)

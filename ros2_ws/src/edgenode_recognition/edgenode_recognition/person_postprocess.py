@@ -2,6 +2,22 @@
 
 import math
 
+from .person_distance_estimator_v3 import estimate_distance
+
+
+def needs_ground_check(box, confidence, width, height):
+    """Check small Camera-4 boxes whose feet project above the road."""
+    if (width, height) != (1280, 960) or confidence >= .5:
+        return False
+    _, top, _, bottom = box
+    distance = estimate_distance(bottom - top)['decision_candidate_m']
+    if distance is None or distance < 20.:
+        return False
+    pitch = math.radians(8.55)
+    road_y = height/2 + width/2 * math.tan(
+        math.atan2(.98, distance - 1.85) - pitch)
+    return bottom + .25 * (bottom - top) < road_y
+
 
 def box_iou(a, b):
     width = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))

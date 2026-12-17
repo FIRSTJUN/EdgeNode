@@ -9,6 +9,19 @@ from .morai_speed_safety import (
 from .obstacle_tracking import ObstacleTracking, observations_from_frame
 
 
+def _has_vehicle_sized_footprint(pieces):
+    # A fragmented or partial observation cannot establish vehicle size.
+    if len(pieces) != 1:
+        return False
+    rectangle = pieces[0].minimum_rotated_rectangle
+    if rectangle.geom_type != 'Polygon':
+        return False
+    corners = rectangle.exterior.coords
+    width, length = sorted((math.dist(corners[0], corners[1]),
+                            math.dist(corners[1], corners[2])))
+    return width >= 1.4 and length >= 2.5
+
+
 STATES = ('CLEAR', 'APPROACH', 'DECELERATING', 'HOLD',
           'CLEAR_CONFIRMING')
 
@@ -209,6 +222,12 @@ class CrosswalkLidarGate:
                     center[1] + float(velocity[1]) * prediction_sec)))
                 predicted = (motion.intersects(entry)
                              and motion.intersects(path_zone))
+            # A vehicle-sized solid touching only the markings remains an
+            # obstacle for the driving planners. Keep this gate's protection
+            # for present or predicted corridor conflicts of any size.
+            if (direct and not entry_conflict and not predicted
+                    and _has_vehicle_sized_footprint(pieces)):
+                direct = False
             if direct or entry_conflict or predicted:
                 distance = min(piece.distance(path_zone) for piece in pieces)
                 risks.append((

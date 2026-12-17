@@ -112,7 +112,7 @@ class OverloadDiagnosticsNode(Node):
             'simulator_focus': 'UNKNOWN_NOT_EXPOSED',
             'dds_errors': 'UNKNOWN_NOT_EXPOSED',
         }
-        self.context = {
+        self.diagnostic_context = {
             'ego': None, 'current_link': None, 'route_progress_m': None,
             'actual_speed_kmh': None, 'target_speed_kmh': None,
             'fsm_state': None, 'selected_module': None,
@@ -160,17 +160,17 @@ class OverloadDiagnosticsNode(Node):
 
         self.create_subscription(
             Float64, '/planning/local_path_progress_m',
-            lambda msg: self.context.__setitem__(
+            lambda msg: self.diagnostic_context.__setitem__(
                 'route_progress_m', safe(float(msg.data))), 10)
         self.create_subscription(
             Float32, '/control/lookahead_distance',
-            lambda msg: self.context.__setitem__(
+            lambda msg: self.diagnostic_context.__setitem__(
                 'lookahead_m', safe(float(msg.data))), 10)
         self.create_subscription(
             Float32, '/control/path_error', self.observe_path_error, 10)
         self.create_subscription(
             String, '/planning/current_link',
-            lambda msg: self.context.__setitem__('current_link', msg.data), 10)
+            lambda msg: self.diagnostic_context.__setitem__('current_link', msg.data), 10)
         self.create_subscription(
             String, '/planning/fsm_state',
             lambda msg: self.observe_state('fsm_state', msg.data), 10)
@@ -224,18 +224,18 @@ class OverloadDiagnosticsNode(Node):
         speed = 3.6 * math.sqrt(
             float(velocity.x) ** 2 + float(velocity.y) ** 2
             + float(velocity.z) ** 2)
-        self.context['actual_speed_kmh'] = safe(speed)
+        self.diagnostic_context['actual_speed_kmh'] = safe(speed)
         self.actual_front_angle_deg = safe(float(message.front_steer_angle))
-        self.context['actual_front_angle_deg'] = self.actual_front_angle_deg
-        self.context['actual_accel'] = safe(float(message.accel))
-        self.context['actual_brake'] = safe(float(message.brake))
+        self.diagnostic_context['actual_front_angle_deg'] = self.actual_front_angle_deg
+        self.diagnostic_context['actual_accel'] = safe(float(message.accel))
+        self.diagnostic_context['actual_brake'] = safe(float(message.brake))
         self.check_steering_response(now)
 
     def observe_localization(self, message):
         now = self.now_ns()
         self.streams['localization'].observe(header_stamp_ns(message), now)
         p, q = message.pose.pose.position, message.pose.pose.orientation
-        self.context['ego'] = {
+        self.diagnostic_context['ego'] = {
             'x': safe(float(p.x)), 'y': safe(float(p.y)),
             'yaw_rad': safe(quaternion_yaw(q)),
         }
@@ -246,7 +246,7 @@ class OverloadDiagnosticsNode(Node):
         self.streams['control_command'].observe(source, now)
         if (self.last_ctrl_receive_ns is not None
                 and now - self.last_ctrl_receive_ns > self.control_gap_ns
-                and self.context.get('drive_status') == 'ACTIVE'):
+                and self.diagnostic_context.get('drive_status') == 'ACTIVE'):
             self.trigger('CONTROL_PERIOD_ANOMALY', 'control_command')
         self.last_ctrl_receive_ns = now
         expected = float(message.front_steer) * math.degrees(.610865)
@@ -258,7 +258,7 @@ class OverloadDiagnosticsNode(Node):
             'accel_command': float(message.accel),
             'brake_command': float(message.brake),
         }
-        self.context['control_command'] = safe(self.last_ctrl)
+        self.diagnostic_context['control_command'] = safe(self.last_ctrl)
         if previous is None or abs(expected - previous) >= 3.0:
             self.pending_steer = {
                 'started_ns': now, 'expected_deg': expected,
@@ -270,27 +270,27 @@ class OverloadDiagnosticsNode(Node):
         if self.pending_steer is None or self.actual_front_angle_deg is None:
             return
         error = abs(self.actual_front_angle_deg - self.pending_steer['expected_deg'])
-        self.context['steering_response'] = {
+        self.diagnostic_context['steering_response'] = {
             'error_deg': safe(error),
             'elapsed_ms': (now - self.pending_steer['started_ns']) / 1e6,
         }
         if error <= 3.0:
             self.pending_steer = None
         elif (now - self.pending_steer['started_ns'] > self.steering_timeout_ns
-              and (self.context.get('actual_speed_kmh') or 0.0) > 5.0):
+              and (self.diagnostic_context.get('actual_speed_kmh') or 0.0) > 5.0):
             self.trigger('ABNORMAL_STEERING_RESPONSE_DELAY', 'actuator_response')
             self.pending_steer = None
 
     def observe_plan(self, message):
-        self.context['target_speed_kmh'] = safe(float(message.target_speed_kmh))
-        self.context['selected_plan_module'] = message.module_id
-        self.context['selected_plan_state'] = message.control_state
+        self.diagnostic_context['target_speed_kmh'] = safe(float(message.target_speed_kmh))
+        self.diagnostic_context['selected_plan_module'] = message.module_id
+        self.diagnostic_context['selected_plan_state'] = message.control_state
         self.find_events(message.reason, 'selected_plan')
 
     def observe_path_error(self, message):
         now = self.now_ns()
         value = abs(float(message.data))
-        self.context['path_error_m'] = safe(value)
+        self.diagnostic_context['path_error_m'] = safe(value)
         if (self.last_path_error is not None and self.last_path_error_ns is not None
                 and now - self.last_path_error_ns <= 1_000_000_000
                 and value >= self.lateral_limit
@@ -299,7 +299,7 @@ class OverloadDiagnosticsNode(Node):
         self.last_path_error, self.last_path_error_ns = value, now
 
     def observe_state(self, key, value):
-        self.context[key] = value
+        self.diagnostic_context[key] = value
         if key == 'drive_status' and value == 'ACTIVE' and self.drive_start_ns is None:
             self.drive_start_ns = self.now_ns()
         if key == 'fsm_state':
@@ -311,7 +311,7 @@ class OverloadDiagnosticsNode(Node):
             value = payload.get('actual_selected_module') or payload.get('selected_module')
         except (TypeError, ValueError, json.JSONDecodeError):
             payload, value = raw, raw
-        self.context[key] = value
+        self.diagnostic_context[key] = value
         self.module_states[key] = safe(payload)
 
     def observe_text(self, name, raw):
@@ -333,7 +333,13 @@ class OverloadDiagnosticsNode(Node):
         if name in ('construction', 'school_zone', 'pedestrian',
                     'crosswalk_lidar', 'traffic_light'):
             self.module_states[name] = compact(payload)
-        self.find_events(raw, name)
+        if name == 'planning_sensor_gate' and isinstance(payload, dict):
+            # last_hold_event describes an earlier transition and remains in
+            # healthy samples. Only a current gate failure or latch is an event.
+            self.find_events(payload.get('reason', ''), name)
+            self.find_events(payload.get('latched_reason', ''), name)
+        else:
+            self.find_events(raw, name)
 
     def find_events(self, text, stage):
         upper = str(text).upper()
@@ -361,7 +367,7 @@ class OverloadDiagnosticsNode(Node):
             'drive_elapsed_sec': (
                 None if self.drive_start_ns is None else
                 max(0.0, (now - self.drive_start_ns) / 1e9)),
-            'context': dict(self.context),
+            'context': dict(self.diagnostic_context),
             'active_modules': list(self.active_modules),
             'module_states': dict(self.module_states),
             'sensors': {name: stream.snapshot()

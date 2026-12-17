@@ -15,10 +15,21 @@ from .person_distance_estimator_v3 import estimate_distance
 from .person_distance_filter import PersonDistanceFilter
 from .person_lateral_estimator import estimate_lateral
 from .person_path_risk import PersonPathRiskTracker
+from .person_postprocess import needs_ground_check
 from .person_risk_zone import classify_zone
 from .person_safety_manager import PersonSafetyManager
 from .person_stop_decision import evaluate_stop
 from .person_stopping_distance import calculate_stopping_distance
+
+
+def edge_clipped_person_position_uncertain(box, confidence, image_width, distance_m):
+    left, top, right, bottom = box
+    # The box center is not a calibrated foot-point for a barely visible
+    # strip at the frame edge. Keep near and stronger detections unchanged.
+    return (distance_m >= 10. and confidence < .5
+            and (left <= 1. or right >= image_width - 1.)
+            and right - left <= 15.
+            and right - left < .20 * (bottom - top))
 
 
 class PersonSafetyNode(Node):
@@ -38,6 +49,7 @@ class PersonSafetyNode(Node):
         self.distance_filter = PersonDistanceFilter(window_size=5)
         self.path_tracker = PersonPathRiskTracker()
         self.last_detection_stamp = -1
+        self.previous_boxes = []
         self.speed = None
         self.speed_stamp = None
         self.pose = None
@@ -196,13 +208,23 @@ class PersonSafetyNode(Node):
                         or left >= right or top >= bottom
                         or not 0 <= confidence <= 1):
                     raise ValueError
-                people.append((left, top, right, bottom, confidence))
+                people.append((left, top, right, bottom, confidence,
+                               detection.get('crop_confirmed')))
         except (KeyError, TypeError, ValueError):
             self.invalid('INVALID_PERSON_BOX')
             return
 
         observation = {'valid': True, 'person_count': len(people)}
+        previous, self.previous_boxes = self.previous_boxes, people
         if not people:
+            plan = self.plans[self.selected][0]
+            observation['traffic_stop'] = (
+                self.selected == 'phase_d_dynamic' and plan.valid and plan.active
+                and not plan.common_stop and plan.target_speed_kmh == 0.
+                and plan.control_state == 'D_SAFE_STOP'
+                and plan.reason == 'D_PREDICTED_TRAFFIC_CONFLICT')
+            self.path_tracker.reset()
+            self.distance_filter.reset()
             filtered = self.distance_filter.update(
                 {'status': 'NO_DETECTION'}, stamp/1e9)
             observation.update(
@@ -215,12 +237,29 @@ class PersonSafetyNode(Node):
         estimated = []
         near = False
         far_or_uncertain = False
-        for left, top, right, bottom, confidence in people:
+        edge_uncertain = False
+        ground_uncertain = False
+        for left, top, right, bottom, confidence, confirmed in people:
             result = estimate_distance(bottom-top)
             if result['status'] == 'NEAR_RANGE':
                 near = True
             elif result['status'] != 'VALID_RANGE':
                 far_or_uncertain = True
+                continue
+            if (confirmed is False and needs_ground_check(
+                    (left, top, right, bottom), confidence,
+                    payload['image_width'], payload['image_height']) and not any(
+                    abs((left+right-a-c)/2) <= bottom-top
+                    and abs(bottom-d) <= bottom-top
+                    for a, _, c, d, *_ in previous)):
+                # A single unsupported ground projection is uncertain.
+                # Never use this observation to clear an existing hold.
+                ground_uncertain = True
+                continue
+            if edge_clipped_person_position_uncertain(
+                    (left, top, right, bottom), confidence,
+                    payload['image_width'], result['decision_candidate_m']):
+                edge_uncertain = True
                 continue
             lateral = estimate_lateral(
                 result['decision_candidate_m'], (left+right)/2.0,
@@ -249,30 +288,37 @@ class PersonSafetyNode(Node):
             observation.update(
                 clear_candidate=False, collision_risk=False, uncertain=True,
                 status='FAR_OR_UNCERTAIN', reason=(
-                    'FAR_PERSON_MONITOR' if far_or_uncertain
+                    'GROUND_PROJECTION_UNCONFIRMED' if ground_uncertain else
+                    'EDGE_CLIPPED_PERSON_MONITOR' if edge_uncertain
+                    else 'FAR_PERSON_MONITOR' if far_or_uncertain
                     else 'PERSON_POSITION_UNCERTAIN'))
             self.last_diagnostics = self.manager.update(
                 observation, stamp, now_ns, path_safe)
             return
 
-        primary_estimate = min(estimated, key=lambda row: row['distance_m'])
-        filtered = self.distance_filter.update({
-            'status': 'VALID_RANGE',
-            'decision_candidate_m': primary_estimate['distance_m'],
-        }, stamp/1e9)
         risk = self.path_tracker.evaluate(
             estimated, path, self.pose, self.speed, stamp)
-        if (filtered['status'] != 'VALID_RANGE'
-                or filtered['filtered_distance_m'] is None or risk is None):
+        if risk is None:
             self.invalid('PERSON_PATH_ANALYSIS_FAILED')
             return
+        collision = bool(risk['any_collision_risk'])
+        if not collision:
+            self.distance_filter.reset()
+        evaluation_distance = min(
+            risk['distance_m'], max(0.1, risk['path_along_m']))
+        if collision:
+            filtered = self.distance_filter.update({
+                'status': 'VALID_RANGE',
+                'decision_candidate_m': risk['distance_m'],
+            }, stamp/1e9)
+            if filtered['status'] != 'VALID_RANGE' or filtered['filtered_distance_m'] is None:
+                self.invalid('PERSON_PATH_ANALYSIS_FAILED')
+                return
+            evaluation_distance = min(evaluation_distance, filtered['filtered_distance_m'])
         zone = classify_zone({
             'status': 'VALID_RANGE', 'position_status': 'ESTIMATED',
             'lateral_distance_m': risk['path_lateral_m'],
         })
-        evaluation_distance = min(
-            primary_estimate['distance_m'], filtered['filtered_distance_m'],
-            max(0.1, risk['path_along_m']))
         stopping = calculate_stopping_distance(max(self.speed, 3.0))
         decision = evaluate_stop({
             'analysis_status': 'CALCULATED',
@@ -281,11 +327,10 @@ class PersonSafetyNode(Node):
             'filtered_distance_m': evaluation_distance,
             'decision_candidate_m': evaluation_distance,
         })
-        collision = bool(risk['any_collision_risk'])
         observation.update({
-            'clear_candidate': not collision,
+            'clear_candidate': not (collision or edge_uncertain or ground_uncertain),
             'collision_risk': collision,
-            'uncertain': False,
+            'uncertain': (edge_uncertain or ground_uncertain) and not collision,
             'status': 'VALID_RANGE',
             'vehicle_speed_kmh': self.speed,
             'evaluation_distance_m': evaluation_distance,
@@ -295,7 +340,10 @@ class PersonSafetyNode(Node):
             'path_lateral_velocity_mps': risk['path_lateral_velocity_mps'],
             'direction': risk['direction'],
             'decision': decision['decision'] if collision else 'PATH_CLEAR',
-            'reason': decision['reason'] if collision else 'PERSON_OUTSIDE_PATH',
+            'reason': (decision['reason'] if collision else
+                       'GROUND_PROJECTION_UNCONFIRMED' if ground_uncertain else
+                       'EDGE_CLIPPED_PERSON_MONITOR' if edge_uncertain else
+                       'PERSON_OUTSIDE_PATH'),
             'stop_threshold_m': decision['stop_threshold_m'],
             'release_threshold_m': decision['release_threshold_m'],
             'confidence': risk['confidence'],

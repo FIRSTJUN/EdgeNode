@@ -51,9 +51,11 @@ class PersonSafetyManager:
             self.clear_since_ns = None
             self.clear_frames = 0
         else:
+            # Keep the restriction being confirmed. A real stop remains at
+            # zero; the loss of an approach-only detection must not create
+            # a new stop command when the path is clear.
             self.state = 'CLEAR_CONFIRMING'
             self.reason = 'WAITING_CLEAR'
-            self.cap_kmh = 0.0
 
     def update(self, observation, stamp_ns, now_ns, path_safe):
         if (not isinstance(observation, dict)
@@ -117,6 +119,11 @@ class PersonSafetyManager:
         if not observation.get('clear_candidate'):
             self.require_hold('CLEAR_NOT_CONFIRMED')
         elif not path_safe:
+            # A valid D stop remains in the selected plan. Do not latch
+            # it a second time on an empty frame or release a real hold.
+            if (self.state == 'CLEAR' and observation.get('person_count') == 0
+                    and observation.get('traffic_stop') is True):
+                return self.snapshot(now_ns)
             self.require_hold('UNDERLYING_PATH_UNSAFE')
         else:
             self._clear_candidate(stamp_ns)

@@ -315,12 +315,18 @@ def configure_moving_vehicle_route(actor_id):
         raise RuntimeError(
             'moving vehicle route start mismatch: link=' + str(current_link) +
             ' waypoint=' + str(waypoint))
+    map_links = json.loads((ROOT.parents[1] / 'kcity_mgeo' / 'link_set.json').read_text())
+    final_link = next(link for link in map_links if link['idx'] == route_links[-1])
+    final_waypoint = len(final_link['points']) - 1
+    # A terminal waypoint of zero ends the native route at the lane seam,
+    # before the scenario's independently controlled stopping position.
     request = {
         'actor_info': info,
         'decision_range': 10.0,
         'links': [
             {'id': {'value': link_id},
-             'waypoint_idx': waypoint if index == 0 else 0}
+             'waypoint_idx': (final_waypoint if index == len(route_links) - 1
+                              else waypoint if index == 0 else 0)}
             for index, link_id in enumerate(route_links)
         ],
     }
@@ -344,7 +350,10 @@ def ensure_moving_vehicle(states, configure_existing=True):
                      existing['actor_info']).get('value')
         if model != spec['model_name']:
             raise RuntimeError(actor_id + ' model mismatch: ' + str(model))
-        if moving_vehicle_distance_xy(existing, start) <= 0.10:
+        link = existing.get('vehicle_state', {}).get('current_link_info', {})
+        at_start = moving_vehicle_distance_xy(existing, start) <= 0.10
+        if (at_start and link.get('id', {}).get('value') == spec['start_link_id']
+                and isinstance(link.get('waypoint_idx'), int)):
             result = {'status': 'EXISTING_AT_START'}
             if configure_existing:
                 result.update({
@@ -366,25 +375,17 @@ def ensure_moving_vehicle(states, configure_existing=True):
                 continue
             if moving_vehicle_distance_xy(state, start) < spec['start_clearance_m']:
                 raise RuntimeError(actor_id + ' start is occupied')
-        waiting = configure_moving_vehicle_waiting(actor_id)
-        transform = call('actor.Actor', 'SetTransform', {
-            'actor_info': moving_vehicle_info(),
-            'transform': {
-                'location': {key: start[key] for key in ('x', 'y', 'z')},
-                'rotation': {'z': start['yaw_deg']},
-            },
-        })
-        if transform.get('status') != 'STATUS_CODE_SUCCESS':
-            raise RuntimeError(actor_id + ' start restore failed: ' + str(transform))
-        waiting_after = configure_moving_vehicle_waiting(actor_id)
-        return {'status': 'EXISTING_RESTORED_TO_START',
-                'waiting_replies': waiting,
-                'transform_reply': transform,
-                'waiting_after_transform': waiting_after,
-                'route_reply': configure_moving_vehicle_route(actor_id)}
+        # SetTransform leaves the native AI attached to its final link.
+        # Recreate only the verified, stopped scenario K7, far from Ego.
+        if (ego is None or moving_vehicle_distance_xy(ego, existing['transform']['location']) < 120.
+                or math.hypot(*(existing.get('velocity', {}).get(k, 0.)
+                               for k in ('x', 'y', 'z'))) > .10):
+            raise RuntimeError(actor_id + ' reset requires an isolated stopped vehicle')
+        remove_disabled_moving_vehicle(states)
+        states = inventory()
+        if actor_id in states:
+            raise RuntimeError(actor_id + ' removal not confirmed')
     for state in states.values():
-        if state['actor_info']['id']['value'] == 'Ego':
-            continue
         if moving_vehicle_distance_xy(state, start) < spec['start_clearance_m']:
             raise RuntimeError(actor_id + ' start is occupied')
     request = {

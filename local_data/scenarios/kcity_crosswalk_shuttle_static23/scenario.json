@@ -7,7 +7,7 @@
     "B319BS010057"
   ],
   "pedestrian": {
-    "actor_id": "4",
+    "actor_id": "11",
     "model_name": "Man1",
     "spawn_yaw_deg": 0.0,
     "start": {
@@ -24,7 +24,12 @@
     "speed_mps": 1.0,
     "pause_seconds_each_side": 10.0,
     "update_hz": 10.0,
-    "repeat_forever": true
+    "repeat_forever": false,
+    "wait_for_ego_stop": {
+      "x": 140.60182703625867,
+      "y": 1414.3426513671875,
+      "z": -0.504205048084259
+    }
   },
   "static_obstacles": [
     {
@@ -114,20 +119,20 @@
     "actor_id": "saved_overtake_k7_10kph",
     "model_name": "2014_Kia_K7",
     "control_mode": "morai_native_ai",
-    "velocity_kmh": 10.0,
+    "velocity_kmh": 7.5,
     "start_link_id": "A219BS010314",
     "end_link_id": "A219BS010301",
     "route_link_ids": [
       "A219BS010314",
       "A219BS010301"
     ],
-    "start_route_progress_m": 1668.0,
+    "start_route_progress_m": 1682.0,
     "end_route_progress_m": 1815.0,
     "start": {
-      "x": 202.2847373503622,
-      "y": 1541.3342606261056,
-      "z": -0.109151926579554,
-      "yaw_deg": -89.97798827117103
+      "x": 202.35174981903535,
+      "y": 1527.334,
+      "z": -0.1171600079439698,
+      "yaw_deg": -89.61600502871126
     },
     "end": {
       "x": 202.717699943814,
@@ -135,14 +140,13 @@
       "z": -0.1228329792328216,
       "yaw_deg": -89.81725134616735
     },
-    "segment_length_m": 147.0,
-    "ego_trigger_before_start_min_m": 18.0,
-    "ego_trigger_before_start_max_m": 32.0,
-    "ego_trigger_lateral_m": 3.0,
-    "trigger_ego_link_ids": ["A219BS010314"],
+    "segment_length_m": 133.0,
+    "ego_trigger_before_start_min_m": 79.0,
+    "ego_trigger_before_start_max_m": 109.0,
+    "ego_trigger_lateral_m": 5.0,
     "ego_heading_tolerance_deg": 20.0,
     "maximum_corridor_lateral_m": 3.0,
-    "maximum_allowed_speed_kmh": 12.0,
+    "maximum_allowed_speed_kmh": 9.0,
     "stop_deceleration_mps2": 1.5,
     "deceleration_start_min_m": 8.0,
     "stop_margin_m": 2.5,

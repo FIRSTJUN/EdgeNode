@@ -58,6 +58,7 @@ class ConstructionNode(Node):
             max_frame_age_sec=float(self.get_parameter('max_frame_age_sec').value),
             sign_roi=tuple(float(v) for v in self.get_parameter('sign_roi').value)))
         self.sequence = 0
+        self.reported_speed_cap = None
         self.speed_cap_pub = self.create_publisher(
             String, self.get_parameter('speed_cap_topic').value, 10)
         self.state_pub = self.create_publisher(
@@ -84,6 +85,13 @@ class ConstructionNode(Node):
         now_ns = self.get_clock().now().nanoseconds
         self.sequence += 1
         snapshot = self.state.snapshot(now_ns)
+        cap = snapshot['cap_kmh']
+        if cap != self.reported_speed_cap:
+            reason = snapshot['reason']
+            message = (f'Construction speed cap applied: {cap:g} km/h'
+                       if cap is not None else 'Construction speed cap released')
+            self.get_logger().info(f'{message} ({reason})')
+            self.reported_speed_cap = cap
         envelope = {
             'schema': 1,
             'source': 'construction',

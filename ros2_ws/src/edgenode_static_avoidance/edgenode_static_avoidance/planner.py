@@ -848,6 +848,10 @@ class StaticAvoidancePathGenerator:
 
     def has_path_conflict(self, lane_pair, ego_station_m, obstacles):
         """Return whether measured geometry occupies the original lane ahead."""
+        return self.path_conflict_station(lane_pair, ego_station_m, obstacles) is not None
+
+    def path_conflict_station(self, lane_pair, ego_station_m, obstacles):
+        """Return the first observed obstacle station on the original path."""
         obstacles = tuple(obstacles)
         if (
             lane_pair is None
@@ -855,10 +859,23 @@ class StaticAvoidancePathGenerator:
             or not obstacles
             or not self._valid_obstacles(obstacles)
         ):
-            return False
+            return None
         records = self._target_records(obstacles)
-        return bool(records and self._nearest_path_obstacle(
-            lane_pair, ego_station_m, records) is not None)
+        target = self._nearest_path_obstacle(lane_pair, ego_station_m, records) if records else None
+        return target[1] if target is not None else None
+
+    def observed_approach_speed(self, lane_pair, station, obstacle_station,
+                                current_speed_kmh, nominal_speed_kmh):
+        """Reserve the existing lane-shift distance before decelerating to entry speed."""
+        row = lane_pair.at(obstacle_station)
+        if row is None:
+            return self.config.avoidance_speed_kmh
+        lengths = self._transition_lengths(
+            abs(float(row['separation'])), current_speed_kmh, include_comfort=True)
+        entry = (obstacle_station - self._front_extent_m
+                 - self.config.longitudinal_margin_m - max(lengths))
+        return self._target_speed(station, entry, nominal_speed_kmh,
+                                  self.config.avoidance_speed_kmh)
 
     def remaining_path_clear(self, plan, ego_station_m, obstacles):
         """Validate the retained path against the newest complete footprint frame."""

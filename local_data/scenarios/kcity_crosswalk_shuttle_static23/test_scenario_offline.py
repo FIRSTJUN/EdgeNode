@@ -26,7 +26,8 @@ def load(name, path):
 
 
 apply_scenario = load('apply_scenario', ROOT / 'apply_scenario.py')
-run_scenario = load('run_scenario', ROOT / 'run_scenario.py')
+vehicle_controller = load('run_vehicle_controller', ROOT / 'run_vehicle_controller.py')
+pedestrian_controller = load('run_pedestrian', ROOT / 'run_pedestrian.py')
 CONFIG = json.loads((ROOT / 'scenario.json').read_text())
 
 
@@ -44,6 +45,21 @@ def state(actor_id, object_type, point, yaw=0.0):
     }
 
 
+def test_pedestrian_crossing_requires_actual_braked_ego_stop_in_approach_lane():
+    waiting = CONFIG['pedestrian']['wait_for_ego_stop']
+    ego = state('Ego', 'OBJECT_TYPE_VEHICLE', dict(waiting, y=waiting['y'] - 12.), 90.)
+    ego['vehicle_state'] = {'brake': .65}
+    assert pedestrian_controller.ego_stopped_before_crossing(ego, waiting)
+    ego['velocity']['y'] = 1.
+    assert not pedestrian_controller.ego_stopped_before_crossing(ego, waiting)
+    ego['velocity']['y'] = 0.
+    ego['vehicle_state']['brake'] = 0.
+    assert not pedestrian_controller.ego_stopped_before_crossing(ego, waiting)
+    ego['vehicle_state']['brake'] = .65
+    ego['transform']['location']['y'] = waiting['y'] + 12.
+    assert not pedestrian_controller.ego_stopped_before_crossing(ego, waiting)
+
+
 class MovingVehicleContractTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
@@ -52,51 +68,72 @@ class MovingVehicleContractTest(unittest.TestCase):
             self.calls.append((method, payload))
             return {'status': 'STATUS_CODE_SUCCESS'}
 
-        run_scenario.call = call
-        run_scenario.moving_phase = 'WAITING'
-        run_scenario.moving_poll_last = 0.0
+        vehicle_controller.call = call
+        vehicle_controller.configure_moving_vehicle_route = lambda _: None
+        vehicle_controller.configure_moving_vehicle_waiting = lambda _: None
+        vehicle_controller.moving_phase = 'WAITING'
+        vehicle_controller.drive_active_at = None
+        vehicle_controller.moving_poll_last = 0.0
         self.spec = CONFIG['moving_overtake_vehicle']
         self.start = self.spec['start']
         self.end = self.spec['end']
 
-    def ego_at(self, along):
+    def ego_at(self, along, lateral, speed_kmh):
         dx = self.end['x'] - self.start['x']
         dy = self.end['y'] - self.start['y']
         length = math.hypot(dx, dy)
         point = {
-            'x': self.start['x'] + along * dx / length,
-            'y': self.start['y'] + along * dy / length,
+            'x': self.start['x'] + (along * dx - lateral * dy) / length,
+            'y': self.start['y'] + (along * dy + lateral * dx) / length,
             'z': self.start['z'],
         }
-        return state('Ego', 'OBJECT_TYPE_VEHICLE', point,
-                     self.start['yaw_deg'])
+        ego = state('Ego', 'OBJECT_TYPE_VEHICLE', point, self.start['yaw_deg'])
+        ego['vehicle_state'] = {'current_link_info': {'id': {'value': 'LN000006'}}}
+        ego['velocity']['y'] = -speed_kmh
+        return ego
 
-    def advance(self, ego_along, vehicle_point):
-        run_scenario.moving_poll_last = time.monotonic() - 1.0
+    def advance(self, ego_along, vehicle_point, lateral=0., speed_kmh=25.):
+        vehicle_controller.moving_poll_last = time.monotonic() - 1.0
         states = {
-            'Ego': self.ego_at(ego_along),
+            'Ego': self.ego_at(ego_along, lateral, speed_kmh),
             self.spec['actor_id']: state(
                 self.spec['actor_id'], 'OBJECT_TYPE_VEHICLE', vehicle_point,
                 self.start['yaw_deg']),
         }
-        run_scenario.update_moving_vehicle(states)
+        vehicle_controller.inventory = lambda: states
+        vehicle_controller.update_moving_vehicle()
 
-    def test_native_ai_cycle_uses_one_safe_reset_transform(self):
-        self.advance(-80.0, self.start)
-        self.assertEqual(run_scenario.moving_phase, 'MOVING')
+    def test_native_ai_cycle_resets_only_after_ego_is_clear(self):
+        resets = []
+        original = vehicle_controller.ensure_moving_vehicle
+        self.addCleanup(setattr, vehicle_controller, 'ensure_moving_vehicle', original)
+        vehicle_controller.ensure_moving_vehicle = resets.append
+        self.advance(-90.0, self.start)
+        self.assertEqual(vehicle_controller.moving_phase, 'WAITING')
+        vehicle_controller.observe_drive(types.SimpleNamespace(data='ACTIVE'))
+        self.advance(-80.0, self.start, lateral=6.)
+        self.assertEqual(vehicle_controller.moving_phase, 'WAITING')
+        self.advance(-80.0, self.start, speed_kmh=0.)
+        self.assertEqual(vehicle_controller.moving_phase, 'WAITING')
+        self.advance(-80.0, self.start, lateral=-3.5)
+        self.assertEqual(vehicle_controller.moving_phase, 'MOVING')
         movement_methods = [method for method, _ in self.calls]
-        self.assertIn('SetAI', movement_methods)
+        self.assertNotIn('SetAI', movement_methods)
         self.assertIn('SetVehicleDynamicsSpeedLimit', movement_methods)
+        self.assertLess(movement_methods.index('SetPause'), movement_methods.index('SetVelocity'))
         self.assertNotIn('SetTransform', movement_methods)
 
         self.advance(10.0, self.end)
-        self.assertEqual(run_scenario.moving_phase, 'SEGMENT_END')
+        self.assertEqual(vehicle_controller.moving_phase, 'DECELERATING')
         self.advance(20.0, self.end)
-        self.assertEqual(run_scenario.moving_phase, 'RESET_WAIT')
+        self.assertEqual(vehicle_controller.moving_phase, 'RESET_WAIT')
         self.advance(self.spec['segment_length_m'] + 110.0, self.end)
-        self.assertEqual(run_scenario.moving_phase, 'WAITING')
-        self.assertEqual(
-            [method for method, _ in self.calls].count('SetTransform'), 1)
+        self.assertEqual(vehicle_controller.moving_phase, 'RESET_WAIT')
+        self.assertFalse(resets)
+        self.advance(self.spec['segment_length_m'] + 125.0, self.end)
+        self.assertEqual(vehicle_controller.moving_phase, 'WAITING')
+        self.assertEqual(len(resets), 1)
+        self.assertNotIn('SetTransform', [method for method, _ in self.calls])
 
     def test_saved_ids_and_segment_contract_are_unique(self):
         ids = [item['actor_id'] for item in CONFIG['static_obstacles']]
@@ -105,7 +142,9 @@ class MovingVehicleContractTest(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(self.spec['control_mode'], 'morai_native_ai')
         self.assertGreaterEqual(self.spec['segment_length_m'], 120.0)
-        self.assertEqual(self.spec['velocity_kmh'], 10.0)
+        self.assertEqual(self.spec['velocity_kmh'], 7.5)
+        self.assertAlmostEqual(vehicle_controller.vector_speed(
+            {'velocity': {'y': -10.}}), 10. / 3.6)
 
 
 if __name__ == '__main__':

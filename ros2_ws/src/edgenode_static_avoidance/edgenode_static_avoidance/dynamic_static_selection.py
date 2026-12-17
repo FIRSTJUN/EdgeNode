@@ -12,6 +12,55 @@ from shapely.geometry import GeometryCollection, Polygon
 from edgenode_planning.sensor_readiness import READY, footprint_digest
 
 
+class MovingEvidence:
+    """Require sustained translation before giving up a static approach."""
+
+    def __init__(self):
+        self.history = {}
+        self.fixed_surface = set()
+
+    def update(self, payload):
+        source = payload['source_stamp_ns']
+        session = payload.get('tracker_session_id')
+        current, confirmed = {}, set()
+        self.fixed_surface = set()
+        for row in payload.get('tracks', ()):
+            if row.get('observed_ns') != source or row.get('missed'):
+                continue
+            key = session, row['id']
+            surface = row.get('observed_surface_center_xy')
+            heading = (row.get('lane') or {}).get('link_heading')
+            if not surface or heading is None:
+                continue
+            angle = math.radians(heading)
+            axis = math.cos(angle), math.sin(angle)
+            position = row['center_xy']
+            moving = row.get('motion') == 'MOVING' and row.get('usable')
+            samples = self.history.get(key, [])
+            if samples and not 0 <= source - samples[-1][0] <= 350_000_000:
+                samples = []
+            samples.append((source, position, surface, moving))
+            while len(samples) > 1 and source - samples[1][0] >= 600_000_000:
+                samples.pop(0)
+            current[key] = samples
+            if source - samples[0][0] < 600_000_000:
+                continue
+            # A different visible corner can move the fitted car centre
+            # sideways. Compare the measured LiDAR surface along the lane.
+            along = [x*axis[0] + y*axis[1] for _, _, (x, y), _ in samples]
+            if (max(along) - min(along) <= .45
+                    and math.dist(samples[0][2], surface) <= .45):
+                self.fixed_surface.add(row['id'])
+                continue
+            shift = along[-1] - along[0]
+            fitted = sum((a-b)*t for a, b, t in zip(position, samples[0][1], axis))
+            if (all(item[3] for item in samples) and abs(shift) > .45
+                    and abs(fitted) > .45 and shift*fitted > 0):
+                confirmed.add(row['id'])
+        self.history = current
+        return confirmed
+
+
 @dataclass(frozen=True)
 class _FrameRecord:
     source_stamp_ns: int

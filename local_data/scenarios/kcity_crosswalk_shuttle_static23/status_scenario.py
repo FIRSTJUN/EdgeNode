@@ -42,7 +42,7 @@ def main():
             'rotation': state['transform'].get('rotation', {}),
             'speed_mps': math.sqrt(sum(
                 float(velocity.get(key, 0.0)) ** 2
-                for key in ('x', 'y', 'z'))),
+                for key in ('x', 'y', 'z'))) / 3.6,
         }
     print(json.dumps({
         'scenario': CONFIG['name'],

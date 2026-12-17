@@ -2,7 +2,12 @@
 set -euo pipefail
 
 cd /workspace
-export PYTHONPATH=/tmp/edgenode_morai_grpc:/tmp
+if [[ "${KCITY_DISABLE_OVERTAKE_VEHICLE:-0}" != 1 ]]; then
+  set +u
+  source /opt/ros/humble/setup.bash
+  set -u
+fi
+export PYTHONPATH=/tmp/edgenode_morai_grpc:/tmp${PYTHONPATH:+:$PYTHONPATH}
 
 exec 9>/tmp/kcity_crosswalk_shuttle_static23.lock
 if ! flock -n 9; then

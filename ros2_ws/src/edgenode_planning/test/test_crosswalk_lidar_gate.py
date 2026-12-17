@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from shapely.geometry import box
 
@@ -41,6 +42,24 @@ def footprint_frame(stamp, bounds):
         'objects': [{
             'center_xy': [(x0+x1)/2, (y0+y1)/2],
             'footprint_indices': [0], 'point_count': 8}]}
+
+
+def test_vehicle_beside_path_does_not_block_but_corridor_conflict_does():
+    area = SimpleNamespace(geometry=box(-6., 19., 6., 26.), key='crosswalk',
+                           identifiers=('crosswalk',), link_id='test_link')
+    stamp = 10_000_000_000
+    path = [(0., 0.), (0., 40.)]
+    for bounds, expected_active in (
+        ((2.55, 20., 4.23, 23.78), False),  # Measured K7 dimensions off path.
+        ((-.84, 20., .84, 23.78), True),   # Same vehicle in the corridor.
+        ((3., 20., 3.4, 20.4), True),      # Small object on the markings.
+        ((3., 20., 3.6, 23.78), True),     # Partial vehicle or unknown object.
+    ):
+        gate = CrosswalkLidarGate([area])
+        result = gate.update(footprint_frame(stamp, bounds), path, (0., 0.),
+                             20., stamp, pose_received_ns=stamp,
+                             speed_received_ns=stamp)
+        assert result['active'] is expected_active, result
 
 
 def test_official_crosswalk_geometry_and_camera_free_hold_release_reentry():

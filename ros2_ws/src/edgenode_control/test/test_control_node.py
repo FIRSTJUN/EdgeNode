@@ -483,6 +483,33 @@ class ControlNodeTest(unittest.TestCase):
         self.assertEqual(command.front_steer, 0.0)
         self.node.pure_pursuit.compute.assert_called_once()
 
+    def test_behavior_cap_brakes_along_valid_curve_until_standstill(self):
+        plan = BehaviorPlan()
+        plan.module_id = 'phase_a_normal'
+        plan.header.frame_id = plan.path.header.frame_id = 'map'
+        plan.control_state = 'NORMAL'
+        plan.active = plan.valid = True
+        for x, y in ((0., 0.), (4., 1.), (8., 4.)):
+            point = PoseStamped()
+            point.pose.position.x, point.pose.position.y = x, y
+            plan.path.poses.append(point)
+        status = EgoVehicleStatus()
+        status.velocity.x = 8.0
+        self.node.status_cb(status)
+        self.node.behavior_plan_cb(plan)
+        braking = self.command()
+        self.assertEqual(braking.brake, .65)
+        self.assertEqual(braking.accel, 0.)
+        self.assertLess(braking.front_steer, 0.)
+
+        plan.common_stop = True
+        self.node.behavior_plan_cb(plan)
+        self.assertEqual(self.command().front_steer, 0.)
+        plan.common_stop = False
+        self.node.behavior_plan_cb(plan)
+        self.node.status_cb(EgoVehicleStatus())
+        self.assertEqual(self.command().front_steer, 0.)
+
     def test_explicit_stop_overrides_saturated_steering_on_first_cycle(self):
         # Reproduce the short endpoint target while the vehicle is still moving.
         for side in (-1, 1):

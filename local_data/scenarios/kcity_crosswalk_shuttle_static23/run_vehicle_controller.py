@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard two fixed K7s and run the routed 10 km/h overtake witness."""
+"""Guard two fixed K7s and run the routed overtaking vehicle."""
 
 import json
 import math
@@ -24,6 +24,12 @@ running = True
 vehicle_guard_last = 0.0
 moving_poll_last = 0.0
 moving_phase = 'DISABLED'
+drive_active_at = None
+
+
+def observe_drive(message):
+    global drive_active_at
+    drive_active_at = time.monotonic() if message.data == 'ACTIVE' else None
 
 
 def stop(_signum, _frame):
@@ -38,7 +44,7 @@ for caught in (signal.SIGINT, signal.SIGTERM):
 def vector_speed(state):
     velocity = state.get('velocity', {})
     return math.sqrt(sum(float(velocity.get(key, 0.0)) ** 2
-                         for key in ('x', 'y', 'z')))
+                         for key in ('x', 'y', 'z'))) / 3.6
 
 
 def guard_static_vehicles():
@@ -114,34 +120,18 @@ def start_moving_vehicle():
     configure_moving_vehicle_route(spec['actor_id'])
     vehicle_command('moving physics_on', 'SetPhysics', {
         'actor_info': info, 'enable': True})
-    vehicle_command('moving ai_on', 'SetAI', {
-        'actor_info': info, 'enable': True})
     vehicle_command('moving speed_limit', 'SetVehicleDynamicsSpeedLimit', {
         'actor_info': info, 'speed_limiter': True,
         'speed_limit': spec['velocity_kmh'] / 3.6, 'reset': False})
-    vehicle_command('moving velocity', 'SetVelocity', {
-        'actor_info': info, 'velocity': spec['velocity_kmh']})
     vehicle_command('moving pause_off', 'SetPause', {
         'actor_info': info, 'enable': False})
+    vehicle_command('moving velocity', 'SetVelocity', {
+        'actor_info': info, 'velocity': spec['velocity_kmh']})
 
 
 def stop_moving_vehicle():
     configure_moving_vehicle_waiting(
         CONFIG['moving_overtake_vehicle']['actor_id'])
-
-
-def reset_moving_vehicle():
-    spec = CONFIG['moving_overtake_vehicle']
-    stop_moving_vehicle()
-    vehicle_command('moving start reset', 'SetTransform', {
-        'actor_info': moving_vehicle_info(),
-        'transform': {
-            'location': {key: spec['start'][key] for key in ('x', 'y', 'z')},
-            'rotation': {'z': spec['start']['yaw_deg']},
-        },
-    })
-    configure_moving_vehicle_waiting(spec['actor_id'])
-    configure_moving_vehicle_route(spec['actor_id'])
 
 
 def update_moving_vehicle():
@@ -165,15 +155,20 @@ def update_moving_vehicle():
             stop_moving_vehicle()
             raise RuntimeError('moving vehicle left WAITING before Ego trigger')
         before = -ego_along
+        # The upstream approach bends away from this straight segment, and
+        # MORAI may report a different link ID near its lane connectors.
         if (spec['ego_trigger_before_start_min_m'] <= before <=
                 spec['ego_trigger_before_start_max_m']
                 and ego_lateral <= spec['ego_trigger_lateral_m']
-                and actor_link(ego) in spec['trigger_ego_link_ids']
+                and drive_active_at is not None
+                and 0 <= now - drive_active_at <= .35
+                and vector_speed(ego) > .15
                 and heading_matches(
                     ego, spec['start']['yaw_deg'],
                     spec['ego_heading_tolerance_deg'])):
             start_moving_vehicle()
-            transition('MOVING', 'EGO_APPROACH_AFTER_STATIC_3_RETURN',
+            transition('MOVING', 'ACTIVE_EGO_APPROACH',
+                       target_kmh=spec['velocity_kmh'],
                        ego_before_start_m=before,
                        ego_lateral_m=ego_lateral,
                        ego_link=actor_link(ego))
@@ -218,8 +213,9 @@ def update_moving_vehicle():
             moving_vehicle_distance_xy(state, spec['start']) >=
             spec['start_clearance_m']
             for state in states.values())
-        if ego_clear and start_clear:
-            reset_moving_vehicle()
+        if (ego_clear and start_clear and speed <= .02
+                and moving_vehicle_distance_xy(ego, spec['end']) >= 120.):
+            ensure_moving_vehicle(states)
             transition('WAITING', 'SAFE_RESET_COMPLETE')
 
 
@@ -239,15 +235,31 @@ def main():
     else:
         moving_phase = 'DISABLED'
     moving_poll_last = vehicle_guard_last = time.monotonic()
+    observer = None
+    if moving_vehicle_enabled():
+        import rclpy
+        from rclpy.signals import SignalHandlerOptions
+        from std_msgs.msg import String
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+        observer = rclpy.create_node('kcity_vehicle_drive_observer')
+        observer.create_subscription(
+            String, '/planning/drive_status', observe_drive, 1)
+    import os
+    print('controller PID', os.getpid(), time.time(), sys.argv, flush=True)
     print(json.dumps({'vehicle_controller': 'started',
                       'moving_overtake_vehicle': moving_phase}), flush=True)
     try:
         while running:
+            if observer is not None:
+                rclpy.spin_once(observer, timeout_sec=0.0)
             guard_static_vehicles()
             if moving_vehicle_enabled() and moving_phase != 'FAULT_HOLD':
                 update_moving_vehicle()
             time.sleep(0.05)
     finally:
+        if observer is not None:
+            observer.destroy_node()
+            rclpy.shutdown()
         if moving_vehicle_enabled():
             try:
                 stop_moving_vehicle()

@@ -130,6 +130,30 @@ def test_invalid_stale_and_underlying_stop_never_clear_person_hold():
     assert manager.watchdog(stamp+600_000_000)['state'] == 'HOLD'
 
 
+def test_empty_camera_does_not_duplicate_d_stop_or_release_person_hold():
+    manager = PersonSafetyManager()
+    for i in range(6):
+        stamp = 1_000_000_000 + 200_000_000*i
+        manager.update(clear_observation(), stamp, stamp, True)
+    assert manager.state == 'CLEAR'
+    empty = dict(clear_observation(), person_count=0, traffic_stop=True)
+    stamp += 200_000_000
+    assert not manager.update(empty, stamp, stamp, False)['active']
+    stamp += 200_000_000
+    manager.update(risk_observation(8., 20.), stamp, stamp, True)
+    stamp += 200_000_000
+    assert manager.update(empty, stamp, stamp, False)['cap_kmh'] == 0.
+
+
+def test_unsupported_foot_projection_needs_same_frame_check():
+    from edgenode_recognition.person_postprocess import needs_ground_check
+    box = (611., 359.75, 619., 389.75)
+    assert needs_ground_check(box, .48046875, 1280, 960)
+    assert not needs_ground_check((611., 372., 619., 402.), .48, 1280, 960)
+    assert not needs_ground_check(box, .91, 1280, 960)
+    assert not needs_ground_check((610., 310., 645., 400.), .4, 1280, 960)
+
+
 def test_path_projection_uses_direction_not_screen_presence_only():
     tracker = PersonPathRiskTracker()
     path = [(0.0, 0.0), (100.0, 0.0)]

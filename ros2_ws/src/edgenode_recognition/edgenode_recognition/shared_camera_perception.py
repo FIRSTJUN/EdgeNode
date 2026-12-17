@@ -23,7 +23,7 @@ from .school_zone_road_node import SchoolZoneRoadDetector, annotated_road
 from .school_zone_yolo_node import SchoolZoneYoloDetector
 from .signal_lamps import HORIZONTAL_RYLG
 from .traffic_light_detector import inspect_frame, intersection_view
-from .person_postprocess import suppress_duplicates
+from .person_postprocess import box_iou, needs_ground_check, suppress_duplicates
 from .sign_roi import MAX_FRAME_AGE_NS, NATIVE_SIZE, ROI, camera_stamp, full_frame_box
 from .single_instance import SingleInstanceLock
 
@@ -172,6 +172,10 @@ class SharedCameraPerception(Node):
             if person_name != 'person':
                 raise ValueError(
                     f'incorrect person class 0: {person_name!r}')
+            # Allocate both inference shapes before advertising readiness.
+            # The first cropped inference otherwise stalls the live stream.
+            self._verify_person(np.zeros((256, 256, 3), np.uint8),
+                                (0., 0., 256., 256.))
         if self.traffic_light_enabled:
             traffic_path = Path(str(
                 self.get_parameter('traffic_light_model_path').value))
@@ -497,13 +501,25 @@ class SharedCameraPerception(Node):
                 self.school_debug_pub, message.header,
                 observation['result'].plot())
 
+    def _verify_person(self, frame, box):
+        # Same source frame, weights and confidence. Keep context around
+        # the proposal and match the cropped result in full-frame pixels.
+        h, w = frame.shape[:2]
+        x = max(0, min(w-256, int((box[0]+box[2])/2)-128))
+        y = max(0, min(h-256, int((box[1]+box[3])/2)-128))
+        result = self.person_model.predict(
+            source=frame[y:y+256, x:x+256], classes=[0],
+            conf=self.person_confidence, imgsz=640, device=self.device,
+            half=self.half, verbose=False, save=False)[0]
+        return any(box_iou(box, (x+a, y+b, x+c, y+d)) > 0
+                   for a, b, c, d in result.boxes.xyxy.detach().cpu().tolist())
+
     def infer_person(self, frame, message, stamp_ns, received_at,
                      started, actual_period_ms):
         result = self.person_model.predict(
             source=frame, classes=[0], conf=self.person_confidence,
-            imgsz=self.image_size, device=self.device, half=self.half,
+            imgsz=max(self.image_size, frame.shape[1]), device=self.device, half=self.half,
             verbose=False, save=False)[0]
-        inferred = time.perf_counter()
         raw = []
         # One device-to-host transfer carries boxes, confidence and class.
         for *rectangle, confidence, class_id in (
@@ -516,6 +532,11 @@ class SharedCameraPerception(Node):
             })
         detections, suppressed = suppress_duplicates(
             raw, self.person_post_nms_iou)
+        for item in detections:
+            box = item['box_xyxy']
+            if needs_ground_check(box, item['confidence'], *frame.shape[1::-1]):
+                item['crop_confirmed'] = self._verify_person(frame, box)
+        inferred = time.perf_counter()
         if not self.fresh(stamp_ns):
             return
         height, width = frame.shape[:2]

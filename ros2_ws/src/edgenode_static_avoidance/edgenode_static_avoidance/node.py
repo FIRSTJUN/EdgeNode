@@ -32,7 +32,7 @@ from edgenode_perception.lidar_obstacle_node import pointcloud_xyz
 from edgenode_perception.pose_history import PoseHistory
 
 from .high_body_obstacles import HighBodyObstacleDetector
-from .dynamic_static_selection import ExactStaticTargetSelector
+from .dynamic_static_selection import ExactStaticTargetSelector, MovingEvidence
 from .planner import StaticAvoidancePathGenerator, StaticAvoidancePlan
 from .reference_path import (
     ReferenceLanePair, adjacent_lattice_paths, live_route_links, reference_slice,
@@ -251,7 +251,12 @@ class StaticAvoidanceNode(Node):
         self._authority_received_ns = None
         self._normal_behavior_plan = None
         self._normal_conflict_until_ns = 0
+        self._dynamic_selected = False
+        self._moving_evidence = MovingEvidence()
+        self._moving_confirmed = set()
+        self._traffic = ()
         self._classification_hold_until_ns = 0
+        self._observed_approach = None
         self._pose_history = PoseHistory(max_gap_sec=sync)
         self._pending_high_body_clouds = deque(maxlen=4)
         self._requested_high_body_stamps = deque(maxlen=4)
@@ -292,6 +297,8 @@ class StaticAvoidanceNode(Node):
         if self._dynamic_classification_enabled:
             self.create_subscription(
                 String, dynamic_tracking_topic, self._dynamic_tracking, 1)
+            self.create_subscription(
+                String, '/behavior/selected_motion_module', self._motion_selection, 1)
         self.create_subscription(
             BehaviorPlan, '/behavior/normal/plan', self._normal_plan, 10)
         self.create_subscription(
@@ -319,6 +326,13 @@ class StaticAvoidanceNode(Node):
     def _stamp_ns(header):
         return header.stamp.sec * 10**9 + header.stamp.nanosec
 
+    def _motion_selection(self, message):
+        try:
+            value = json.loads(message.data)['selected_module']
+        except (KeyError, TypeError, ValueError):
+            return
+        self._dynamic_selected = value == 'phase_d_dynamic'
+
     def _sensor_frame(self, message):
         now_ns = self._now_ns()
         steady_ns = time.monotonic_ns()
@@ -330,6 +344,7 @@ class StaticAvoidanceNode(Node):
                 return
             tracking_engaged = bool(
                 self.active is not None
+                or self._dynamic_selected
                 or self.prepared is not None
                 or self._approach_active
                 or steady_ns <= self._normal_conflict_until_ns)
@@ -363,6 +378,10 @@ class StaticAvoidanceNode(Node):
         now_ns = self._now_ns()
         accepted = self._dynamic_selector.receive_tracking(
             message.data, now_ns, time.monotonic_ns())
+        if accepted:
+            payload = json.loads(message.data)
+            self._moving_confirmed = self._moving_evidence.update(payload)
+            self._traffic = payload['tracks']
         if (
             accepted
             and self.active is None
@@ -710,11 +729,15 @@ class StaticAvoidanceNode(Node):
             self.generator.body, first, pose,
             margin=self.generator.config.obstacle_margin_m)
         shape = Polygon(solid)
-        if (
-            not self.road.covers(solid)
-            or self.network.boundaries.swept_reason(solid)
-            or any(shape.intersects(obstacle) for obstacle in obstacles)
-        ):
+        if not self.road.covers(solid):
+            self.get_logger().warning('Selected body left the surveyed road')
+            return False
+        boundary = self.network.boundaries.swept_reason(solid)
+        if boundary:
+            self.get_logger().warning(f'Selected body boundary risk: {boundary}')
+            return False
+        if any(shape.intersects(obstacle) for obstacle in obstacles):
+            self.get_logger().warning('Selected body intersects an obstacle footprint')
             return False
         self._active_previous_pose = pose
         return True
@@ -872,10 +895,15 @@ class StaticAvoidanceNode(Node):
             return False
         pair = next(iter(lane_pairs.values()))
         ego_station = pair.original_index.project(self.motion_pose[:2])
-        if not self.generator.has_path_conflict(
-                pair, ego_station, obstacle_sets[0]):
+        obstacle_station = self.generator.path_conflict_station(
+            pair, ego_station, obstacle_sets[0])
+        if obstacle_station is None:
+            self._observed_approach = None
             return False
         steady_ns = time.monotonic_ns()
+        self._observed_approach = (self.generator.observed_approach_speed(
+            pair, ego_station, obstacle_station, self.motion_speed_kmh,
+            self.nominal_speed_kmh), steady_ns)
         self._normal_conflict_until_ns = max(
             self._normal_conflict_until_ns,
             steady_ns + 60_000_000_000)
@@ -896,16 +924,55 @@ class StaticAvoidanceNode(Node):
                 attempt_key=('RAW_CONFLICT',))
         return True
 
+    def _moving_candidate(self, prepared):
+        # Keep the original precomputed lattice unless its own obstacle
+        # is translating. Traffic in a different lane cannot delay entry.
+        snapshot = prepared.target_snapshot
+        shapes = ((snapshot,) if isinstance(snapshot, Polygon)
+                  else getattr(snapshot, 'observed_shapes', ()))
+        if not shapes:
+            return False
+        anchor = GeometryCollection(shapes).centroid
+        pair = prepared.pair
+        station = pair.original_index.project((anchor.x, anchor.y))
+        section = pair.at(max(0., min(pair.length, station)))
+        if section is None:
+            return True
+        _, (tx, ty) = section['original']
+        for row in self._traffic:
+            center = row.get('center_xy')
+            if not center:
+                continue
+            dx, dy = center[0]-anchor.x, center[1]-anchor.y
+            if abs(dx*ty-dy*tx) > 2.12 or not -4.93 <= dx*tx+dy*ty <= 9.86:
+                continue
+            if not row.get('missed') and row['id'] in self._moving_evidence.fixed_surface:
+                continue
+            if (row['id'] in self._moving_confirmed
+                    or row['motion'] == 'MOVING'
+                    or row['motion'] == 'UNKNOWN' and (
+                        row['frames'] < 5 or row['velocity_xy_mps'][0]*tx
+                        + row['velocity_xy_mps'][1]*ty > .3)):
+                return True
+        return False
+
     def _plan(self):
         self._collect_candidate_plan()
         now_ns = self._now_ns()
         steady_ns = time.monotonic_ns()
         raw_lidar_needed = bool(
             self.active is not None
+            or self._dynamic_selected
             or self.prepared is not None
             or self._approach_active
             or steady_ns <= self._normal_conflict_until_ns)
         self._set_obstacle_perception_enabled(raw_lidar_needed)
+        if self._dynamic_selected and self.active is None:
+            # Forward the live perception frames but do not plan another
+            # static maneuver on a path that D currently owns.
+            self.prepared = None
+            self._approach_active = False
+            return
         ready = (
             self._motion_inputs_ready(now_ns)
             if self.active is not None
@@ -927,13 +994,16 @@ class StaticAvoidanceNode(Node):
                 self._classification_hold_until_ns = max(
                     self._classification_hold_until_ns,
                     steady_ns + 2 * self._timeout_ns)
-            if self.active is None and self.prepared is not None:
+            if (self.active is None and self.prepared is not None
+                    and not self._moving_candidate(self.prepared)):
                 classified_targets = ()
             elif self.active is None and not classified_targets:
                 status = self.sensor.matched[0]
                 classification_state = self._dynamic_selector.classification_state(
                     now_ns, time.monotonic_ns(), status['source_stamp_ns'],
                     status['obstacle_digest'])
+                if classification_state == 'MOVING' and not self._moving_confirmed:
+                    classification_state = 'PENDING'
                 if classification_state in ('PENDING', 'STATIC'):
                     self._classification_hold_until_ns = max(
                         self._classification_hold_until_ns,
@@ -983,56 +1053,8 @@ class StaticAvoidanceNode(Node):
             return
 
         if self.active is None and self.prepared is not None:
-            prepared = self.prepared
-            target = self._prepared_target(prepared, avoidance_targets)
-            station = prepared.pair.original_index.project(pose[:2])
-            plan = None
-            path_clear = False
-            entry_compatible = self._prepared_entry_compatible(
-                prepared.plan, station, pose)
-            if entry_compatible:
-                if target is None:
-                    plan = self.generator.revalidate_retained(
-                        prepared.plan, obstacles, self.road,
-                        boundary_reason=(
-                            self.network.boundaries.swept_reason))
-                else:
-                    plan = self.generator.extend_return(
-                        prepared.plan, prepared.pair, station, obstacles,
-                        self.road, target,
-                        boundary_reason=(
-                            self.network.boundaries.swept_reason))
-                path_clear = (
-                    plan is not None
-                    and self.generator.remaining_path_clear(
-                        plan, station, obstacles))
-                if path_clear:
-                    self.generation += 1
-                    self.active = ActivePlan(
-                        plan, prepared.pair, self.generation,
-                        (target.identity if target is not None else None),
-                        prepared.alternatives)
-                    self.prepared = None
-                    self._active_previous_pose = pose
-                    target_speed = self.generator.target_speed(
-                        plan, station, self.nominal_speed_kmh)
-                    if target_speed is not None and target_speed > 0.0:
-                        self._publish_active(
-                            self.active, station, target_speed)
-                        return
-            logger = getattr(self, '_candidate_logger', None)
-            if logger is not None:
-                if not entry_compatible:
-                    rejection = 'ENTRY_PATH_DIVERGED'
-                elif plan is None:
-                    rejection = 'CURRENT_GEOMETRY_REJECTED'
-                else:
-                    rejection = 'REMAINING_PATH_OCCUPIED'
-                logger.info(
-                    f'Phase B prepared candidate rejected: {rejection} '
-                    f'station={station:.2f} '
-                    f'entry={prepared.plan.profile.entry_start_m:.2f}')
-            self.prepared = None
+            if self._admit_prepared(pose, obstacles, avoidance_targets):
+                return
 
         if self.active is not None:
             station = self.active.pair.original_index.project(pose[:2])
@@ -1065,13 +1087,8 @@ class StaticAvoidanceNode(Node):
                         self.get_logger().warning(
                             'Phase B retained extension rejected: '
                             f'station={station:.2f} conflict={conflict}')
-                        if self._switch_to_validated_alternative(
-                                pose, obstacles, avoidance_targets,
-                                conflict):
-                            return
-                        self.active = None
-                        self._active_previous_pose = None
-                        self._publish_inactive('RETAINED_PATH_OCCUPIED')
+                        self._resolve_conflict(
+                            pose, obstacles, avoidance_targets, conflict)
                         return
                     if updated_plan is not self.active.plan:
                         self.active = ActivePlan(
@@ -1096,12 +1113,13 @@ class StaticAvoidanceNode(Node):
                 self.get_logger().warning(
                     'Phase B retained sweep rejected: '
                     f'station={station:.2f} conflict={conflict}')
-                if self._switch_to_validated_alternative(
-                        pose, obstacles, avoidance_targets, conflict):
-                    return
-                self.active = None
-                self._active_previous_pose = None
-                self._publish_inactive('RETAINED_PATH_OCCUPIED')
+                self._resolve_conflict(
+                    pose, obstacles, avoidance_targets, conflict)
+                return
+            if not self._output_active and not (
+                    self._path_pose_compatible(self.active.plan, station, pose)
+                    and self._prepared_speed_compatible(
+                        self.active.plan, self.motion_speed_kmh)):
                 return
             target = self.generator.target_speed(
                 self.active.plan, station, self.nominal_speed_kmh)
@@ -1167,9 +1185,59 @@ class StaticAvoidanceNode(Node):
                 matches.append(target)
         return matches[0] if len(matches) == 1 else None
 
+    def _admit_prepared(self, pose, obstacles, avoidance_targets):
+        primary = self.prepared
+        self.prepared = None
+        candidates = (primary, *primary.alternatives)
+        logger = getattr(self, '_candidate_logger', None)
+        for index, prepared in enumerate(candidates):
+            target = self._prepared_target(prepared, avoidance_targets)
+            if self._dynamic_selector is not None and self._moving_candidate(prepared):
+                continue
+            station = prepared.pair.original_index.project(pose[:2])
+            if not self._prepared_entry_compatible(prepared.plan, station, pose):
+                rejection = 'ENTRY_PATH_DIVERGED'
+            elif not self._prepared_speed_compatible(prepared.plan, self.motion_speed_kmh):
+                # Decelerate on the original path before handing the controller
+                # a lateral path designed for the existing maneuver speed.
+                self.prepared = primary
+                self._publish_approach()
+                return True
+            else:
+                boundary_reason = self.network.boundaries.swept_reason
+                if target is None:
+                    plan = self.generator.revalidate_retained(
+                        prepared.plan, obstacles, self.road,
+                        boundary_reason=boundary_reason)
+                else:
+                    plan = self.generator.extend_return(
+                        prepared.plan, prepared.pair, station, obstacles,
+                        self.road, target, boundary_reason=boundary_reason)
+                if plan is None:
+                    rejection = 'CURRENT_GEOMETRY_REJECTED'
+                elif not self.generator.remaining_path_clear(plan, station, obstacles):
+                    rejection = 'REMAINING_PATH_OCCUPIED'
+                else:
+                    target_speed = self.generator.target_speed(
+                        plan, station, self.nominal_speed_kmh)
+                    if target_speed is not None and target_speed > 0.0:
+                        self.generation += 1
+                        self.active = ActivePlan(
+                            plan, prepared.pair, self.generation,
+                            target.identity if target is not None else None,
+                            candidates[index + 1:])
+                        self._active_previous_pose = pose
+                        self._publish_active(self.active, station, target_speed)
+                        return True
+                    rejection = 'POSITIVE_SPEED_UNAVAILABLE'
+            if logger is not None:
+                logger.info(
+                    f'Phase B prepared candidate rejected: {rejection} '
+                    f'station={station:.2f} '
+                    f'entry={prepared.plan.profile.entry_start_m:.2f}')
+        return False
+
     def _prepared_entry_compatible(self, plan, station, pose):
-        if plan.profile.entry_start_m > station:
-            return True
         return self._path_pose_compatible(plan, station, pose)
 
     def _path_pose_compatible(self, plan, station, pose):
@@ -1202,6 +1270,17 @@ class StaticAvoidanceNode(Node):
             <= self._PREPARED_ENTRY_TRACKING_LIMIT_M
             and heading_error <= self._handoff_heading_tolerance_rad
         )
+
+    def _resolve_conflict(self, pose, obstacles, targets, conflict):
+        # Only a transient obstruction of the remaining sweep is retryable.
+        # Keep checking the body and the entire remaining path on fresh frames.
+        if self._output_active and self._switch_to_validated_alternative(
+                pose, obstacles, targets, conflict):
+            return
+        if not conflict or conflict[0] != 'SWEEP_INTERSECTION':
+            self.active = None
+            self._active_previous_pose = None
+        self._publish_inactive('RETAINED_PATH_OCCUPIED')
 
     def _switch_to_validated_alternative(
         self, pose, obstacles, avoidance_targets, conflict=None,
@@ -1388,9 +1467,19 @@ class StaticAvoidanceNode(Node):
         message.generation = self.generation
         message.path = deepcopy(source.path)
         message.path.header = message.header
-        message.target_speed_kmh = min(
-            float(source.target_speed_kmh),
-            float(self.generator.config.avoidance_speed_kmh))
+        cap = self.generator.config.avoidance_speed_kmh
+        if self.prepared is not None and self.motion_pose is not None:
+            prepared = self.prepared
+            station = prepared.pair.original_index.project(self.motion_pose[:2])
+            prepared_cap = self.generator.target_speed(
+                prepared.plan, station, self.nominal_speed_kmh)
+            if prepared_cap is not None:
+                cap = prepared_cap
+        elif self._observed_approach is not None:
+            observed_cap, received_ns = self._observed_approach
+            if 0 <= time.monotonic_ns() - received_ns <= self._timeout_ns:
+                cap = observed_cap
+        message.target_speed_kmh = min(float(source.target_speed_kmh), cap)
         message.active = bool(
             message.target_speed_kmh > 0.05
             and len(message.path.poses) >= 2)
@@ -1425,7 +1514,8 @@ class StaticAvoidanceNode(Node):
         self._output_active = False
         self._approach_active = False
         if reason == 'STATIC_AVOIDANCE_COMPLETE':
-            self._normal_conflict_until_ns = 0
+            # Keep tracking through the ownership change while A refreshes.
+            self._normal_conflict_until_ns = time.monotonic_ns() + 2 * self._timeout_ns
         if reason != 'INPUT_NOT_CURRENT':
             self._classification_hold_until_ns = 0
             self._candidate_epoch += 1

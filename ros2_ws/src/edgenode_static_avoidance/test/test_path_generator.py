@@ -20,6 +20,61 @@ from edgenode_static_avoidance.reference_path import (
     resolve_route_index)
 
 
+def test_observed_approach_reaches_twenty_only_near_shift_entry():
+    generator = StaticAvoidancePathGenerator()
+    pair = StraightLanePair()
+    obstacle = box(100., 105., -1., 1.)
+    station = generator.path_conflict_station(pair, 0., [obstacle])
+    assert station == 100.
+    far = generator.observed_approach_speed(pair, 0., station, 60., 60.)
+    middle = generator.observed_approach_speed(pair, 30., station, 60., 60.)
+    near = generator.observed_approach_speed(pair, 73., station, 20., 60.)
+    assert 20. < middle < far <= 60.
+    assert near == 20.
+
+
+def test_prepared_entry_revalidates_next_candidate_when_primary_is_rejected():
+    node = object.__new__(StaticAvoidanceNode)
+    pair = StraightLanePair()
+    primary, backup = object(), object()
+    node.prepared = PreparedPlan(primary, pair, None, None, (
+        PreparedPlan(backup, pair, None, None),))
+    node._prepared_target = lambda prepared, targets: None
+    node._dynamic_selector = None
+    node._prepared_entry_compatible = lambda plan, station, pose: True
+    node._prepared_speed_compatible = lambda plan, speed: speed <= 21.
+    node.road = road()
+    node.network = SimpleNamespace(boundaries=SimpleNamespace(swept_reason=lambda _: ''))
+    revalidated = []
+
+    def revalidate(plan, *_args, **_kwargs):
+        revalidated.append(plan)
+        return plan if plan is backup else None
+
+    node.generator = SimpleNamespace(
+        revalidate_retained=revalidate,
+        remaining_path_clear=lambda plan, *_: plan is backup,
+        target_speed=lambda *_: 20.0)
+    node.generation = 0
+    node.nominal_speed_kmh = 60.0
+    node.motion_speed_kmh = 44.0
+    published = []
+    node._publish_approach = lambda: published.append('approach')
+    node._publish_active = lambda plan, station, speed: published.append((plan, speed))
+
+    pose = (0.0, 0.0, 0.0)
+    assert node._admit_prepared(pose, (), ())
+    assert published == ['approach']
+    assert not revalidated
+
+    published.clear()
+    node.motion_speed_kmh = 20.0
+    assert node._admit_prepared(pose, (), ())
+    assert revalidated == [primary, backup]
+    assert node.active.plan is backup
+    assert published == [(node.active, 20.0)]
+
+
 class StraightLanePair:
     def __init__(self, side='left', length=220.0, separation=4.0):
         self.side = side
@@ -287,7 +342,12 @@ def test_prepared_raw_path_uses_latest_occupancy_when_identity_rekeys():
         node._active_previous_pose = None
         node._approach_active = False
         node._normal_conflict_until_ns = 0
+        node._dynamic_selected = False
+        node._moving_confirmed = set()
+        node._moving_evidence = SimpleNamespace(fixed_surface=set())
+        node._traffic = ()
         node._dynamic_selector = None
+        node._handoff_heading_tolerance_rad = math.radians(7.)
         node.motion_pose = (10.0, 0.0, 0.0)
         node.motion_speed_kmh = plan.target_speed_kmh
         node.nominal_speed_kmh = 60.0
@@ -318,6 +378,39 @@ def test_prepared_raw_path_uses_latest_occupancy_when_identity_rekeys():
     blocked._plan()
     assert blocked.active is None
     assert not blocked.published
+
+    moving = make_node((target,))
+    moving._dynamic_selector = SimpleNamespace(
+        classification_state=lambda *_: 'MOVING')
+    moving._classified_targets = lambda _: ()
+    moving.sensor = SimpleNamespace(matched=(
+        {'source_stamp_ns': 1, 'obstacle_digest': 'frame'},))
+    moving._approach_active = True
+    moving._moving_confirmed = {1}
+    moving._traffic = (dict(id=1, center_xy=[98., 0.], motion='MOVING'),)
+    reasons = []
+    moving._publish_handoff = reasons.append
+    moving._plan()
+    assert reasons == ['STATIC_CLASSIFICATION_CLEARED']
+    assert moving.active is None and moving.prepared is None
+    assert not moving.published
+
+    unmatched = make_node((target,))
+    unmatched._dynamic_selector = object()
+    unmatched._traffic = moving._traffic
+    assert not unmatched._admit_prepared(
+        unmatched.motion_pose, (target,), (unrelated,))
+    assert not unmatched.published
+
+    # Fitted centre drift over a measured stationary rear face must not
+    # discard a valid prepared lattice or yield the approach to D.
+    parked = make_node((target,))
+    parked._dynamic_selector = moving._dynamic_selector
+    parked._classified_targets = lambda _: ()
+    parked._traffic = moving._traffic
+    parked._moving_evidence.fixed_surface = {1}
+    parked._plan()
+    assert parked.active is not None and parked.published
 
 
 def test_prepared_entry_requires_current_path_tracking_compatibility():

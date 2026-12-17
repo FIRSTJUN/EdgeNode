@@ -151,9 +151,9 @@ class BehaviorManagerNode(Node):
         self._normal = (message, self._now_ns())
         self._normal_common_stop = bool(
             message.common_stop and message.target_speed_kmh <= 0.05)
-        if self.selector.selected == STATIC:
-            # Only A's common authorities (sensor, enable, goal, emergency)
-            # may override the selected B motion. A path-specific limits do not.
+        if self.selector.selected in (STATIC, DYNAMIC):
+            # Only A's common stops may override a maneuver's selected path.
+            # A continues validating in the background until a safe handoff.
             if message.common_stop and message.target_speed_kmh <= 0.05:
                 BehaviorManagerNode._publish_plan(self, message)
             return
@@ -206,17 +206,25 @@ class BehaviorManagerNode(Node):
                 and math.isfinite(float(message.target_speed_kmh))
                 and float(message.target_speed_kmh) > 0.05
             )
-            if usable:
+            if usable and not self._approach_override_active:
                 self._approach_override_active = True
+                self._dynamic_approach_active = False
+                self._publish_selection('STATIC_CLASSIFICATION_PENDING')
             normal_stop = bool(
                 self._normal is not None
                 and float(self._normal[0].target_speed_kmh) <= 0.05)
             if usable and not normal_stop:
                 BehaviorManagerNode._publish_plan(self, message)
             return
+        was_approaching = self._approach_override_active
         self._approach_override_active = False
+        if was_approaching and before == selected == NORMAL:
+            self._publish_selection(message.reason or 'STATIC_CLASSIFICATION_CLEARED')
         if selected == STATIC and bool(message.active) and bool(message.valid):
             if selected != before:
+                # D resets its UNKNOWN state as soon as B owns the path.
+                # It will not send a separate release for that speed override.
+                self._dynamic_approach_active = False
                 self._publish_selection(message.reason or 'STATIC_SELECTED')
             # A's existing common stop authority has priority until a newer
             # valid A plan explicitly clears it. B motion must not overwrite
@@ -249,7 +257,7 @@ class BehaviorManagerNode(Node):
                 and len(message.path.poses) >= 2
                 and math.isfinite(float(message.target_speed_kmh))
                 and float(message.target_speed_kmh) >= 0.0)
-            self._dynamic_approach_active = usable
+            self._dynamic_approach_active = usable and not self._approach_override_active
             normal_stop = bool(
                 self._normal is not None
                 and float(self._normal[0].target_speed_kmh) <= 0.05)
@@ -258,6 +266,16 @@ class BehaviorManagerNode(Node):
             return
         self._dynamic_approach_active = False
         before = self.selector.selected
+        if before == NORMAL and (self._approach_override_active
+                                 or message.control_state != 'D_FOLLOW'
+                                 or message.target_speed_kmh <= .05):
+            # Honor a stop without changing the current path owner. Only a
+            # confirmed follow can start D after B releases its approach.
+            if (message.active and message.valid and
+                    0.0 <= message.target_speed_kmh <= .05):
+                self._dynamic_approach_active = True
+                BehaviorManagerNode._publish_plan(self, message)
+            return
         selected = self.selector.accept_dynamic(DynamicCandidate(
             active=bool(message.active), valid=bool(message.valid),
             path_point_count=len(message.path.poses),
@@ -371,6 +389,7 @@ class BehaviorManagerNode(Node):
         if self.motion_selection_pub is not None:
             self.motion_selection_pub.publish(String(data=json.dumps({
                 'selected_module': actual,
+                'static_approach': self._approach_override_active,
                 'reason': reason,
             }, separators=(',', ':'))))
 

@@ -150,6 +150,33 @@ def test_only_explicit_b_motion_state_can_take_control_from_a():
     assert selector.accept_static(candidate(motion_ready=True)) == STATIC
 
 
+def test_static_takeover_clears_unknown_override_and_waits_for_fresh_normal():
+    harness = SimpleNamespace(
+        dynamic_overtaking_enabled=True,
+        selector=ExclusiveSelector(350_000_000),
+        plan_pub=_Publisher(), _normal=None, _normal_common_stop=False,
+        _approach_override_active=False, _dynamic_approach_active=False,
+        _awaiting_normal_after_handoff=False,
+        _now_ns=lambda: 1_000_000_000,
+        _normal_usable=BehaviorManagerNode._normal_usable,
+        _publish_selection=lambda reason: None,
+        get_clock=lambda: SimpleNamespace(
+            now=lambda: SimpleNamespace(nanoseconds=1_000_000_000)))
+    unknown = _behavior_plan(DYNAMIC, 15.0, control_state='D_UNKNOWN_WAIT')
+    BehaviorManagerNode._dynamic_plan(harness, unknown)
+    assert harness._dynamic_approach_active
+    static = _behavior_plan(STATIC, 20.0, control_state='STATIC_AVOIDANCE')
+    BehaviorManagerNode._static_plan(harness, static)
+    assert not harness._dynamic_approach_active
+    release = _behavior_plan(STATIC, 0.0)
+    release.handoff_ready = True
+    BehaviorManagerNode._static_plan(harness, release)
+    assert harness.plan_pub.messages[-1] is static
+    fresh = _behavior_plan(NORMAL, 25.0)
+    BehaviorManagerNode._normal_plan(harness, fresh)
+    assert harness.plan_pub.messages[-1] is fresh
+
+
 def dynamic_candidate(**overrides):
     values = dict(
         active=True, valid=True, path_point_count=20,
@@ -178,6 +205,7 @@ def test_unknown_dynamic_plan_slows_without_taking_path_ownership():
         _dynamic_approach_active=False,
         _awaiting_normal_after_handoff=False,
         _now_ns=lambda: 1_000_000_000,
+        _normal_usable=BehaviorManagerNode._normal_usable,
         _publish_selection=lambda reason: None,
         speed_sign_limit=None,
         school_zone_limit=None,
@@ -193,9 +221,33 @@ def test_unknown_dynamic_plan_slows_without_taking_path_ownership():
     assert harness.plan_pub.messages == [unknown]
 
     moving = _behavior_plan(DYNAMIC, 30.0, control_state='D_FOLLOW')
+    harness._approach_override_active = True
+    BehaviorManagerNode._dynamic_plan(harness, moving)
+    assert harness.selector.selected == NORMAL
+    assert harness.plan_pub.messages[-1] is unknown
+    entry = _behavior_plan(DYNAMIC, 30.0, control_state='D_ENTRY')
+    BehaviorManagerNode._dynamic_plan(harness, entry)
+    assert harness.selector.selected == NORMAL
+    assert harness.plan_pub.messages[-1] is unknown
+    stale = _behavior_plan(DYNAMIC, 0.0, control_state='D_SAFE_STOP')
+    stale.active = True
+    stale.path.poses = [PoseStamped(), PoseStamped()]
+    BehaviorManagerNode._dynamic_plan(harness, stale)
+    assert harness.selector.selected == NORMAL
+    assert harness.plan_pub.messages[-1] is stale
+    BehaviorManagerNode._dynamic_plan(harness, entry)
+    assert harness.selector.selected == NORMAL
+    assert harness.plan_pub.messages[-1] is stale
+    harness._approach_override_active = False
     BehaviorManagerNode._dynamic_plan(harness, moving)
     assert harness.selector.selected == DYNAMIC
     assert harness.plan_pub.messages[-1] is moving
+
+    BehaviorManagerNode._normal_plan(harness, _behavior_plan(NORMAL, 40.0))
+    assert harness.plan_pub.messages[-1] is moving
+    stop = _behavior_plan(NORMAL, 0.0, common_stop=True)
+    BehaviorManagerNode._normal_plan(harness, stop)
+    assert harness.plan_pub.messages[-1] is stop
 
     handoff = _behavior_plan(DYNAMIC, 0.0)
     handoff.active = False

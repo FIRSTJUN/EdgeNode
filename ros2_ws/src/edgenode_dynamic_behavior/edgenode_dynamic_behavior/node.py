@@ -8,6 +8,7 @@ import numpy as np
 import rclpy
 from edgenode_behavior_msgs.msg import BehaviorPlan
 from edgenode_planning.lane_geometry import PolylineIndex, sample
+from edgenode_static_avoidance.dynamic_static_selection import MovingEvidence
 from geometry_msgs.msg import PoseStamped
 from morai_ros2_msgs.msg import EgoVehicleStatus
 from nav_msgs.msg import Odometry, Path
@@ -18,7 +19,8 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from std_msgs.msg import Float32, Float64, String
 
-from .planner import DynamicOvertakePlanner, TrafficTrack, parse_tracks
+from .planner import (
+    DynamicOvertakePlanner, TrafficTrack, associate_vehicle_surfaces, parse_tracks)
 
 
 NORMAL = 'phase_a_normal'
@@ -79,8 +81,11 @@ class DynamicBehaviorNode(Node):
         self.map_receipt = None
         self.tracking = None
         self.tracks = ()
+        self._moving_evidence = MovingEvidence()
+        self._moving_confirmed = set()
         self.tracking_receipt = None
         self.actual_selected = NORMAL
+        self.static_approach = False
         self.state = 'MONITOR'
         self.target_id = None
         self.target_last = None
@@ -172,7 +177,9 @@ class DynamicBehaviorNode(Node):
 
     def _ego_status(self, message):
         if math.isfinite(float(message.front_steer_angle)):
-            self.steering_rad = float(message.front_steer_angle)
+            # MORAI reports right-positive degrees, candidate curvature is
+            # left-positive and uses radians.
+            self.steering_rad = -math.radians(float(message.front_steer_angle))
 
     def _progress(self, message):
         if math.isfinite(message.data) and message.data >= 0.0:
@@ -204,17 +211,20 @@ class DynamicBehaviorNode(Node):
                 return
             self.tracking = payload
             self.tracks = parse_tracks(payload)
+            self._moving_confirmed = self._moving_evidence.update(payload)
             self.tracking_receipt = time.monotonic_ns()
         except (TypeError, ValueError, json.JSONDecodeError):
             return
 
     def _selection(self, message):
         try:
-            selected = json.loads(message.data).get('selected_module')
+            selection = json.loads(message.data)
+            selected = selection.get('selected_module')
         except (TypeError, ValueError, json.JSONDecodeError):
             return
         if selected in (NORMAL, STATIC, DYNAMIC):
             self.actual_selected = selected
+            self.static_approach = selection.get('static_approach') is True
 
     def _inputs_ready(self):
         steady = time.monotonic_ns()
@@ -274,13 +284,32 @@ class DynamicBehaviorNode(Node):
         if self.target_id is not None:
             exact = next((row for row in relations
                           if row['track'].identifier == self.target_id), None)
+            if self.state in ('ENTRY', 'PASS', 'RETURN'):
+                projected = exact or self._projected_target()
+                if projected is not None:
+                    # A partial face can get a new track ID. Reassociate
+                    # only a unique, newly observed moving vehicle at the
+                    # missing target's predicted position and velocity.
+                    if exact is None or exact['track'].observed_ns < int(
+                            self.tracking['source_stamp_ns']):
+                        matches = [row for row in relations if (
+                            row['track'].identifier != self.target_id
+                            and row['track'].observed_ns == self.tracking['source_stamp_ns']
+                            and row['track'].motion == 'MOVING'
+                            and row['forward_speed'] > .3
+                            and abs(row['station'] - projected['station']) <= 2.465
+                            and abs(row['lateral'] - projected['lateral']) <= 1.06
+                            and abs(row['forward_speed'] - projected['forward_speed']) <= 1.5)]
+                        if len(matches) == 1:
+                            exact = matches[0]
+                            self.target_id = exact['track'].identifier
+                    if exact is not None:
+                        self.target_last = exact
+                        return exact
+                    return projected
             if exact is not None:
                 self.target_last = exact
                 return exact
-            if self.state in ('ENTRY', 'PASS', 'RETURN'):
-                projected = self._projected_target()
-                if projected is not None:
-                    return projected
         eligible = [row for row in relations if (
             -15.0 <= row['delta'] <= self.detection_horizon
             and abs(row['lateral']) <= 2.4
@@ -303,9 +332,13 @@ class DynamicBehaviorNode(Node):
             return None
         track = self.target_last['track']
         source_ns = int(self.tracking.get('source_stamp_ns', 0))
-        elapsed = (source_ns - track.observed_ns) / 1e9
-        if not 0.0 <= elapsed <= 3.5:
+        # The tracker already propagates missed observations to its frame
+        # epoch. Age the observation once, then predict only the residual.
+        epoch = track.state_source_ns or track.observed_ns
+        if not (track.observed_ns <= epoch <= source_ns
+                and source_ns - track.observed_ns <= 3_500_000_000):
             return None
+        elapsed = (source_ns - epoch) / 1e9
         F = np.eye(4)
         F[0, 2] = elapsed
         F[1, 3] = elapsed
@@ -348,6 +381,14 @@ class DynamicBehaviorNode(Node):
                     row.identifier == projected['track'].identifier
                     for row in tracks):
                 tracks.append(projected['track'])
+            if len(tracks) > 1 and self.locked_pair is not None:
+                pair = self.locked_pair
+                station = pair.original_index.project(self.pose[:2])
+                row = pair.at(max(0., min(pair.length, station)))
+                if row is not None:
+                    return tuple(associate_vehicle_surfaces(
+                        tracks, self.target_id, row['original'][1],
+                        self.get_clock().now().nanoseconds))
         return tuple(tracks)
 
     @staticmethod
@@ -358,13 +399,8 @@ class DynamicBehaviorNode(Node):
         command = max(0.0, 3.6 * lead_mps + 0.9 * (gap_m - desired))
         return min(float(nominal_kmh), command)
 
-    def _overtake_speed(self, target):
-        lead_kmh = max(0.0, 3.6 * target['forward_speed'])
-        return min(float(self.nominal_kmh), max(30.0, lead_kmh + 22.0))
-
-    def _pass_speed(self, target):
-        lead_kmh = max(0.0, 3.6 * target['forward_speed'])
-        return min(float(self.nominal_kmh), max(40.0, lead_kmh + 30.0))
+    def _overtake_speed(self):
+        return min(float(self.nominal_kmh), 30.0)
 
     def _set_state(self, state, reason):
         if state != self.state:
@@ -474,7 +510,8 @@ class DynamicBehaviorNode(Node):
         candidates = self.planner.candidates(
             pairs, self.pose, mode, lengths, prediction_speed,
             self._safety_tracks(), self.get_clock().now().nanoseconds,
-            int(self.tracking['source_stamp_ns']), self.steering_rad)
+            int(self.tracking['source_stamp_ns']), self.steering_rad,
+            best_only=True)
         if not candidates:
             failure = json.dumps(
                 self.planner.last_candidate_rejections, sort_keys=True)
@@ -487,24 +524,47 @@ class DynamicBehaviorNode(Node):
         return candidates[0]
 
     def _safe_lane_path(self, pair, lane, speed_kmh):
-        points = self.planner.lane_path(pair, self.pose, lane)
-        geometry, _ = self.planner.geometry(points, self.pose, speed_kmh)
-        if not geometry:
-            return None, 'D_LANE_GEOMETRY_UNSAFE'
-        traffic, _, reason = self.planner.traffic(
-            points, self.pose, speed_kmh, self._safety_tracks(),
-            self.get_clock().now().nanoseconds,
-            int(self.tracking['source_stamp_ns']))
-        return (points, reason) if traffic else (None, reason)
+        # Rejoin the surveyed lane over the prediction distance. A fixed
+        # five-metre correction at passing speed can exceed lateral limits.
+        pose = self.pose
+        speed = max(speed_kmh, self.speed_kmh)
+        preview = max(12.0, speed / 3.6 * self.planner.prediction_s)
+        reason = 'D_LANE_GEOMETRY_UNSAFE'
+        for length in (preview, preview + 8., preview + 16.):
+            points = self.planner.lane_path(pair, pose, lane, length)
+            geometry, _ = self.planner.geometry(points, pose, speed)
+            if not geometry:
+                continue
+            traffic, _, reason = self.planner.traffic(
+                points, pose, speed, self._safety_tracks(),
+                self.get_clock().now().nanoseconds,
+                int(self.tracking['source_stamp_ns']))
+            if traffic:
+                return points, reason
+        return None, reason
 
-    def _retained_path_safe(self, speed_kmh):
+    def _retained_command(self, speed_kmh):
         if len(self.last_path) < 2:
-            return False, 'D_RETAINED_PATH_UNAVAILABLE'
-        traffic, _, reason = self.planner.traffic(
-            self.last_path, self.pose, speed_kmh, self._safety_tracks(),
-            self.get_clock().now().nanoseconds,
-            int(self.tracking['source_stamp_ns']))
-        return traffic, reason
+            return None, 'D_RETAINED_PATH_UNAVAILABLE'
+        pose, measured = self.pose, self.speed_kmh
+        tracks = self._safety_tracks()
+        source = int(self.tracking['source_stamp_ns'])
+        # When acceleration is blocked, check holding the current speed
+        # over the same horizon, including the measured speed in both checks.
+        for command in (speed_kmh, measured):
+            traffic, _, reason = self.planner.traffic(
+                self.last_path, pose, max(command, measured), tracks,
+                self.get_clock().now().nanoseconds, source)
+            if traffic:
+                return command, reason
+            if reason != 'D_PREDICTED_TRAFFIC_CONFLICT':
+                break
+            self.get_logger().warning(
+                f'{self.state} target={self.target_id} checked={max(command, measured):.1f} '
+                f'{self.planner.last_conflict}', throttle_duration_sec=.4)
+            if command <= measured or measured < 3.6:
+                break
+        return None, reason
 
     def _return_gap_ready(self, target):
         if target is None:
@@ -516,8 +576,8 @@ class DynamicBehaviorNode(Node):
         return -target['delta'] >= required
 
     def _plan(self):
-        if self.actual_selected == STATIC:
-            if self.state != 'MONITOR':
+        if self.actual_selected == STATIC or self.static_approach:
+            if self.state != 'MONITOR' or self.target_id is not None:
                 self._reset()
             return
         if not self._inputs_ready():
@@ -536,6 +596,7 @@ class DynamicBehaviorNode(Node):
                 self._set_state('UNKNOWN', 'D_UNKNOWN_AHEAD')
             elif (
                 target['track'].motion == 'MOVING'
+                and target['track'].identifier in self._moving_confirmed
                 and target['delta'] <= self.detection_horizon and closing > 0.3
             ):
                 self.generation += 1
@@ -552,7 +613,8 @@ class DynamicBehaviorNode(Node):
             if target['track'].motion == 'STATIC':
                 self._handoff('D_TARGET_CLASSIFIED_STATIC')
                 return
-            if target['track'].motion == 'MOVING':
+            if (target['track'].motion == 'MOVING'
+                    and target['track'].identifier in self._moving_confirmed):
                 self._set_state('FOLLOW', 'D_TARGET_CLASSIFIED_MOVING')
                 self._publish_follow(target)
                 return
@@ -570,9 +632,27 @@ class DynamicBehaviorNode(Node):
             if target['track'].motion != 'MOVING':
                 self._publish_follow(target, 'D_UNKNOWN_WAIT')
                 return
+            # Publishing a follow request is not a grant. B may be slowing
+            # on the normal path while its static maneuver is being admitted.
+            if (self.actual_selected != DYNAMIC or target['forward_speed'] <= .3
+                    or target['track'].identifier not in self._moving_confirmed):
+                self._publish_follow(target)
+                return
             pairs = self.planner.pairs(
                 self.reference, self.progress_m, self.current_link)
-            speed = self._overtake_speed(target)
+            speed = self._overtake_speed()
+            if target['forward_speed'] >= speed / 3.6:
+                self._publish_follow(target)
+                return
+            # Reserve the pass, the minimum return transition and the
+            # validated normal-lane run-out before committing to entry.
+            closing = speed / 3.6 - target['forward_speed']
+            pass_m = (target['delta'] + self.return_clearance + 1.12 + 2.465
+                      + 2.0 * math.sqrt(np.linalg.eigvalsh(
+                          target['track'].covariance[:2, :2]).max())) * (speed / 3.6) / closing
+            pairs = tuple(pair for pair in pairs if (
+                pair.length - max(0., pair.original_index.project(self.pose[:2]))
+                >= max(32., pass_m) + 32. + 20.))
             candidate = self._candidate(pairs, 'OUT', speed)
             if candidate is None:
                 self._publish_follow(target)
@@ -590,19 +670,19 @@ class DynamicBehaviorNode(Node):
         if pair is None:
             self._publish_stop('D_LEGAL_ADJACENT_LANE_LOST')
             return
-        speed = self._overtake_speed(target) if target is not None else min(
-            float(self.nominal_kmh), 35.0)
-        if self.state == 'PASS':
-            speed = self._pass_speed(target) if target is not None else min(
-                float(self.nominal_kmh), 40.0)
+        speed = self._overtake_speed()
+        if self.state == 'RETURN':
+            # Keep the speed used to validate the return, subject to the
+            # current nominal limit and all manager caps.
+            speed = min(self.return_speed_kmh, float(self.nominal_kmh))
 
         if self.state == 'ENTRY':
             original_d, adjacent_d, _ = self._pair_distance(pair)
             if adjacent_d <= 0.70 and adjacent_d < original_d:
                 self._set_state('PASS', 'D_ADJACENT_LANE_REACHED')
             else:
-                safe, reason = self._retained_path_safe(speed)
-                if not safe:
+                speed, reason = self._retained_command(speed)
+                if speed is None:
                     self._publish_stop(reason)
                 else:
                     self._publish_path(
@@ -615,15 +695,16 @@ class DynamicBehaviorNode(Node):
                 candidate = self._candidate((pair,), 'IN', speed)
                 if candidate is not None:
                     self.transition_m = candidate.transition_m
+                    self.return_speed_kmh = speed
                     self._set_state('RETURN', 'D_RETURN_GAP_CONFIRMED')
                     self._publish_path(
                         candidate.points, speed, 'D_RETURN',
                         'D_RETURN_TO_ORIGINAL')
                     return
-            safe, reason = self._retained_path_safe(speed)
-            if safe:
+            command, reason = self._retained_command(speed)
+            if command is not None:
                 self._publish_path(
-                    self.last_path, speed, 'D_PASS', 'D_PASSING')
+                    self.last_path, command, 'D_PASS', 'D_PASSING')
                 return
             if reason != 'SHORT_PREDICTION_PATH':
                 self._publish_stop(reason)
@@ -647,8 +728,8 @@ class DynamicBehaviorNode(Node):
                 else:
                     self._publish_stop('D_WAIT_FRESH_NORMAL_HANDOFF')
                 return
-            safe, reason = self._retained_path_safe(speed)
-            if not safe:
+            speed, reason = self._retained_command(speed)
+            if speed is None:
                 self._publish_stop(reason)
             else:
                 self._publish_path(

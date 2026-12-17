@@ -256,6 +256,7 @@ class ControlNode(Node):
 
         self.target_error = 0.0
         self.target_speed_kmh = 0.0
+        self._track_path_during_stop = False
         self._previous_target_speed_kmh = None
         self._target_decreasing = False
         self.current_speed_kmh = 0.0
@@ -356,6 +357,7 @@ class ControlNode(Node):
         self.target_speed_stamp_ns = now
 
     def target_speed_cb(self, msg: Float32):
+        self._track_path_during_stop = False
         self._update_target_speed(float(msg.data), self.now_ns())
 
     def behavior_plan_cb(self, msg: BehaviorPlan):
@@ -382,6 +384,12 @@ class ControlNode(Node):
             return
         now = self.now_ns()
         self._update_target_speed(speed, now)
+        self._track_path_during_stop = (
+            bool(msg.active) and not bool(msg.common_stop) and len(points) >= 2
+            and msg.control_state in ('NORMAL', 'STATIC_CLASSIFICATION_APPROACH',
+                                      'STATIC_AVOIDANCE', 'D_ENTRY', 'D_PASS',
+                                      'D_RETURN', 'D_FOLLOW', 'D_UNKNOWN_WAIT')
+            and msg.reason != 'D_SAFE_STOP')
         self.target_error = error
         self.local_path_points = points
         self._avoidance_state = msg.control_state
@@ -466,14 +474,19 @@ class ControlNode(Node):
             and 0 <= (now - state_stamp) / 1e9
                 <= self.get_parameter('command_timeout_sec').value)
         normal = behavior_state == 'NORMAL' and state_fresh
+        normal_steering = state_fresh and behavior_state in (
+            'NORMAL', 'STATIC_CLASSIFICATION_APPROACH', 'D_UNKNOWN_WAIT', 'D_FOLLOW')
+        changing_lane = state_fresh and behavior_state in (
+            'STATIC_AVOIDANCE', 'D_ENTRY', 'D_PASS', 'D_RETURN')
         static_speed_control = (behavior_state in (
             'STATIC_CLASSIFICATION_APPROACH', 'STATIC_AVOIDANCE')
             and state_fresh)
-        if normal:
+        if normal_steering:
             minimum = self.get_parameter('normal_lookahead_min_m').value
             heading_budget = self.get_parameter('normal_lookahead_heading_budget_rad').value
             path_error_reference = self.get_parameter('normal_lookahead_error_reference_m').value
-            normal=True
+        elif changing_lane:
+            minimum = max(minimum, self.get_parameter('normal_lookahead_min_m').value)
         lookahead_distance_m = path_lookahead_distance(
             self.current_speed_kmh,self.local_path_points,self.latest_pose,
             lookahead_min_m=minimum,
@@ -488,7 +501,10 @@ class ControlNode(Node):
             return
 
         # Pure Pursuit is LEFT-positive; MORAI sign conversion happens here.
-        prediction=float(self.get_parameter('normal_prediction_time_sec').value) if normal else 0.
+        # Preserve the same response compensation on both sides of a handoff.
+        # Maneuvers retain their own steering and slew limits.
+        prediction = (float(self.get_parameter('normal_prediction_time_sec').value)
+                      if normal_steering or changing_lane else 0.)
         if prediction!=0.:
             result=self.pure_pursuit.compute_compensated(self.local_path_points,*self.latest_pose,
                 speed_kmh=self.current_speed_kmh,measured_curvature=self.measured_curvature,
@@ -526,21 +542,25 @@ class ControlNode(Node):
             result['steering_normalized'],
             steering_sign=self.get_parameter('steering_sign').value,
             max_front_steer_normalized=self.get_parameter(
-                'normal_max_front_steer_normalized' if normal else 'max_front_steer_normalized').value,
+                'normal_max_front_steer_normalized' if normal_steering else 'max_front_steer_normalized').value,
         )
         if front_steer is None:
             self.publish_safe_stop()
             self.speed_pid.reset()
             return
 
-        # Explicit stop clears PID history and overrides path-tracking steering.
+        # A speed cap can stop a valid path midway through a curve. Track it
+        # during braking, while common stops and standstill retain neutral steer.
+        track_path_while_braking = (
+            self._track_path_during_stop and self.current_speed_kmh > .15)
         if self.target_speed_kmh <= 0.05:
             self.speed_pid.reset()
             self.brake_hysteresis.reset()
             self._target_decreasing = False
             accel = 0.0
             brake = 0.65
-            front_steer = 0.0
+            if not track_path_while_braking:
+                front_steer = 0.0
         else:
             # Longitudinal PID in km/h -> normalized pedal command.
             speed_error = self.target_speed_kmh - self.current_speed_kmh
@@ -609,9 +629,9 @@ class ControlNode(Node):
                 self.brake_hysteresis.reset()
 
         slew_rate=float(self.get_parameter(
-            'normal_steering_slew_limit_radps' if normal
+            'normal_steering_slew_limit_radps' if normal_steering
             else 'steering_slew_limit_radps').value)
-        if self.target_speed_kmh>0.05 and slew_rate!=0.:
+        if (self.target_speed_kmh > .05 or track_path_while_braking) and slew_rate != 0.:
             angle_scale=float(self.get_parameter('max_wheel_angle_rad').value)
             limited=limit_steering_change(front_steer*angle_scale,
                 self._last_front_steer*angle_scale,
