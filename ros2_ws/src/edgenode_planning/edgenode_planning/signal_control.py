@@ -143,7 +143,10 @@ class SignalControl:
                                 signal_speed_cap_kmh=0., straight_trial_blocker=reason)
             else:
                 decision['validation_limit_kmh'] = 50.0
-        if 'entry_cap_kmh' in decision:
+        if self.gate.stop_only:
+            decision['validation_limit_kmh'] = self.reviewed_clear_speed_kmh
+            decision['road_limit_mode'] = 'STOP_ONLY'
+        elif 'entry_cap_kmh' in decision:
             decision['validation_limit_kmh'] = min(decision['validation_limit_kmh'], decision['entry_cap_kmh'])
         return decision
 
@@ -258,7 +261,7 @@ class SignalControl:
         cap = decision['speed_cap_kmh']
         validation_cap = decision.get('validation_limit_kmh', self.validation_limit_kmh)
         front = decision.get('front_distance_to_stopline_m')
-        if (decision.get('movement') == 'left' and finite(front) and 0 < front <= 8.
+        if (not self.gate.stop_only and decision.get('movement') == 'left' and finite(front) and 0 < front <= 8.
                 and decision.get('phase') != 'UNSIGNALLED_ENTRY'
                 and not (self.normal_road and decision.get('phase') == 'GO_ON_GREEN'
                          and decision.get('lamp_permissions', {}).get('left_turn_allowed'))):

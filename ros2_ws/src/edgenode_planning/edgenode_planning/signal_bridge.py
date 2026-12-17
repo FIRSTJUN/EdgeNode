@@ -45,6 +45,7 @@ def integrated_control(catalog, mgeo, hdmap):
     gate.camera_first_unreviewed = bool(getattr(gate, 'road_limits', None))
     gate.morai_unprotected_right = gate.camera_first_unreviewed
     gate.morai_small_signal_recovery = False
+    gate.stop_only = True
     control.normal_road = True
     control.camera_frame_id = 'Camera-4'
     return control
@@ -72,6 +73,7 @@ class SignalBridge:
         self.control = integrated_control(catalog, mgeo, hdmap)
         self.matcher = copy(node.map_matcher)
         self.speed = None
+        self.speed_ns = 0
         self.source_route = self.route = None
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='signal_geometry')
         self.pending = None
@@ -193,7 +195,7 @@ class SignalBridge:
         previous_time = control.gate.last_now
         decision = control.decision(
             route=self.route, progress=progress, speed_kmh=self.speed,
-            speed_stamp=stamp, now=now, heading_diff=heading, waypoints=waypoints,
+            speed_stamp=self.speed_ns, now=now, heading_diff=heading, waypoints=waypoints,
             ego_yaw=pose[2], camera_pose=pose, local_points=local_points,
             current_link=link, map_distance=distance, path_verified=True)
         decision['signal_route_link'] = link
@@ -245,7 +247,7 @@ class SignalBridge:
                         state=decision['phase'], reason=decision.get('reason'),
                         current_link=link, camera_stamp_ns=self.camera_stamp)
         envelope['valid_until_ns'] = (now + 500_000_000 if cap == 0. else
-                                      min(self.camera_stamp + 500_000_000, stamp + 600_000_000))
+                                      min(self.camera_stamp + 500_000_000, stamp + 600_000_000, self.speed_ns + 600_000_000))
         self.cap.publish(String(data=json.dumps(envelope, allow_nan=False)))
         self.state.publish(String(data=json.dumps(dict(envelope, decision=decision),
                                                   allow_nan=False)))

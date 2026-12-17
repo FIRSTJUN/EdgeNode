@@ -94,7 +94,10 @@ class TrafficLightGate:
                 and 0 <= now-self.scene_stamp <= 400_000_000
                 and 0 <= now-self.scene_received <= 400_000_000)
 
+    stop_only = False
+
     def reset(self):
+        self.terminal_brake_cap = None
         self.candidate_selector=TrafficLightCandidateSelector();self.selection_diagnostics={};self._selected_track_id=None
         self.cleared=set();self.approached=False;self.crossed=False;self.late_pass=False
         self.last_source=0;self.green_since=None;self.green_count=0;self.entry_authorized=False
@@ -1311,6 +1314,7 @@ class TrafficLightGate:
                 self.small_signal_recovery_count = 0
                 self.small_signal_stop_reason = None
                 self.active_signal=entry_key(a);self.reset_green()
+                self.terminal_brake_cap = None
                 self.view_start = self.view_stamp = self.stripe_stamp = None
                 self.unsignalled_stop = False
                 self.unsignalled_blocked = False
@@ -1422,6 +1426,11 @@ class TrafficLightGate:
                         return result('ENTRY_EVIDENCE_LOST', True, 0., 'WAITING_SIGNAL')
                     # Only a mapped head-free connector with sustained clear
                     # view and a visible stripe can enter at walking speed.
+                    if self.stop_only and clear and self.camera_first_unreviewed and front_distance > 0.:
+                        self.unsignalled_stop = True
+                        self.last_source = source
+                        self.entry_authorized = True
+                        return result('MAP_AND_VIEW_UNSIGNALLED', phase='UNSIGNALLED_ENTRY')
                     rolling = self.camera_first_unreviewed and speed <= 5./3.6
                     if clear and 0 < front_distance <= a['buffer_m'] + 1. and (speed <= .08 or rolling):
                         self.unsignalled_stop = True
@@ -1750,6 +1759,7 @@ class TrafficLightGate:
             self.small_signal_recovery_stamp = None
             self.small_signal_recovery_count = 0
             self.stop_latched = False
+            self.terminal_brake_cap = None
             return result('GREEN_RELEASE',phase='GO_ON_GREEN')
 
         red = state in ('RED','LEFT_RED')
@@ -2006,7 +2016,16 @@ class TrafficLightGate:
                       and speed > .08 and distance >= required and not self.stop_latched)
         tolerance = 0. if confirming else .25
         cap = 0. if self.stop_latched or distance <= tolerance else stop_speed_cap(distance,decel,reaction+reserve)
-        if a.get('inferred') == 'route_heads':
+        if self.stop_only and not allowed and (red or state == 'YELLOW' or self.stable_red):
+            if ((speed <= .08 and distance <= 3 * a['buffer_m'])
+                    or (distance <= a['buffer_m'] + 1. and 3.6 * speed <= cap)):
+                cap = 0.
+            elif speed > .08 and 0. < cap <= 3.6 * decel * (reaction + reserve):
+                cap = min(cap, 3.6 * (speed + .2 * decel))
+                self.terminal_brake_cap = min(cap, self.terminal_brake_cap or cap)
+        if self.stop_only and self.terminal_brake_cap is not None:
+            cap = min(cap, self.terminal_brake_cap)
+        if not self.stop_only and a.get('inferred') == 'route_heads':
             cap = min(cap, 10.)
         if small_signal_approach:
             cap = min(cap, 5.0)

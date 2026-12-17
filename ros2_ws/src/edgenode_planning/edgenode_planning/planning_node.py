@@ -1298,6 +1298,9 @@ class PlanningNode(Node):
         speed=math.hypot(velocity.x,velocity.y,velocity.z)
         # Native MORAI velocity is vehicle-local; retain meaningful reverse.
         self.latest_speed_kmh=3.6*(-speed if velocity.x<-.02 else 0. if velocity.x<0. else speed)
+        if getattr(self, 'signal_bridge', None) is not None:
+            self.signal_bridge.speed = self.latest_speed_kmh
+            self.signal_bridge.speed_ns = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
 
     def localization_reset_callback(self,msg):
         try:
@@ -1379,8 +1382,6 @@ class PlanningNode(Node):
         self.latest_pose_stamp_ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
         self.latest_pose_received_ns=self.get_clock().now().nanoseconds
         speed = msg.twist.twist.linear.x
-        if getattr(self, 'signal_bridge', None) is not None:
-            self.signal_bridge.observe_velocity(speed)
         turn = msg.twist.twist.angular.z
         # EKF roundoff near rest is not reverse motion; meaningful reverse
         # velocity still reaches the planner's rejection unchanged.
